@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Android 12's splash: the emblem on the launcher's own ground, so Home opens out of it. -->
+    <style name="AppTheme" parent="android:Theme.Material.NoActionBar.Fullscreen">
+        <item name="android:windowBackground">@drawable/window_back</item>
+        <item name="android:colorAccent">@color/acitOrange</item>
+        <item name="android:windowSplashScreenBackground">#FF081A20</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_launcher_fg</item>
+    </style>
+</resources>

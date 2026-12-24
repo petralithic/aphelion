@@ -1,0 +1,17 @@
+[package]
+name = "aphelion-companion"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+repository.workspace = true
+description = "The Android second screen's controller transactions: quick select, presses and held buttons"
+
+[dependencies]
+# The game globals' addresses per version (bridge.rs Globals).
+aphelion-guest-addr = { path = "../guest-addr" }
+
+[target.'cfg(target_os = "android")'.dependencies]
+# NativeBridge's entry points and the host font's HostFont.build call (android.rs).
+jni = "0.22.4"
+# process_vm_readv for guest pointers, clock_gettime, malloc and setenv (android.rs).
+libc = "0.2.191"

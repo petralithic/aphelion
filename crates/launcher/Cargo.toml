@@ -1,0 +1,38 @@
+[package]
+name = "aphelion-launcher"
+version = "1.0.0"
+edition = "2024"
+license.workspace = true
+repository.workspace = true
+description = "The aphelion command: play A Crack in Time with your saves, install play builds, import profiles"
+
+[[bin]]
+name = "aphelion"
+path = "src/main.rs"
+
+[dependencies]
+aphelion-game-files = { version = "0.1.0", path = "../game-files" }
+aphelion-game-prep = { path = "../game-prep" }
+aphelion-savesync = { path = "../savesync" }
+aphelion-settings = { path = "../settings" }
+flate2 = "1.1"
+libc = "0.2"
+lzma-rust2 = { version = "0.27", default-features = false, features = ["std", "xz", "optimization"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+perihelion-compiler = { git = "https://github.com/petralithic/perihelion", rev = "d55a00500b60dd7d93fae4ee27bc15a226c505f1" }
+sha2 = "0.11"
+tar = "0.4"
+tiny_http = "0.12.0"
+ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
+
+[target.'cfg(windows)'.dependencies]
+junction = { version = "2.1", default-features = false }
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_System_SystemInformation",
+    "Win32_System_Time",
+    "Win32_UI_WindowsAndMessaging",
+] }

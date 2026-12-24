@@ -1,0 +1,18 @@
+[package]
+name = "aphelion-frame-profile"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "Splits the main thread's frame into the game loop's phases from spike-sampler output"
+
+[[bin]]
+name = "frame-phases"
+path = "src/main.rs"
+
+[dependencies]
+object = { version = "0.41", default-features = false, features = ["read_core", "macho", "std"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2.191"

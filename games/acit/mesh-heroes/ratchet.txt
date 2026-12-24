@@ -1,0 +1,22 @@
+# Ratchet: his surfaces in a skinned mesh dump of Zolar Forest (level 2, the warp seed's start, his
+# late-game armour). Head, tail and ears are drawn by the vertex program 90d1f4f62fa2dc30, the rest
+# by 7fefd0c65ceecc1c; both also by the depth program 37638213e1505569. A surface line takes every
+# layout of it, so all passes smooth alike.
+# Left out on purpose: his face's moving parts (557 vertices; their positions change every frame,
+# a new surface each time, so a smoothed one would flicker against the game's), and four pieces
+# the thumbnails don't tie to him for certain (719c52e7f5c19af5, 540cbad990855ea1,
+# 2bfd1b4149a7403e, 0f51a16cef5dfbc4).
+surface f3a6c59a6dbb55d4  # head with his tail (1,533 vertices)
+surface b748e11edb43ed72  # ears (266)
+surface 74c34be637bcd393  # jaw and teeth (833)
+surface f67273cae2251dc1  # hood (462)
+surface 11932a2152910f01  # chest armour and belt (1,414)
+surface b0f0820def3244d8  # shoulder pieces (250)
+surface cd050a758ff48288  # left arm and glove (1,254)
+surface d459364230baf72d  # right arm and glove (1,253)
+surface 628aec38758cc311  # wrist piece (42)
+surface cbeff06a3a946355  # wrist piece (42)
+surface 6a7bea4142338ab8  # forearm piece (41)
+surface 92a412dae25229fc  # forearm piece (41)
+surface 75b0ce70f4405500  # legs (964)
+surface c0a91e23010eeb61  # boots (752)

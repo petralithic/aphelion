@@ -1,0 +1,140 @@
+package dev.aphelion.acit
+
+import java.io.File
+import java.io.IOException
+import java.text.DateFormat
+import java.util.Calendar
+import java.util.Date
+
+/** What the player has to add, in order. */
+internal enum class Step(val title: String) { GAME("The game"), UPDATE("Update 1.20"), PROGRAM("The update's program") }
+
+/**
+ * Where things stand, worked out from the files each time, never remembered: for each step null when
+ * it is done or what is missing or wrong, and what was found.
+ */
+internal class Facts(val problems: Map<Step, Problem>, val found: Map<Step, String>, val lastSave: Long, val mods: Int, val paired: Boolean) {
+    /** [wrong]: it is there but not usable, as against not added yet. */
+    class Problem(val said: String, val wrong: Boolean)
+
+    val ready get() = problems.isEmpty()
+    val next get() = Step.entries.firstOrNull { it in problems }
+    val done get() = Step.entries.size - problems.size
+
+    companion object {
+        /** Reads the files: a second or so the first time, so on a worker thread. */
+        fun read(c: LauncherActivity, store: Store): Facts {
+            Bundled.install(c.assets, store)
+            val bad = LinkedHashMap<Step, Problem>(); val found = HashMap<Step, String>()
+            val data = store.gameDataStatus()
+            if (data != "ok") bad[Step.GAME] = Problem(data, data != Store.NO_GAME)
+            else found[Step.GAME] = "The USA disc" + if (store.gameRoot() != store.base) ", used from " + store.gameRoot().path else ""
+            val updated = store.updateInstalled() || (data == "ok" && try { store.adoptMergedUpdate() } catch (_: IOException) { false })
+            if (updated) found[Step.UPDATE] = "Added" else bad[Step.UPDATE] = Problem("Not added yet.", false)
+            val elf = store.eboot()
+            val why = if (!elf.exists()) "Not added yet." else try { EbootFile.validate(elf); if (EbootFile.isKnown(elf)) null else Store.EBOOT_NOT_120 } catch (e: IOException) { Store.ebootInvalid(e.message) }
+            if (why == null) found[Step.PROGRAM] = "Added" else bad[Step.PROGRAM] = Problem(why, elf.exists())
+            if (bad.isEmpty()) GameCheck.cached(c, store.gameRoot(), elf, store.update()).let { if (it.known() && !it.complete()) bad[Step.GAME] = Problem(it.line(), true) }
+            val saved = store.saveSlots().maxOfOrNull { File(it, "GAME.SAV").lastModified() } ?: 0L
+            return Facts(bad, found, saved, store.enabledMods().size, SaveSync.enabled(store))
+        }
+
+        /** What the last start ended on, to show until the files have been read. */
+        fun guess(store: Store): Facts {
+            val ready = File(store.base, READY).exists()
+            return Facts(if (ready) emptyMap() else Step.entries.associateWith { Problem("", false) }, emptyMap(), 0L, 0, false)
+        }
+
+        private const val READY = ".setup_done"
+
+        fun keep(store: Store, f: Facts) {
+            val flag = File(store.base, READY)
+            try { if (f.ready) flag.createNewFile() else flag.delete() } catch (_: IOException) { }
+        }
+    }
+}
+
+internal fun LauncherActivity.lastPlayFile() = File(store.base, ".last_play")
+
+/** "today at 21:04", "yesterday at 9:12", "on 3 Dec 2026 at 18:30". */
+internal fun day(t: Long, now: Long = System.currentTimeMillis()): String {
+    val at = " at " + DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(t))
+    fun dayOf(ms: Long) = Calendar.getInstance().apply { timeInMillis = ms }.let { it.get(Calendar.YEAR) * 1000 + it.get(Calendar.DAY_OF_YEAR) }
+    return when (dayOf(t)) {
+        dayOf(now) -> "today$at"
+        dayOf(now - 86_400_000L) -> "yesterday$at"
+        else -> "on " + DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(t)) + at
+    }
+}
+
+/** What Home shows for [f]. */
+internal fun homeState(f: Facts, running: Boolean, sync: SyncGate.State?, oddLevels: Int = 0, now: Long = System.currentTimeMillis()): HomeState {
+    val name = "A Crack in Time"
+    if (running) return HomeState("Carry on", 1f, name, listOf("The game is still running."))
+    val step = f.next
+    if (step != null) {
+        val p = f.problems.getValue(step)
+        val count = if (f.done == 0) "Add your own copy of the game to start." else "${f.done} of ${Step.entries.size} steps done"
+        return HomeState("Set up", f.done / Step.entries.size.toFloat(), name,
+            if (f.done == 0) listOf(count) else listOf("Next: " + step.title.replaceFirstChar { if (step == Step.UPDATE) 'u' else it.lowercaseChar() }, count),
+            if (p.wrong) p.said else null)
+    }
+    val lines = ArrayList<String>()
+    lines.add("Update 1.20" + if (f.mods == 0) "" else if (f.mods == 1) ", 1 mod on" else ", ${f.mods} mods on")
+    if (f.lastSave > 0) lines.add("Last saved " + day(f.lastSave, now))
+    if (f.paired) when (sync) {
+        SyncGate.State.SYNCED -> lines.add("Saves are in step with your other device.")
+        SyncGate.State.MISSED -> lines.add("Your other device is off or out of reach.")
+        else -> {}
+    }
+    if (oddLevels > 0) lines.add((if (oddLevels == 1) "One level file isn't" else "$oddLevels level files aren't") + " the disc's. Settings, Game files says which.")
+    return HomeState("Play", 1f, name, lines)
+}
+
+/** Home: shown at once from what was last known, and again when the files have been read. */
+internal fun LauncherActivity.showHome() {
+    drawHome(facts ?: Facts.guess(store).also { facts = it })
+    refreshFacts { if (atHome && modal == null && starting == null) drawHome(it) }
+}
+
+/** Reads the files on a worker, then tells [then] on the UI thread, when something changed or was asked for by a screen. */
+internal fun LauncherActivity.refreshFacts(then: (Facts) -> Unit) {
+    val turn = ++factsTurn
+    Thread({
+        val f = Facts.read(this, store)
+        Facts.keep(store, f)
+        ui.post {
+            if (gone() || turn != factsTurn) return@post
+            facts = f; then(f)
+            if (f.ready) getAhead()
+        }
+    }, "launcher-facts").start()
+}
+
+/** With nothing else going on: the backup the next start needs, so Play doesn't wait for it, and the full check of
+ *  the level files (a game put in place by hand gets it here). */
+private fun LauncherActivity.getAhead() {
+    if (!resumed || busy || flow != null || starting != null || gameRunning()) return
+    Thread({ try { if (oldGameEnds()) store.backUpForPlay() } catch (_: java.io.IOException) { /* Play makes it, or says why not */ } }, "launcher-backup-ahead").start()
+    levels.ahead { ui.post { if (!gone() && atHome && modal == null && starting == null) facts?.let { drawHome(it) } } }
+}
+
+internal fun LauncherActivity.drawHome(f: Facts) {
+    val state = homeState(f, gameRunning(), sync.state, levels.odd?.size ?: 0)
+    val was = homeShown
+    if (atHome && was != null && was.same(state) && wide() == builtWide && root.childCount > 0) return
+    val onSun = !atHome || (currentFocus is HomeView.Sun || currentFocus == null)
+    val same = openScreen("home", null)
+    atHome = true; homeShown = state
+    redraw = Runnable { homeShown = null; showHome() }
+    padScreen = null
+    val v = HomeView(this, state, { homeSun() }, listOf("Settings" to { showSettings() }, "Saves" to { showSaves() }, "Help" to { showHelp() }))
+    v.frame = { intArrayOf(root.width, root.height, root.paddingLeft, root.paddingTop) }
+    show(v, false, same)
+    if (onSun) v.sun.requestFocus()
+}
+
+/** The sun, or Start on a controller: play, or the step that is next. */
+internal fun LauncherActivity.homeSun() { if (facts?.ready != false || gameRunning()) play() else showSetup() }
+
+internal fun HomeState.same(o: HomeState) = verb == o.verb && done == o.done && title == o.title && lines == o.lines && problem == o.problem

@@ -1,0 +1,27 @@
+# grcombat's hand-held enemy weapons (skinned), from #643: picked 2026-12-18 from thumbnails of the
+# capture's skinned meshes minus the hero pack. Build from a grcombat mesh dump like in-hand.txt.
+# finned barrel gun, held by five enemies
+mesh 088a35913432d093
+mesh 248680081ec9cea8
+mesh 8c9be9b913a235f4
+mesh acb4e2b733cc1d58
+mesh ed3d4123efa14367
+# ornamented staff / spear heads
+mesh e55e3d3d312ebd7f
+mesh ef817af0ed344c0b
+# grips and handles
+mesh b7b0483bd09bcc6d
+mesh 8464714869215679
+# double-ended heads (hammer / mace)
+mesh 5b7a910af8d4e539
+mesh cd680574418693c8
+# long staffs and spoon-tipped staffs
+mesh 515831f576d4566b
+mesh aaa435161cab2b65
+mesh b5b58d03ecacac20
+mesh 68ca4df5e2320435
+mesh f378b7f25d9bc02e
+mesh 54ed301382ceb4bf
+mesh 67f910fc81a3021d
+mesh a97114dcd680d3e3
+mesh ce7d2270038be5b9

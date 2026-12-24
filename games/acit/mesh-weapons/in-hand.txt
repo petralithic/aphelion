@@ -1,0 +1,14 @@
+# An orange pistol: the six parts of vertex program 61de3688068537f8. They are in every dump,
+# whatever the level, because the game draws them seconds after launch, before the level loads, on
+# frames that are black on screen. At the Zolar Forest seed Ratchet holds another weapon, the one
+# that fires saw blades: of these six, only the disc was in captures of it (2026-12-21).
+# Each surface has two layouts (material and depth or shadow), and a surface line takes both.
+# Build: hero-mesh select, hero-mesh blender, then mesh-pack smooth --only-skinned --levels 1
+# --adaptive 10 (2.1x the triangles). Full pinned smoothing rippled the round caps and knobs;
+# mesh-remodel/weapons.txt has the same surfaces rebuilt instead.
+surface 05057024d8f8825b  # frame with four knobs (960 vertices)
+surface 6192a87842dc82f2  # three-bladed spinner (534)
+surface 251c2d2f4a623a52  # grip and trigger guard (662)
+surface 06414337c7621565  # hilt and round guard (493)
+surface 222665fdb23ce4c9  # rods (275)
+surface f9755bb4ac4a1115  # disc (122)

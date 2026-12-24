@@ -1,0 +1,50 @@
+[package]
+name = "aph-matpack"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+repository.workspace = true
+description = "Makes a material pack from a texture dump (upscaled, de-lit albedo with normal, roughness, metal and emissive maps) and packs from artists' own models"
+
+[[bin]]
+name = "aph-materials"
+path = "src/main.rs"
+
+# Artists' own models as packs (docs/model-packs.md).
+[[bin]]
+name = "model-pack"
+path = "src/bin/model-pack/main.rs"
+
+[dependencies]
+# The pack key, PNG reading and writing, and the material table (texpack.rs, matpack.rs).
+aphelion-engine = { path = "../engine" }
+# The game's archives, for `extract` (the level and global textures with no game run).
+aphelion-game-files = { path = "../game-files" }
+# Lanczos upscaling with alpha premultiplied, SIMD on every platform.
+fast_image_resize = "6.2.0"
+# BC7 and BC5 encoding (Intel ISPC Texture Compressor kernels, prebuilt for every host).
+intel_tex_2 = "0.5.0"
+# `--zstd`: the DDS files compressed (the engine's texload reads `.dds.zst`).
+zstd = "0.14.5"
+# The DDS container the compressed maps ship in.
+ddsfile = "0.6.0"
+# model-pack: mesh dumps in, packs out, at the engine's own revision.
+perihelion-mesh = { git = "https://github.com/petralithic/perihelion", rev = "d55a00500b60dd7d93fae4ee27bc15a226c505f1", features = ["build"] }
+# model-pack: an artist's glTF, its PNGs, and coarser levels of it.
+serde_json = "1.0.157"
+png = "0.18.1"
+meshopt = "0.7.0"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+cast_possible_truncation = "allow" # reason: pixel values and sizes fit by construction
+cast_precision_loss = "allow"      # reason: image statistics in f32 on bounded counts
+cast_sign_loss = "allow"           # reason: values are clamped non-negative first
+cast_possible_wrap = "allow"       # reason: image sizes are far below isize::MAX
+missing_panics_doc = "allow"       # reason: binary crate, no public API
+too_many_lines = "allow"           # reason: the pipeline reads top to bottom
+many_single_char_names = "allow"   # reason: colour math (r, g, b, h, s, v)
+
+[lints.cargo]
+unused_dependencies = "warn"

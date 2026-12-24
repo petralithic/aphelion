@@ -1,0 +1,20 @@
+#!/bin/sh
+# Runs after `git worktree add`, `git switch` and `git checkout`.
+#
+# For your own setup (editor files, local settings), put an executable `local-post-checkout` in
+# this clone's .git folder. It gets the same arguments, runs in every worktree and is never
+# committed. Without one, only the game input step below runs.
+hook="$(git rev-parse --git-common-dir)/local-post-checkout"
+[ ! -x "$hook" ] || "$hook" "$@"
+
+# New worktrees (git worktree add) have no games/acit/input: the decrypted game files the build
+# reads are private and ignored by git. When `git config aphelion.acitInput DIR` names a local
+# copy, clone it in (APFS clones: no extra disk) so the new worktree builds straight away.
+# Never committed; removed with the worktree.
+[ "$1" = 0000000000000000000000000000000000000000 ] || exit 0
+src=$(git config --get aphelion.acitInput) || exit 0
+top=$(git rev-parse --show-toplevel) || exit 0
+dst="$top/games/acit/input"
+[ -d "$src" ] && [ ! -e "$dst" ] && [ -d "$top/games/acit" ] || exit 0
+cp -c -R "$src" "$dst" 2>/dev/null || cp -R "$src" "$dst"
+echo "post-checkout: cloned game inputs into games/acit/input from aphelion.acitInput"

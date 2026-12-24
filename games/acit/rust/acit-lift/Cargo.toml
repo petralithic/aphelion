@@ -1,0 +1,102 @@
+[package]
+name = "acit-lift"
+version = "0.1.0"
+edition = "2024"
+description = "Build-time patching and checks of the lifted Aphelion sources"
+publish = false
+
+# Its own workspace: Aphelion's root workspace is crates/* only.
+[workspace]
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "check-lift-hooks"
+path = "src/bin/check-lift-hooks.rs"
+
+[[bin]]
+name = "patch-lift"
+path = "src/bin/patch-lift.rs"
+
+[[bin]]
+name = "lift-spu-jobs"
+path = "src/bin/lift-spu-jobs/main.rs"
+
+[[bin]]
+name = "prepare-game-host"
+path = "src/bin/prepare-game-host.rs"
+
+[[bin]]
+name = "check-repo"
+path = "src/bin/check-repo.rs"
+
+[[bin]]
+name = "lift-stamp"
+path = "src/bin/lift-stamp.rs"
+
+[[bin]]
+name = "android-build"
+path = "src/bin/android-build.rs"
+
+[[bin]]
+name = "hle-nids"
+path = "src/bin/hle-nids.rs"
+
+[[bin]]
+name = "pgo-profile"
+path = "src/bin/pgo-profile.rs"
+
+[[bin]]
+name = "pad-test"
+path = "src/bin/pad-test.rs"
+
+[[bin]]
+name = "package-macos"
+path = "src/bin/package-macos.rs"
+
+[[bin]]
+name = "package-pc"
+path = "src/bin/package-pc.rs"
+
+[[bin]]
+name = "pin-perihelion"
+path = "src/bin/pin-perihelion.rs"
+
+[profile.release]
+opt-level = 3
+codegen-units = 1
+lto = "thin"
+
+[dependencies]
+memchr = "2.8.3"
+object = { version = "0.41.1", default-features = false, features = ["read"] }
+perihelion-compiler = { git = "https://github.com/petralithic/perihelion", rev = "d55a00500b60dd7d93fae4ee27bc15a226c505f1" }
+regex = "1.13.2"
+serde_json = "1.0.154"
+sha1 = "0.11.0"
+sha2 = "0.11.1"
+
+[[bin]]
+name = "lift-libsre"
+path = "src/bin/lift-libsre.rs"
+
+[[bin]]
+name = "setup"
+path = "src/bin/setup.rs"
+
+[[bin]]
+name = "pipeline"
+path = "src/bin/pipeline.rs"
+
+[[bin]]
+name = "name-pass"
+path = "src/bin/name-pass.rs"
+
+[[bin]]
+name = "hot-funcs"
+path = "src/bin/hot-funcs.rs"
+
+[[bin]]
+name = "find-submodules"
+path = "src/bin/find-submodules.rs"

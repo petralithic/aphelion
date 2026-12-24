@@ -1,0 +1,82 @@
+[package]
+name = "aphelion-launcher-gui"
+version = "1.0.0"
+edition = "2024"
+license.workspace = true
+repository.workspace = true
+description = "The players' launcher window (Aphelion): sets up A Crack in Time from the player's own copy, builds it, manages settings, saves and mods, and starts the game"
+build = "build.rs"
+
+[[bin]]
+name = "aphelion-launcher"
+path = "src/main.rs"
+
+[dependencies]
+accesskit = "0.25"
+accesskit_winit = "0.34"
+ab_glyph = "0.2.33"
+aphelion-game-files = { path = "../game-files" }
+aphelion-game-prep = { path = "../game-prep" }
+aphelion-settings = { path = "../settings" }
+zeroize = "1.9"
+chrono = { version = "0.4.42", default-features = false, features = ["clock", "std"] }
+flate2 = "1.1"
+gilrs = "0.11.2"
+rfd = "0.18.0"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde_json = "1.0.157"
+sha2 = "0.11.3"
+softbuffer = "0.4.8"
+tar = { version = "0.4", default-features = false }
+tiny-skia = "0.12.0"
+ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+winit = "0.30.12"
+zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2"] }
+
+[dev-dependencies]
+aes = "0.9.4"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+junction = "2.1.0"
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Devices_Display",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Threading",
+    "Win32_System_ProcessStatus",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_Storage_FileSystem",
+] }
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+# Pixel and layout maths moves between f32 points, f64 and integer pixels all the time.
+cast_possible_truncation = "allow"
+cast_sign_loss = "allow"
+cast_precision_loss = "allow"
+cast_possible_wrap = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+# The screens are long lists of rows, one function each, as the C++ launcher had them.
+too_many_lines = "allow"
+# The UI state is one struct the screens and drawing share.
+struct_excessive_bools = "allow"
+# Colours and layout round like the launcher they replace; fused multiply-add would not.
+suboptimal_flops = "allow"
+# Drawing and step code names its points and colours a, b, c, x, y as the maths does.
+many_single_char_names = "allow"
+# Notes are built up line by line; write! into a String reads worse here.
+format_push_string = "allow"
+# A value set and then adjusted by later cases reads clearer than one nested expression.
+useless_let_if_seq = "allow"
+# The text call takes the string, box, font, colour, alignment and two flags.
+too_many_arguments = "allow"
+
+[lints.cargo]
+unused_dependencies = "warn"

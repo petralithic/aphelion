@@ -1,0 +1,122 @@
+[package]
+name = "aphelion-engine"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+# Guest addresses per game version (USA 1.00 moved to another disc's).
+aphelion-guest-addr = { path = "../guest-addr" }
+# The desktop mouse (was game/desktop_mouse.cpp); its C functions reach the game through this library.
+aphelion-mouse = { path = "../mouse" }
+# Vector menu text (texpack.rs GlyphPages): bakes the menus' font pages as they appear.
+aphelion-hud-msdf = { path = "../hud-msdf" }
+aphelion-settings = { path = "../settings" }
+# Pinned: the kernels are bit-exact against Perihelion's SPU float code, so it moves only by PR.
+perihelion-runtime = { git = "https://github.com/petralithic/perihelion", rev = "d55a00500b60dd7d93fae4ee27bc15a226c505f1" }
+# Mesh packs and dumps (meshpack.rs): the draw engine backend hook, glTF and Loop smoothing.
+perihelion-mesh = { git = "https://github.com/petralithic/perihelion", rev = "d55a00500b60dd7d93fae4ee27bc15a226c505f1" }
+# mesh-pack export's glTF document.
+serde_json = "1.0.157"
+# The touch controls (installed at boot with touch-sdl).
+aphelion-touch = { path = "../touch" }
+# The Android second screen's transactions: its C ABI (aph_companion_*) goes into the game with the kernels.
+aphelion-companion = { path = "../companion" }
+# The Android sampling profiler: acit_profiler_start goes into the game with the kernels.
+aphelion-profiler = { path = "../profiler" }
+# Code mods: the API they see, and the mods (each behind its mod-* feature).
+aphelion-mod-api = { path = "../mod-api" }
+aphelion-mod-lua-errors = { path = "../mod-lua-errors", optional = true }
+# Texture packs (texpack.rs): PNG replacements, decoded on the player's machine.
+png = "0.18.1"
+# Texture packs' block-compressed images (DDS: BC1, BC3, BC5, BC7, ASTC 4x4), and BC decoded to
+# RGBA8 for GPUs without BC (texpack.rs).
+ddsfile = "0.6.0"
+# Packs' `.dds.zst` maps and images (texload.rs): pure Rust, so Android and Windows need no C toolchain.
+ruzstd = "0.9.1"
+bcdec_rs = "0.2.1"
+# The replay benches map their recordings (replay.rs).
+memmap2 = "0.9.12"
+
+[target.'cfg(target_os = "android")'.dependencies]
+# Restart Game: the game asks its activity to have the launcher start it again (android_restart.rs).
+jni = "0.22.4"
+
+[target.'cfg(not(any(target_os = "android", target_family = "wasm")))'.dependencies]
+# Save sync in the game process and the in-game menu's Saves page (savesync_menu.rs). On Android
+# the launcher's libaphelion_files.so has it in the same process instead; the web build has none
+# (iroh needs sockets a browser doesn't give).
+aphelion-savesync = { path = "../savesync" }
+# mesh-pack virtual's cluster hierarchies (meshoptimizer, C++): desktop tools only, never Android.
+perihelion-mesh = { git = "https://github.com/petralithic/perihelion", rev = "d55a00500b60dd7d93fae4ee27bc15a226c505f1", features = ["build"] }
+# mesh-remodel's triangles between a panel's points (Delaunay): desktop tools only, never Android.
+delaunator = "1.1.0"
+
+[target.'cfg(target_os = "ios")'.dependencies]
+# The iPhone and iPad shell's game data checks (aph_files_prepare) go into the game with the kernels.
+aphelion-game-files = { path = "../game-files", features = ["ios-ffi"] }
+
+[features]
+# The touch controls on SDL2 (the game's CMake turns it on where it links SDL2).
+touch-sdl = ["aphelion-touch/sdl"]
+# Android profile-guided build, first stage (APH_ANDROID_PGO=gen): the launch writes the
+# instrumented C code's counters every 20 s (crates/engine/src/boot/android).
+android-pgo-gen = []
+# Code mods built into the game (crates/engine/src/acit/mods.rs, docs/MODDING.md): one
+# feature per mod crate. The game's CMake passes APH_ENGINE_FEATURES on.
+mod-lua-errors = ["dep:aphelion-mod-lua-errors"]
+# The game's process entry (`main`; `SDL_main` on Android, `aph_game_main` on iOS, `aph_entry`
+# ahead of the C runtime on Windows): crates/engine/src/boot/entry.rs. Only the game's CMake
+# turns it on, so test binaries and tools that link this crate keep their own `main`.
+game-entry = []
+# The older-CPU x86-64 build (APH_CPU_COMPAT, ACIT_compat.exe): the start-up CPU check asks for
+# x86-64-v2 instead of AVX2, FMA and BMI2 (cpu_check.rs).
+cpu-compat = []
+# The other x86-64 build (Windows): the runtime's memcpy, memset and memcmp use AVX2.
+avx2 = ["perihelion-runtime/avx2"]
+
+[lib]
+# The game links the kernels in as a static library (games/acit/game/CMakeLists.txt).
+crate-type = ["rlib", "staticlib"]
+
+[target.'cfg(unix)'.dependencies]
+# The PPU call recorder (ppu_record.rs): fork, page protection and signals.
+libc = "0.2.191"
+
+[dev-dependencies]
+# menu_prepare's test of the compiled menu actions against the script's recorded hashes.
+sha2 = "0.11"
+criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
+
+[[bench]]
+name = "replay"
+harness = false
+
+# ps-check compiles MSL the way the Metal backend does (newLibraryWithSource).
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSError", "NSProcessInfo"] }
+objc2-metal = { version = "0.3.2", default-features = false, features = ["std", "MTLDevice", "MTLLibrary"] }
+
+[target.'cfg(windows)'.dependencies]
+# The game's Windows parts (crates/engine/src/boot): the launch, crash reports, the Vulkan error
+# box, the [mem] line, thread ids, the timer resolution and process exit.
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_Media",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Environment",
+    "Win32_System_Kernel",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Pipes",
+    "Win32_System_ProcessStatus",
+    "Win32_System_SystemInformation",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }

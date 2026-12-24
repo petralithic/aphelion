@@ -1,0 +1,20 @@
+# Fur recipes, one [creature] section each (perihelion fur::parse_recipes; fur.rs reads them).
+# surfaces: the pack's surface keys (surfaces.txt) from a skinned mesh dump. length: the
+# outermost shell's distance in the dump's bind-pose units. The strand settings (density,
+# radius, min_length, root_shade, clump, tone) apply to the pixel programs fur.rs patches.
+# mask SURFACE FILE: where fur grows on that surface, when it mixes fur and skin: a PNG in its
+# texture's coordinates, red 0 for fur (aph-materials part masks), kept in the mesh pack folder
+# (it comes from the game's texture, so it stays out of the repo).
+
+[ratchet]
+# His head with his tail (1,533 vertices in bind pose), and his ears (266). He stands about
+# 16,000 units tall, so 90 is about half a percent of his height: short, as the game paints it.
+surfaces f3a6c59a6dbb55d4 b748e11edb43ed72
+shells 12
+length 90
+density 384
+radius 0.42
+min_length 0.6
+root_shade 0.72
+clump 0
+tone 0.1

@@ -1,0 +1,284 @@
+# Molonoth Fields (level 07) foliage candidates for the mesh pack (copy into the pack folder).
+# Made without a game run by perihelion-mesh examples/foliage_candidates (Perihelion b1b4cfc5)
+# from the v7 pack's level-07 shard (the meshes first seen in this level).
+# The level's own plants: their meshes, textures and palette are untouched.
+# high and medium lines are active; low lines are commented out until bisected
+# (geometry/evidence/axiom/bisect.sh), since shape alone also matches signs and debris.
+d24cfb9294d3e369 # high ground pieces=8 tris=96 cards=1.00 standing=1.00 strands=0.00 same_uv=1.00 open=0.43 versions=1 vp=2fb9d5814ec99e73
+e1db2f9016a7346f # high ground pieces=6 tris=12 cards=1.00 standing=1.00 strands=0.00 same_uv=1.00 open=0.80 versions=1 vp=e39dc0e62f7e1f19
+6b117d768ad45592 # medium ground pieces=10 tris=30 cards=1.00 standing=0.20 strands=0.00 same_uv=0.70 open=0.71 versions=2 vp=4160e7c7f7ed6213
+00fdeba0c31b3e76 # medium ground pieces=5 tris=10 cards=1.00 standing=0.00 strands=0.00 same_uv=0.40 open=0.80 versions=1 vp=e39dc0e62f7e1f19
+05023a2400608a7e # medium ground pieces=5 tris=30 cards=1.00 standing=1.00 strands=0.00 same_uv=1.00 open=0.50 versions=1 vp=4160e7c7f7ed6213
+11b6ab595ec1064b # medium ground pieces=5 tris=26 cards=1.00 standing=0.40 strands=0.00 same_uv=0.40 open=0.63 versions=1 vp=e39dc0e62f7e1f19
+28d6beaa75307ed7 # medium ground pieces=5 tris=28 cards=1.00 standing=1.00 strands=0.00 same_uv=1.00 open=0.53 versions=1 vp=4160e7c7f7ed6213
+86b597de8234f2df # medium ground pieces=5 tris=14 cards=1.00 standing=0.60 strands=0.00 same_uv=0.40 open=0.73 versions=1 vp=fc2765bb3f7c0993
+b14347627a306879 # medium ground pieces=5 tris=10 cards=1.00 standing=0.00 strands=0.00 same_uv=0.40 open=0.89 versions=2 vp=4160e7c7f7ed6213
+091407d4e006cc27 # medium ground pieces=4 tris=22 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.62 versions=1 vp=699a3b9165f36d2f
+3ddab23368fd1af8 # medium ground pieces=4 tris=28 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.60 versions=1 vp=699a3b9165f36d2f
+415007a2a40f4df7 # medium ground pieces=4 tris=24 cards=1.00 standing=1.00 strands=0.00 same_uv=1.00 open=0.50 versions=1 vp=4160e7c7f7ed6213
+43f13ebb5f7d6994 # medium ground pieces=4 tris=40 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.57 versions=1 vp=699a3b9165f36d2f
+4f065bf675c152f3 # medium ground pieces=4 tris=36 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.58 versions=1 vp=699a3b9165f36d2f
+54822e9abc093ff0 # medium ground pieces=4 tris=25 cards=1.00 standing=1.00 strands=0.25 same_uv=0.00 open=0.61 versions=1 vp=699a3b9165f36d2f
+81c844298382ec6d # medium ground pieces=4 tris=8 cards=1.00 standing=1.00 strands=0.00 same_uv=1.00 open=0.80 versions=1 vp=e39dc0e62f7e1f19
+866edb50eb6d7af3 # medium ground pieces=4 tris=32 cards=1.00 standing=0.75 strands=0.00 same_uv=0.00 open=0.67 versions=1 vp=2fb9d5814ec99e73
+a36235fae05245d3 # medium ground pieces=4 tris=32 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.59 versions=1 vp=699a3b9165f36d2f
+b0e86acafc4fa7ad # medium ground pieces=4 tris=20 cards=1.00 standing=1.00 strands=0.00 same_uv=1.00 open=0.57 versions=1 vp=4160e7c7f7ed6213
+b4680e6d824204ef # medium ground pieces=4 tris=11 cards=1.00 standing=1.00 strands=0.00 same_uv=0.75 open=0.73 versions=1 vp=6587fbe094c73950
+c11f2fa5c42e68b3 # medium ground pieces=4 tris=42 cards=1.00 standing=0.25 strands=0.00 same_uv=0.50 open=0.57 versions=1 vp=e39dc0e62f7e1f19
+cb49c0870201ed75 # medium ground pieces=4 tris=12 cards=1.00 standing=1.00 strands=0.00 same_uv=1.00 open=0.71 versions=2 vp=6587fbe094c73950
+075bfb956953543a # medium ground pieces=3 tris=33 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.66 versions=1 vp=699a3b9165f36d2f
+0f2c435a7ea1843b # medium ground pieces=3 tris=9 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.71 versions=2 vp=699a3b9165f36d2f
+17a3d7a8bca0199e # medium ground pieces=3 tris=14 cards=1.00 standing=1.00 strands=0.33 same_uv=0.00 open=0.65 versions=1 vp=90b48c115f48d8b3
+1f58875db7e895a9 # medium ground pieces=3 tris=9 cards=1.00 standing=1.00 strands=0.00 same_uv=1.00 open=0.71 versions=1 vp=6587fbe094c73950
+242732e817b540a7 # medium ground pieces=3 tris=29 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.68 versions=1 vp=699a3b9165f36d2f
+2911996faae1e254 # medium ground pieces=3 tris=8 cards=1.00 standing=0.67 strands=0.00 same_uv=0.00 open=0.74 versions=2 vp=6587fbe094c73950
+2a0a97eabb8aa3d7 # medium ground pieces=3 tris=15 cards=1.00 standing=1.00 strands=0.00 same_uv=1.00 open=0.64 versions=2 vp=01aa8e8c55de7716
+5d041a2e1fdd85e1 # medium ground pieces=3 tris=23 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.77 versions=1 vp=699a3b9165f36d2f
+6263154ae26d7c33 # medium ground pieces=3 tris=18 cards=1.00 standing=1.00 strands=0.00 same_uv=1.00 open=0.62 versions=1 vp=6587fbe094c73950
+7761e7d3ceb84cbc # medium ground pieces=3 tris=14 cards=1.00 standing=1.00 strands=0.00 same_uv=0.67 open=0.65 versions=1 vp=6587fbe094c73950
+a2cd80d9db452975 # medium ground pieces=3 tris=12 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.67 versions=1 vp=6587fbe094c73950
+b119ffd67eeb8e37 # medium ground pieces=3 tris=11 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.62 versions=1 vp=699a3b9165f36d2f
+b433aa6779b384d3 # medium ground pieces=3 tris=11 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.68 versions=1 vp=6587fbe094c73950
+b4824bc53897aad7 # medium ground pieces=3 tris=15 cards=1.00 standing=1.00 strands=0.00 same_uv=1.00 open=0.64 versions=2 vp=6587fbe094c73950
+c2a1dfa97f537ccf # medium ground pieces=3 tris=13 cards=1.00 standing=1.00 strands=0.00 same_uv=0.67 open=0.66 versions=1 vp=6587fbe094c73950
+d4cfa8fa2aad6aa7 # medium ground pieces=3 tris=8 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.74 versions=1 vp=699a3b9165f36d2f
+e13fbcb536d4188d # medium ground pieces=3 tris=10 cards=1.00 standing=0.67 strands=0.33 same_uv=0.00 open=0.70 versions=1 vp=6587fbe094c73950
+e2924ec387e196b4 # medium ground pieces=3 tris=16 cards=1.00 standing=1.00 strands=0.00 same_uv=0.67 open=0.63 versions=2 vp=6587fbe094c73950
+eb579503f0209fa8 # medium ground pieces=3 tris=12 cards=1.00 standing=0.67 strands=0.33 same_uv=0.00 open=0.67 versions=2 vp=6587fbe094c73950
+f7340186e420f544 # medium ground pieces=3 tris=8 cards=1.00 standing=0.67 strands=0.00 same_uv=0.00 open=0.74 versions=1 vp=6587fbe094c73950
+f8f64da280626dd4 # medium ground pieces=3 tris=10 cards=1.00 standing=1.00 strands=0.00 same_uv=0.67 open=0.70 versions=2 vp=6587fbe094c73950
+fe728485c1cc8e8e # medium ground pieces=3 tris=14 cards=1.00 standing=1.00 strands=0.00 same_uv=1.00 open=0.55 versions=1 vp=4160e7c7f7ed6213
+ffa01ee2da8ddd41 # medium ground pieces=3 tris=8 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.74 versions=1 vp=699a3b9165f36d2f
+629a211487f66289 hang # medium hanging pieces=4 tris=17 cards=1.00 standing=0.75 strands=0.50 same_uv=0.50 open=0.66 versions=1 vp=699a3b9165f36d2f
+6081deb98b851444 hang # medium hanging pieces=3 tris=10 cards=1.00 standing=1.00 strands=1.00 same_uv=0.67 open=0.70 versions=1 vp=699a3b9165f36d2f
+# f77982584df8173e # low ground pieces=11 tris=41 cards=0.85 standing=0.80 strands=0.00 same_uv=0.36 open=0.71 versions=1 vp=fc2765bb3f7c0993
+# 40a52cb29fd8f75f # low ground pieces=10 tris=35 cards=0.83 standing=0.11 strands=0.00 same_uv=0.80 open=0.65 versions=2 vp=b051587e9963b7be
+# 50816ccf2f9e96ac # low ground pieces=10 tris=33 cards=0.82 standing=0.11 strands=0.00 same_uv=0.70 open=0.66 versions=4 vp=4160e7c7f7ed6213
+# 5255c84a1d7c0da8 # low ground pieces=10 tris=34 cards=0.82 standing=0.11 strands=0.00 same_uv=0.80 open=0.68 versions=4 vp=4160e7c7f7ed6213
+# 8533b2a03acbcbc9 # low ground pieces=10 tris=30 cards=0.80 standing=0.00 strands=0.00 same_uv=0.90 open=0.68 versions=2 vp=b051587e9963b7be
+# c3be7eb8c0fb2dcc # low ground pieces=10 tris=27 cards=0.81 standing=0.11 strands=0.00 same_uv=0.50 open=0.75 versions=2 vp=4160e7c7f7ed6213
+# d89a715a20be1e9c # low ground pieces=8 tris=21 cards=0.86 standing=0.29 strands=0.00 same_uv=0.62 open=0.74 versions=2 vp=4160e7c7f7ed6213
+# deca4a6923445a8a # low ground pieces=7 tris=28 cards=1.00 standing=0.00 strands=0.00 same_uv=0.00 open=0.76 versions=2 vp=612b8840c663d601
+# dc14e1d706e66962 # low ground pieces=6 tris=15 cards=1.00 standing=0.17 strands=0.00 same_uv=0.00 open=0.75 versions=2 vp=4160e7c7f7ed6213
+# 2691272e24a95ec6 # low ground pieces=3 tris=12 cards=1.00 standing=0.33 strands=0.00 same_uv=0.00 open=0.67 versions=1 vp=90b48c115f48d8b3
+# 5a33ada67f10f3ea # low ground pieces=3 tris=19 cards=1.00 standing=0.00 strands=0.00 same_uv=0.00 open=0.61 versions=2 vp=d0ea58881def9413
+# 6b70cb1f391447c0 # low ground pieces=3 tris=9 cards=1.00 standing=0.00 strands=0.00 same_uv=0.00 open=0.77 versions=2 vp=d0ea58881def9413
+# 6f4fac28b9e234ba # low ground pieces=3 tris=25 cards=1.00 standing=0.00 strands=0.00 same_uv=0.00 open=0.56 versions=2 vp=d0ea58881def9413
+# 750b2db42b61acf2 # low ground pieces=3 tris=36 cards=1.00 standing=0.00 strands=0.00 same_uv=0.00 open=0.43 versions=1 vp=2fb9d5814ec99e73
+# 9419718ce64a9884 # low ground pieces=3 tris=20 cards=1.00 standing=0.00 strands=0.00 same_uv=0.00 open=0.60 versions=2 vp=d0ea58881def9413
+# 95610cd5ffe084d9 # low ground pieces=3 tris=22 cards=1.00 standing=0.00 strands=0.00 same_uv=0.00 open=0.60 versions=2 vp=d0ea58881def9413
+# 9904b3dbc4390422 # low ground pieces=3 tris=9 cards=1.00 standing=0.00 strands=0.00 same_uv=0.00 open=0.71 versions=2 vp=d0ea58881def9413
+# 05f28422397d5ea3 # low ground pieces=2 tris=13 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.61 versions=1 vp=6587fbe094c73950
+# 069973e569789c4b # low ground pieces=2 tris=18 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.50 versions=1 vp=90b48c115f48d8b3
+# 0dea4d7ec8455c48 # low ground pieces=2 tris=10 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.85 versions=1 vp=699a3b9165f36d2f
+# 0f177da5cf83e939 # low ground pieces=2 tris=8 cards=1.00 standing=0.00 strands=0.00 same_uv=0.00 open=0.59 versions=1 vp=2fb9d5814ec99e73
+# 101099d6b71af961 # low ground pieces=2 tris=12 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.56 versions=1 vp=90b48c115f48d8b3
+# 13ad7384ccc73831 # low ground pieces=2 tris=8 cards=1.00 standing=0.00 strands=0.00 same_uv=0.00 open=0.67 versions=2 vp=612b8840c663d601
+# 14a943e1196b19f3 # low ground pieces=2 tris=12 cards=1.00 standing=0.00 strands=0.00 same_uv=0.00 open=0.56 versions=1 vp=4160e7c7f7ed6213
+# 151acf55b68d1f31 # low ground pieces=2 tris=10 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.64 versions=1 vp=90b48c115f48d8b3
+# 16809299de3ef744 # low ground pieces=2 tris=8 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.67 versions=1 vp=b051587e9963b7be
+# 18f99be0582044fb # low ground pieces=2 tris=14 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.60 versions=1 vp=699a3b9165f36d2f
+# 22550f1e49bf8545 # low ground pieces=2 tris=17 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.76 versions=1 vp=699a3b9165f36d2f
+# 23d2e7c82646363b # low ground pieces=2 tris=8 cards=1.00 standing=1.00 strands=0.00 same_uv=1.00 open=0.67 versions=2 vp=e4d96c92dd4a80a6
+# 24e1cb31df2f24a7 # low ground pieces=2 tris=12 cards=1.00 standing=0.00 strands=0.00 same_uv=0.00 open=0.62 versions=1 vp=699a3b9165f36d2f
+# 259e076b1ecbd3b1 # low ground pieces=2 tris=9 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.65 versions=1 vp=699a3b9165f36d2f
+# 28a18c453f7d93e0 # low ground pieces=2 tris=8 cards=1.00 standing=0.50 strands=0.00 same_uv=0.00 open=0.74 versions=1 vp=b051587e9963b7be
+# 2b7790fc2e6f35b9 # low ground pieces=2 tris=19 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.54 versions=1 vp=b051587e9963b7be
+# 2e6ed50af710890f # low ground pieces=2 tris=12 cards=1.00 standing=1.00 strands=0.00 same_uv=1.00 open=0.62 versions=1 vp=6587fbe094c73950
+# 2fc21cf25917ab7f # low ground pieces=2 tris=14 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.76 versions=2 vp=699a3b9165f36d2f
+# 3011b34a57aa84de # low ground pieces=2 tris=23 cards=1.00 standing=0.00 strands=0.00 same_uv=0.00 open=0.56 versions=1 vp=90b48c115f48d8b3
+# 315ecae69253412e # low ground pieces=2 tris=8 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.67 versions=2 vp=6587fbe094c73950
+# 31694efef69ac0fc # low ground pieces=2 tris=9 cards=1.00 standing=0.50 strands=0.00 same_uv=0.00 open=0.65 versions=1 vp=2fb9d5814ec99e73
+# 3a8b8015754530d6 # low ground pieces=2 tris=10 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.64 versions=1 vp=6587fbe094c73950
+# 3d5be2bc5985d71e # low ground pieces=2 tris=14 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.60 versions=1 vp=90b48c115f48d8b3
+# 401092a1f5c1a948 # low ground pieces=2 tris=15 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.55 versions=1 vp=90b48c115f48d8b3
+# 410e727858d94d82 # low ground pieces=2 tris=10 cards=1.00 standing=0.50 strands=0.00 same_uv=0.00 open=0.64 versions=1 vp=699a3b9165f36d2f
+# 43ce7bba6105985d # low ground pieces=2 tris=11 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.57 versions=1 vp=699a3b9165f36d2f
+# 465484a12d073279 # low ground pieces=2 tris=13 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.61 versions=1 vp=90b48c115f48d8b3
+# 46612834ae33f051 # low ground pieces=2 tris=21 cards=1.00 standing=0.00 strands=0.00 same_uv=0.00 open=0.57 versions=1 vp=90b48c115f48d8b3
+# 47ba18e4d572df6f # low ground pieces=2 tris=9 cards=1.00 standing=1.00 strands=0.00 same_uv=1.00 open=0.58 versions=1 vp=4160e7c7f7ed6213
+# 4cacfa2b94536a77 # low ground pieces=2 tris=8 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.67 versions=1 vp=90b48c115f48d8b3
+# 4e33771b46863419 # low ground pieces=2 tris=15 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.55 versions=1 vp=b051587e9963b7be
+# 5256c81f4e2c6cb5 # low ground pieces=2 tris=12 cards=1.00 standing=1.00 strands=0.00 same_uv=1.00 open=0.50 versions=1 vp=4160e7c7f7ed6213
+# 5407072a1eceb31c # low ground pieces=2 tris=11 cards=1.00 standing=0.50 strands=0.00 same_uv=0.00 open=0.62 versions=1 vp=699a3b9165f36d2f
+# 5481bf988fffd0c6 # low ground pieces=2 tris=18 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.50 versions=1 vp=90b48c115f48d8b3
+# 5b0e0ada69370d07 # low ground pieces=2 tris=10 cards=1.00 standing=0.00 strands=0.00 same_uv=0.00 open=0.57 versions=1 vp=4160e7c7f7ed6213
+# 5cba94328e2e27bf # low ground pieces=2 tris=16 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.80 versions=1 vp=699a3b9165f36d2f
+# 5e43ce0087756127 # low ground pieces=2 tris=19 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.50 versions=1 vp=90b48c115f48d8b3
+# 5eb53d4b264b5955 # low ground pieces=2 tris=8 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.67 versions=1 vp=699a3b9165f36d2f
+# 60ea811a2e7a742b # low ground pieces=2 tris=15 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.55 versions=1 vp=90b48c115f48d8b3
+# 74c58c840520daaf # low ground pieces=2 tris=8 cards=1.00 standing=0.00 strands=0.00 same_uv=0.00 open=0.67 versions=2 vp=612b8840c663d601
+# 76ddbfe80e02d3d8 # low ground pieces=2 tris=14 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.55 versions=1 vp=90b48c115f48d8b3
+# 7b9374da7d077cf1 # low ground pieces=2 tris=8 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.67 versions=1 vp=90b48c115f48d8b3
+# 7e775b66ab6c9ecb # low ground pieces=2 tris=24 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.50 versions=1 vp=b051587e9963b7be
+# 82d8d301da3377e3 # low ground pieces=2 tris=10 cards=1.00 standing=0.00 strands=0.00 same_uv=0.00 open=0.64 versions=1 vp=90b48c115f48d8b3
+# 8dd1b49ba955e0f2 # low ground pieces=2 tris=16 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.55 versions=1 vp=b051587e9963b7be
+# 9425687ffd51ff6f # low ground pieces=2 tris=16 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.59 versions=1 vp=e39dc0e62f7e1f19
+# 9afc98ff177941bd # low ground pieces=2 tris=15 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.64 versions=1 vp=90b48c115f48d8b3
+# 9c51a18600df6195 # low ground pieces=2 tris=12 cards=1.00 standing=0.50 strands=0.00 same_uv=0.00 open=0.62 versions=1 vp=699a3b9165f36d2f
+# 9d3805516d39b69a # low ground pieces=2 tris=13 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.66 versions=1 vp=b051587e9963b7be
+# 9eebc1476d6a3c9f # low ground pieces=2 tris=14 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.60 versions=2 vp=6587fbe094c73950
+# ab71984216a5abd1 # low ground pieces=2 tris=9 cards=1.00 standing=0.00 strands=0.00 same_uv=0.00 open=0.77 versions=1 vp=01aa8e8c55de7716
+# b5efd30dc7132851 # low ground pieces=2 tris=17 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.54 versions=1 vp=b051587e9963b7be
+# beab57e6412cad81 # low ground pieces=2 tris=13 cards=1.00 standing=0.00 strands=0.00 same_uv=0.00 open=0.56 versions=1 vp=4160e7c7f7ed6213
+# cf84d548247a21ff # low ground pieces=2 tris=10 cards=1.00 standing=1.00 strands=0.00 same_uv=1.00 open=0.57 versions=1 vp=4160e7c7f7ed6213
+# d01b1d403f49cb94 # low ground pieces=2 tris=17 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.50 versions=1 vp=90b48c115f48d8b3
+# d37c869adb0bf8ee # low ground pieces=2 tris=8 cards=1.00 standing=0.00 strands=0.00 same_uv=0.00 open=0.74 versions=1 vp=90b48c115f48d8b3
+# d3ed282ea7653dad # low ground pieces=2 tris=11 cards=1.00 standing=0.00 strands=0.00 same_uv=0.00 open=0.57 versions=1 vp=4160e7c7f7ed6213
+# d4020a3f9ce91784 # low ground pieces=2 tris=18 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.71 versions=1 vp=699a3b9165f36d2f
+# d6ab411c20f54523 # low ground pieces=2 tris=9 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.65 versions=1 vp=90b48c115f48d8b3
+# d742de942a4e4cac # low ground pieces=2 tris=8 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.67 versions=1 vp=699a3b9165f36d2f
+# da9eb1a3cd7abb05 # low ground pieces=2 tris=8 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.67 versions=2 vp=efc0e2aae24fcad4
+# db64fd6f169b454a # low ground pieces=2 tris=12 cards=1.00 standing=0.00 strands=0.00 same_uv=0.00 open=0.62 versions=2 vp=612b8840c663d601
+# e0c08220423e4f8e # low ground pieces=2 tris=16 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.59 versions=1 vp=e39dc0e62f7e1f19
+# e2fceda5d8fecba2 # low ground pieces=2 tris=12 cards=1.00 standing=0.50 strands=0.00 same_uv=0.00 open=0.62 versions=2 vp=6587fbe094c73950
+# e447c55f6a01aaf1 # low ground pieces=2 tris=8 cards=1.00 standing=1.00 strands=0.00 same_uv=1.00 open=0.59 versions=1 vp=4160e7c7f7ed6213
+# e7778066cd963786 # low ground pieces=2 tris=18 cards=1.00 standing=0.00 strands=0.00 same_uv=0.00 open=0.58 versions=1 vp=90b48c115f48d8b3
+# e9faa05ffe4ac4e0 # low ground pieces=2 tris=13 cards=1.00 standing=0.00 strands=0.00 same_uv=0.00 open=0.61 versions=1 vp=2fb9d5814ec99e73
+# f1271662265391e6 # low ground pieces=2 tris=10 cards=1.00 standing=0.50 strands=0.00 same_uv=0.00 open=0.64 versions=1 vp=90b48c115f48d8b3
+# f1bddf24a27fd72f # low ground pieces=2 tris=10 cards=1.00 standing=1.00 strands=0.00 same_uv=1.00 open=0.64 versions=2 vp=6587fbe094c73950
+# f655a5ba6468f760 # low ground pieces=2 tris=8 cards=1.00 standing=1.00 strands=0.00 same_uv=1.00 open=0.67 versions=2 vp=e4d96c92dd4a80a6
+# fd70625ec35e3084 # low ground pieces=2 tris=12 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.80 versions=1 vp=699a3b9165f36d2f
+# 01513c84cc8b3f7a # low ground pieces=1 tris=8 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.59 versions=1 vp=90b48c115f48d8b3
+# 02789547803550c9 # low ground pieces=1 tris=8 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.67 versions=1 vp=699a3b9165f36d2f
+# 060cbaddffab160d # low ground pieces=1 tris=8 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.59 versions=1 vp=2fb9d5814ec99e73
+# 0bafbd3d5ddefc02 # low ground pieces=1 tris=9 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.65 versions=1 vp=699a3b9165f36d2f
+# 0cbaf6c05c8cf5c2 # low ground pieces=1 tris=12 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.43 versions=1 vp=2fb9d5814ec99e73
+# 0dec5efa237c60a2 # low ground pieces=1 tris=8 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.59 versions=1 vp=699a3b9165f36d2f
+# 0ef64f22b771f758 # low ground pieces=1 tris=8 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.50 versions=1 vp=90b48c115f48d8b3
+# 11a68c6e57352cc1 # low ground pieces=1 tris=9 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.58 versions=1 vp=699a3b9165f36d2f
+# 16db9306e26e9372 # low ground pieces=1 tris=12 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.43 versions=1 vp=90b48c115f48d8b3
+# 17064ef9f1eb3259 # low ground pieces=1 tris=11 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.43 versions=1 vp=699a3b9165f36d2f
+# 1a8a43864c396cc0 # low ground pieces=1 tris=12 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.43 versions=1 vp=699a3b9165f36d2f
+# 1ca5b8c799cb15d1 # low ground pieces=1 tris=12 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.56 versions=1 vp=699a3b9165f36d2f
+# 1d97fa3490b63f81 # low ground pieces=1 tris=11 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.57 versions=1 vp=699a3b9165f36d2f
+# 1f722e6003cb0b0a # low ground pieces=1 tris=11 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.62 versions=1 vp=699a3b9165f36d2f
+# 20f77abee552307e # low ground pieces=1 tris=9 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.50 versions=1 vp=699a3b9165f36d2f
+# 2312373a54d3508c # low ground pieces=1 tris=8 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.59 versions=1 vp=90b48c115f48d8b3
+# 2367ac95cd1ab295 # low ground pieces=1 tris=12 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.43 versions=2 vp=d0ea58881def9413
+# 26fe00a4ed95793e # low ground pieces=1 tris=8 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.67 versions=1 vp=2fb9d5814ec99e73
+# 28b9517f24434b23 # low ground pieces=1 tris=11 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.57 versions=1 vp=4160e7c7f7ed6213
+# 29c54db594f7f42f # low ground pieces=1 tris=10 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.57 versions=1 vp=699a3b9165f36d2f
+# 2a129f6a7e276f8d # low ground pieces=1 tris=9 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.58 versions=1 vp=699a3b9165f36d2f
+# 2ca1a10ecc59def7 # low ground pieces=1 tris=8 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.80 versions=2 vp=a82e18f76cf14133
+# 2e12b9799cf92078 # low ground pieces=1 tris=11 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.57 versions=1 vp=699a3b9165f36d2f
+# 2e3bf2be3bdf5047 # low ground pieces=1 tris=8 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.59 versions=1 vp=6587fbe094c73950
+# 35c00a38c28acbf4 # low ground pieces=1 tris=11 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.43 versions=1 vp=699a3b9165f36d2f
+# 3649b50eb91a51b2 # low ground pieces=1 tris=12 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.43 versions=1 vp=90b48c115f48d8b3
+# 37dbd61bb9945c35 # low ground pieces=1 tris=8 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.50 versions=1 vp=90b48c115f48d8b3
+# 37e94ac2e5c4e2c1 # low ground pieces=1 tris=12 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.43 versions=1 vp=699a3b9165f36d2f
+# 40cb844d2fde1fbc # low ground pieces=1 tris=11 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.57 versions=1 vp=699a3b9165f36d2f
+# 53fee63ef23d1e34 # low ground pieces=1 tris=9 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.58 versions=1 vp=699a3b9165f36d2f
+# 576bd8f3a94e0698 # low ground pieces=1 tris=12 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.43 versions=1 vp=90b48c115f48d8b3
+# 5baf746742d76f82 # low ground pieces=1 tris=8 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.50 versions=1 vp=699a3b9165f36d2f
+# 613dd1dead9cb5fa # low ground pieces=1 tris=11 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.73 versions=1 vp=699a3b9165f36d2f
+# 6dabca4a320fbed2 # low ground pieces=1 tris=10 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.50 versions=1 vp=90b48c115f48d8b3
+# 7794f6476740c934 # low ground pieces=1 tris=8 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.59 versions=1 vp=699a3b9165f36d2f
+# 7ddf85534fff8a17 # low ground pieces=1 tris=11 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.43 versions=1 vp=90b48c115f48d8b3
+# 80e2f543b9ef8e91 # low ground pieces=1 tris=8 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.50 versions=1 vp=699a3b9165f36d2f
+# 8987bf941fa43a99 # low ground pieces=1 tris=10 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.50 versions=2 vp=d0ea58881def9413
+# 8d55da64cedf8547 # low ground pieces=1 tris=8 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.50 versions=1 vp=90b48c115f48d8b3
+# 92b1cc9ee096af5b # low ground pieces=1 tris=8 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.59 versions=1 vp=90b48c115f48d8b3
+# 9724de7af5fff8b5 # low ground pieces=1 tris=9 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.58 versions=1 vp=699a3b9165f36d2f
+# 9c6a8ea2ba1a10aa # low ground pieces=1 tris=12 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.50 versions=1 vp=90b48c115f48d8b3
+# a25d628b63d8d3b8 # low ground pieces=1 tris=12 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.76 versions=1 vp=699a3b9165f36d2f
+# a27354d6064a7966 # low ground pieces=1 tris=8 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.59 versions=1 vp=699a3b9165f36d2f
+# aab3ee4cc82af912 # low ground pieces=1 tris=11 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.68 versions=1 vp=b051587e9963b7be
+# b17e9e1dd3174a90 # low ground pieces=1 tris=8 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.59 versions=1 vp=699a3b9165f36d2f
+# b72174fd9b192f85 # low ground pieces=1 tris=12 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.56 versions=1 vp=b051587e9963b7be
+# b8ea59c972c49726 # low ground pieces=1 tris=11 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.43 versions=1 vp=2fb9d5814ec99e73
+# bdd2af4c64f79640 # low ground pieces=1 tris=11 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.43 versions=1 vp=699a3b9165f36d2f
+# bf1342b11db2f404 # low ground pieces=1 tris=12 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.50 versions=2 vp=b051587e9963b7be
+# c11630516cc9e3b3 # low ground pieces=1 tris=8 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.59 versions=1 vp=6587fbe094c73950
+# c331ced94281cf01 # low ground pieces=1 tris=9 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.50 versions=1 vp=90b48c115f48d8b3
+# c418049c178a21cc # low ground pieces=1 tris=8 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.50 versions=1 vp=90b48c115f48d8b3
+# c555886e7f0178f0 # low ground pieces=1 tris=8 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.59 versions=1 vp=6587fbe094c73950
+# c785f3a109222f8d # low ground pieces=1 tris=8 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.50 versions=1 vp=90b48c115f48d8b3
+# c98894877c2184a8 # low ground pieces=1 tris=8 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.59 versions=1 vp=4160e7c7f7ed6213
+# ca0ee9276aeb6df1 # low ground pieces=1 tris=10 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.57 versions=1 vp=699a3b9165f36d2f
+# d297c5e77cee866e # low ground pieces=1 tris=12 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.62 versions=1 vp=6587fbe094c73950
+# d66abf8ba8fbed72 # low ground pieces=1 tris=10 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.42 versions=1 vp=90b48c115f48d8b3
+# d8bdf059d5858ee3 # low ground pieces=1 tris=10 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.57 versions=1 vp=699a3b9165f36d2f
+# de32cf1ea4c109ee # low ground pieces=1 tris=8 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.59 versions=1 vp=699a3b9165f36d2f
+# e34f428454d4d652 # low ground pieces=1 tris=9 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.77 versions=1 vp=2fb9d5814ec99e73
+# e388e4e561c06c1a # low ground pieces=1 tris=12 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.43 versions=1 vp=90b48c115f48d8b3
+# e4b9bd4d1505cc4d # low ground pieces=1 tris=12 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.56 versions=1 vp=4160e7c7f7ed6213
+# e5f680ca1c98db5b # low ground pieces=1 tris=8 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.50 versions=1 vp=90b48c115f48d8b3
+# e7239c7cf91e5c3e # low ground pieces=1 tris=11 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.68 versions=1 vp=2fb9d5814ec99e73
+# e943cca33483d37b # low ground pieces=1 tris=9 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.58 versions=2 vp=699a3b9165f36d2f
+# ef5facee8110ec6a # low ground pieces=1 tris=12 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.56 versions=1 vp=2fb9d5814ec99e73
+# f0229f44448bf701 # low ground pieces=1 tris=9 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.58 versions=1 vp=4160e7c7f7ed6213
+# f208dc7c739797a4 # low ground pieces=1 tris=11 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.50 versions=1 vp=699a3b9165f36d2f
+# f40ab01512745f4e # low ground pieces=1 tris=8 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.50 versions=1 vp=2fb9d5814ec99e73
+# fb1c8d48537bd721 # low ground pieces=1 tris=10 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.50 versions=1 vp=699a3b9165f36d2f
+# fe5ef8cc1e490612 # low ground pieces=1 tris=10 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.75 versions=1 vp=699a3b9165f36d2f
+# ff49dc52c43503e9 # low ground pieces=1 tris=11 cards=1.00 standing=1.00 strands=0.00 same_uv=0.00 open=0.50 versions=1 vp=90b48c115f48d8b3
+# 17a9d80d8b128ff7 hang # low hanging pieces=2 tris=19 cards=1.00 standing=1.00 strands=1.00 same_uv=0.00 open=0.57 versions=1 vp=90b48c115f48d8b3
+# 20d00bb05dae3f7e hang # low hanging pieces=2 tris=19 cards=1.00 standing=1.00 strands=1.00 same_uv=0.00 open=0.57 versions=1 vp=90b48c115f48d8b3
+# 222d16236dd9a43b hang # low hanging pieces=2 tris=24 cards=1.00 standing=1.00 strands=1.00 same_uv=1.00 open=0.56 versions=1 vp=90b48c115f48d8b3
+# 2cdfa7c7389b65a9 hang # low hanging pieces=2 tris=14 cards=1.00 standing=1.00 strands=0.50 same_uv=0.00 open=0.65 versions=1 vp=b051587e9963b7be
+# 2f911eeb4fcc23b5 hang # low hanging pieces=2 tris=18 cards=1.00 standing=1.00 strands=1.00 same_uv=0.00 open=0.58 versions=1 vp=90b48c115f48d8b3
+# 3a127dd0faee5608 hang # low hanging pieces=2 tris=8 cards=1.00 standing=1.00 strands=1.00 same_uv=0.00 open=0.67 versions=2 vp=a82e18f76cf14133
+# 460bec042594977b hang # low hanging pieces=2 tris=24 cards=1.00 standing=1.00 strands=1.00 same_uv=1.00 open=0.56 versions=1 vp=90b48c115f48d8b3
+# 4b40dcd5c83b2292 hang # low hanging pieces=2 tris=13 cards=1.00 standing=1.00 strands=0.50 same_uv=0.00 open=0.66 versions=1 vp=b051587e9963b7be
+# 69a2b1501887be16 hang # low hanging pieces=2 tris=13 cards=1.00 standing=1.00 strands=1.00 same_uv=0.00 open=0.61 versions=2 vp=a82e18f76cf14133
+# 74eb647b1ec28a58 hang # low hanging pieces=2 tris=17 cards=1.00 standing=1.00 strands=1.00 same_uv=0.00 open=0.58 versions=1 vp=90b48c115f48d8b3
+# 7a48d8746703c62a hang # low hanging pieces=2 tris=13 cards=1.00 standing=1.00 strands=0.50 same_uv=0.00 open=0.61 versions=1 vp=90b48c115f48d8b3
+# 86b3a5ea463f5874 hang # low hanging pieces=2 tris=24 cards=1.00 standing=1.00 strands=1.00 same_uv=1.00 open=0.56 versions=1 vp=90b48c115f48d8b3
+# 8dab26d21f89328d hang # low hanging pieces=2 tris=18 cards=1.00 standing=1.00 strands=1.00 same_uv=0.00 open=0.50 versions=2 vp=a82e18f76cf14133
+# 9a3132462f846ff9 hang # low hanging pieces=2 tris=17 cards=1.00 standing=1.00 strands=1.00 same_uv=0.00 open=0.58 versions=1 vp=90b48c115f48d8b3
+# a8d211aee51ad518 hang # low hanging pieces=2 tris=23 cards=1.00 standing=1.00 strands=1.00 same_uv=1.00 open=0.56 versions=1 vp=90b48c115f48d8b3
+# a8f86b184136aa7e hang # low hanging pieces=2 tris=10 cards=1.00 standing=1.00 strands=1.00 same_uv=0.00 open=0.64 versions=2 vp=a82e18f76cf14133
+# acbfb0628ed071ca hang # low hanging pieces=2 tris=8 cards=1.00 standing=1.00 strands=0.50 same_uv=0.00 open=0.67 versions=1 vp=b051587e9963b7be
+# ae7ad950487d41a1 hang # low hanging pieces=2 tris=10 cards=1.00 standing=1.00 strands=0.50 same_uv=0.00 open=0.64 versions=1 vp=90b48c115f48d8b3
+# b33c9dbfb50ad01e hang # low hanging pieces=2 tris=10 cards=1.00 standing=1.00 strands=0.50 same_uv=0.00 open=0.64 versions=1 vp=b051587e9963b7be
+# c4fe471b64b73ff4 hang # low hanging pieces=2 tris=17 cards=1.00 standing=1.00 strands=1.00 same_uv=0.00 open=0.58 versions=1 vp=90b48c115f48d8b3
+# c968db86e334910d hang # low hanging pieces=2 tris=9 cards=1.00 standing=1.00 strands=0.50 same_uv=0.00 open=0.65 versions=1 vp=90b48c115f48d8b3
+# cab2ee0e4a55a5aa hang # low hanging pieces=2 tris=10 cards=1.00 standing=1.00 strands=1.00 same_uv=0.00 open=0.64 versions=2 vp=a82e18f76cf14133
+# cd8f8e15304e6c1c hang # low hanging pieces=2 tris=11 cards=1.00 standing=1.00 strands=0.50 same_uv=0.00 open=0.62 versions=1 vp=90b48c115f48d8b3
+# d16a89a2a172d1c5 hang # low hanging pieces=2 tris=22 cards=1.00 standing=1.00 strands=1.00 same_uv=1.00 open=0.57 versions=1 vp=90b48c115f48d8b3
+# d404aaa070edc928 hang # low hanging pieces=2 tris=9 cards=1.00 standing=1.00 strands=1.00 same_uv=0.00 open=0.65 versions=2 vp=a82e18f76cf14133
+# d73867108e760874 hang # low hanging pieces=2 tris=15 cards=1.00 standing=1.00 strands=1.00 same_uv=0.00 open=0.55 versions=2 vp=a82e18f76cf14133
+# e9eaeae9ab023d1c hang # low hanging pieces=2 tris=8 cards=1.00 standing=1.00 strands=0.50 same_uv=0.00 open=0.67 versions=2 vp=efc0e2aae24fcad4
+# eb3eca973bc1e56a hang # low hanging pieces=2 tris=12 cards=1.00 standing=1.00 strands=1.00 same_uv=0.00 open=0.62 versions=2 vp=a82e18f76cf14133
+# eb5f2b2b1e08c877 hang # low hanging pieces=2 tris=9 cards=1.00 standing=1.00 strands=0.50 same_uv=0.00 open=0.65 versions=1 vp=6587fbe094c73950
+# 13fd1c8134f8a5d0 hang # low hanging pieces=1 tris=9 cards=1.00 standing=1.00 strands=1.00 same_uv=0.00 open=0.58 versions=1 vp=90b48c115f48d8b3
+# 1693c40dcbf73c63 hang # low hanging pieces=1 tris=8 cards=1.00 standing=1.00 strands=1.00 same_uv=0.00 open=0.59 versions=1 vp=90b48c115f48d8b3
+# 2aa752dba9c03db7 hang # low hanging pieces=1 tris=8 cards=1.00 standing=1.00 strands=1.00 same_uv=0.00 open=0.59 versions=1 vp=90b48c115f48d8b3
+# 31e65c3faaabbf63 hang # low hanging pieces=1 tris=9 cards=1.00 standing=1.00 strands=1.00 same_uv=0.00 open=0.58 versions=1 vp=699a3b9165f36d2f
+# 359a3fc75a679cef hang # low hanging pieces=1 tris=8 cards=1.00 standing=1.00 strands=1.00 same_uv=0.00 open=0.59 versions=1 vp=2fb9d5814ec99e73
+# 3721c660ffa1246d hang # low hanging pieces=1 tris=12 cards=1.00 standing=1.00 strands=1.00 same_uv=0.00 open=0.50 versions=1 vp=2fb9d5814ec99e73
+# 383faa0ad9aedf70 hang # low hanging pieces=1 tris=10 cards=1.00 standing=1.00 strands=1.00 same_uv=0.00 open=0.57 versions=1 vp=699a3b9165f36d2f
+# 4961f3d3d29f754a hang # low hanging pieces=1 tris=12 cards=1.00 standing=1.00 strands=1.00 same_uv=0.00 open=0.43 versions=2 vp=a82e18f76cf14133
+# 509be7661c572039 hang # low hanging pieces=1 tris=10 cards=1.00 standing=1.00 strands=1.00 same_uv=0.00 open=0.50 versions=1 vp=90b48c115f48d8b3
+# 56c657cc2569f85a hang # low hanging pieces=1 tris=8 cards=1.00 standing=1.00 strands=1.00 same_uv=0.00 open=0.50 versions=2 vp=a82e18f76cf14133
+# 5e60e99707486187 hang # low hanging pieces=1 tris=9 cards=1.00 standing=1.00 strands=1.00 same_uv=0.00 open=0.50 versions=2 vp=a82e18f76cf14133
+# 63309d0e02973241 hang # low hanging pieces=1 tris=8 cards=1.00 standing=1.00 strands=1.00 same_uv=0.00 open=0.59 versions=1 vp=90b48c115f48d8b3
+# 678c4f984b646f75 hang # low hanging pieces=1 tris=10 cards=1.00 standing=1.00 strands=1.00 same_uv=0.00 open=0.50 versions=1 vp=90b48c115f48d8b3
+# 6e8fd45ea12bca43 hang # low hanging pieces=1 tris=12 cards=1.00 standing=1.00 strands=1.00 same_uv=0.00 open=0.50 versions=1 vp=90b48c115f48d8b3
+# 750a7a56079ae954 hang # low hanging pieces=1 tris=8 cards=1.00 standing=1.00 strands=1.00 same_uv=0.00 open=0.59 versions=1 vp=699a3b9165f36d2f
+# 762d1df0a466ee00 hang # low hanging pieces=1 tris=12 cards=1.00 standing=1.00 strands=1.00 same_uv=0.00 open=0.56 versions=1 vp=699a3b9165f36d2f
+# 7fddcc38aef36dd2 hang # low hanging pieces=1 tris=12 cards=1.00 standing=1.00 strands=1.00 same_uv=0.00 open=0.43 versions=2 vp=a82e18f76cf14133
+# 81c79b75e22f6c02 hang # low hanging pieces=1 tris=8 cards=1.00 standing=1.00 strands=1.00 same_uv=0.00 open=0.59 versions=1 vp=90b48c115f48d8b3
+# 8396358819a65de1 hang # low hanging pieces=1 tris=8 cards=1.00 standing=1.00 strands=1.00 same_uv=0.00 open=0.59 versions=1 vp=90b48c115f48d8b3
+# 963439fde35d1666 hang # low hanging pieces=1 tris=8 cards=1.00 standing=1.00 strands=1.00 same_uv=0.00 open=0.59 versions=1 vp=90b48c115f48d8b3
+# a181e5fabb100ba1 hang # low hanging pieces=1 tris=12 cards=1.00 standing=1.00 strands=1.00 same_uv=0.00 open=0.56 versions=1 vp=699a3b9165f36d2f
+# b20b9cc4e2d01260 hang # low hanging pieces=1 tris=12 cards=1.00 standing=1.00 strands=1.00 same_uv=0.00 open=0.43 versions=2 vp=a82e18f76cf14133
+# b296197c1669bab9 hang # low hanging pieces=1 tris=10 cards=1.00 standing=1.00 strands=1.00 same_uv=0.00 open=0.57 versions=1 vp=90b48c115f48d8b3
+# bbdcc71d94bd5fff hang # low hanging pieces=1 tris=9 cards=1.00 standing=1.00 strands=1.00 same_uv=0.00 open=0.50 versions=1 vp=b051587e9963b7be
+# c277a6f2e22b1716 hang # low hanging pieces=1 tris=8 cards=1.00 standing=1.00 strands=1.00 same_uv=0.00 open=0.59 versions=1 vp=90b48c115f48d8b3
+# c2c14a7209f23f6f hang # low hanging pieces=1 tris=10 cards=1.00 standing=1.00 strands=1.00 same_uv=0.00 open=0.57 versions=1 vp=90b48c115f48d8b3
+# c30829aa5125a749 hang # low hanging pieces=1 tris=10 cards=1.00 standing=1.00 strands=1.00 same_uv=0.00 open=0.57 versions=1 vp=90b48c115f48d8b3
+# c3d2bf23f64f6dca hang # low hanging pieces=1 tris=8 cards=1.00 standing=1.00 strands=1.00 same_uv=0.00 open=0.59 versions=1 vp=2fb9d5814ec99e73
+# c47b2710d46efd0d hang # low hanging pieces=1 tris=8 cards=1.00 standing=1.00 strands=1.00 same_uv=0.00 open=0.50 versions=2 vp=a82e18f76cf14133
+# c48693e9b7408384 hang # low hanging pieces=1 tris=12 cards=1.00 standing=1.00 strands=1.00 same_uv=0.00 open=0.43 versions=2 vp=a82e18f76cf14133
+# c60a825ab741241f hang # low hanging pieces=1 tris=9 cards=1.00 standing=1.00 strands=1.00 same_uv=0.00 open=0.58 versions=1 vp=2fb9d5814ec99e73
+# c7a717ea017d1fde hang # low hanging pieces=1 tris=11 cards=1.00 standing=1.00 strands=1.00 same_uv=0.00 open=0.43 versions=2 vp=a82e18f76cf14133
+# ca24d52a549d4434 hang # low hanging pieces=1 tris=8 cards=1.00 standing=1.00 strands=1.00 same_uv=0.00 open=0.59 versions=1 vp=699a3b9165f36d2f
+# cf70f8bdadb9dc35 hang # low hanging pieces=1 tris=8 cards=1.00 standing=1.00 strands=1.00 same_uv=0.00 open=0.59 versions=1 vp=699a3b9165f36d2f
+# d07b089d11b5f8b1 hang # low hanging pieces=1 tris=11 cards=1.00 standing=1.00 strands=1.00 same_uv=0.00 open=0.57 versions=1 vp=90b48c115f48d8b3
+# d5a59494dfd137cd hang # low hanging pieces=1 tris=10 cards=1.00 standing=1.00 strands=1.00 same_uv=0.00 open=0.57 versions=1 vp=699a3b9165f36d2f
+# d5c918ce7365db13 hang # low hanging pieces=1 tris=8 cards=1.00 standing=1.00 strands=1.00 same_uv=0.00 open=0.59 versions=1 vp=699a3b9165f36d2f
+# de3935f8dfc55336 hang # low hanging pieces=1 tris=12 cards=1.00 standing=1.00 strands=1.00 same_uv=0.00 open=0.43 versions=2 vp=a82e18f76cf14133
+# dfa8de23bce5dc6e hang # low hanging pieces=1 tris=10 cards=1.00 standing=1.00 strands=1.00 same_uv=0.00 open=0.50 versions=2 vp=a82e18f76cf14133
+# e37579403809f5ff hang # low hanging pieces=1 tris=10 cards=1.00 standing=1.00 strands=1.00 same_uv=0.00 open=0.57 versions=1 vp=2fb9d5814ec99e73

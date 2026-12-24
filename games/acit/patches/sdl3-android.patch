@@ -1,0 +1,370 @@
+diff --git a/include/SDL3/SDL_events.h b/include/SDL3/SDL_events.h
+index 7f755c6..dd3c4e1 100644
+--- a/include/SDL3/SDL_events.h
++++ b/include/SDL3/SDL_events.h
+@@ -76,6 +76,10 @@ extern "C" {
+ 
+ /* General keyboard/mouse/pen state definitions */
+ 
++/* Aphelion Android extension: SDL_EVENT_USER with this code reports actual OS
++ * pointer capture. data1 is 0/1, windowID identifies the game view. */
++#define SDL_APH_ANDROID_MOUSE_CAPTURE 0x5241434D
++
+ /**
+  * The types of events that can be delivered.
+  *
+diff --git a/src/core/android/SDL_android.c b/src/core/android/SDL_android.c
+index c4f517d..2214910 100644
+--- a/src/core/android/SDL_android.c
++++ b/src/core/android/SDL_android.c
+@@ -41,6 +41,7 @@
+ #include <android/asset_manager_jni.h>
+ #include <sys/system_properties.h>
+ #include <pthread.h>
++#include <sys/prctl.h>
+ #include <sys/types.h>
+ #include <unistd.h>
+ #include <dlfcn.h>
+@@ -136,6 +137,9 @@ JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(onNativeMouse)(
+     JNIEnv *env, jclass jcls,
+     jint button, jint action, jfloat x, jfloat y, jboolean relative);
+ 
++JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(onNativeMouseCaptureChanged)(
++    JNIEnv *env, jclass jcls, jboolean captured);
++
+ JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(onNativePen)(
+     JNIEnv *env, jclass jcls,
+     jint pen_id_in, jint device_type, jint button, jint action, jfloat x, jfloat y, jfloat p);
+@@ -236,6 +240,7 @@ static JNINativeMethod SDLActivity_tab[] = {
+     { "onNativePinchUpdate", "(F)V", SDL_JAVA_INTERFACE(onNativePinchUpdate) },
+     { "onNativePinchEnd", "()V", SDL_JAVA_INTERFACE(onNativePinchEnd) },
+     { "onNativeMouse", "(IIFFZ)V", SDL_JAVA_INTERFACE(onNativeMouse) },
++    { "onNativeMouseCaptureChanged", "(Z)V", SDL_JAVA_INTERFACE(onNativeMouseCaptureChanged) },
+     { "onNativePen", "(IIIIFFF)V", SDL_JAVA_INTERFACE(onNativePen) },
+     { "onNativeAccel", "(FFF)V", SDL_JAVA_INTERFACE(onNativeAccel) },
+     { "onNativeClipboardChanged", "()V", SDL_JAVA_INTERFACE(onNativeClipboardChanged) },
+@@ -466,6 +471,18 @@ static int Android_NumLifecycleEvents;
+  *       (except for some lost CPU cycles)
+  */
+ 
++/* Aphelion: attach under the thread's own name. With no name, ART names the Java
++ * thread "Thread-N" and renames the native thread to match, so the game's
++ * threads (the PPU main thread, the RSX threads) showed in the companion's
++ * Status page, simpleperf and top as "Thread-3" and the like. */
++static JavaVMAttachArgs *aph_attach_args(JavaVMAttachArgs *args, char name[16])
++{
++    SDL_memset(name, 0, 16);
++    if (prctl(PR_GET_NAME, name, 0, 0, 0) != 0 || !name[0]) return NULL;
++    args->version = JNI_VERSION_1_4; args->name = name; args->group = NULL;
++    return args;
++}
++
+ // Set local storage value
+ static bool Android_JNI_SetEnv(JNIEnv *env)
+ {
+@@ -494,7 +511,8 @@ JNIEnv *Android_JNI_GetEnv(void)
+ 
+         /* Attach the current thread to the JVM and get a JNIEnv.
+          * It will be detached by pthread_create destructor 'Android_JNI_ThreadDestroyed' */
+-        status = (*mJavaVM)->AttachCurrentThread(mJavaVM, &env, NULL);
++        { JavaVMAttachArgs args; char name[16];
++          status = (*mJavaVM)->AttachCurrentThread(mJavaVM, &env, aph_attach_args(&args, name)); }
+         if (status < 0) {
+             __android_log_print(ANDROID_LOG_ERROR, "SDL", "Failed to attach current thread (err=%d)", status);
+             return NULL;
+@@ -523,7 +541,8 @@ bool Android_JNI_SetupThread(void)
+ 
+     /* Attach the current thread to the JVM and get a JNIEnv.
+      * It will be detached by pthread_create destructor 'Android_JNI_ThreadDestroyed' */
+-    status = (*mJavaVM)->AttachCurrentThread(mJavaVM, &env, NULL);
++    { JavaVMAttachArgs args; char name[16];
++          status = (*mJavaVM)->AttachCurrentThread(mJavaVM, &env, aph_attach_args(&args, name)); }
+     if (status < 0) {
+         __android_log_print(ANDROID_LOG_ERROR, "SDL", "Failed to attach current thread (err=%d)", status);
+         return false;
+@@ -1465,6 +1484,17 @@ JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(onNativeMouse)(
+     SDL_UnlockMutex(Android_ActivityMutex);
+ }
+ 
++/* Aphelion: asynchronous Android pointer-capture acknowledgement. */
++JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(onNativeMouseCaptureChanged)(
++    JNIEnv *env, jclass jcls, jboolean captured)
++{
++    SDL_LockMutex(Android_ActivityMutex);
++
++    Android_OnMouseCaptureChanged(Android_Window, captured);
++
++    SDL_UnlockMutex(Android_ActivityMutex);
++}
++
+ // Pen
+ JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(onNativePen)(
+     JNIEnv *env, jclass jcls,
+diff --git a/src/video/android/SDL_androidmouse.c b/src/video/android/SDL_androidmouse.c
+index 0c81925..4fd0949 100644
+--- a/src/video/android/SDL_androidmouse.c
++++ b/src/video/android/SDL_androidmouse.c
+@@ -57,6 +57,9 @@ static const char k_aAndroidButtons[] = { BUTTON_PRIMARY, BUTTON_SECONDARY, BUTT
+ 
+ // Last known Android mouse button state (includes all buttons)
+ static int last_state;
++/* Aphelion: requested SDL relative mode and Android's actual capture differ.
++ * Relative samples count only while captured, absolute ones only while not. */
++static bool capture_active;
+ 
+ // Blank cursor
+ static SDL_Cursor *empty_cursor;
+@@ -190,6 +193,7 @@ void Android_InitMouse(void)
+     SDL_SetDefaultCursor(Android_CreateDefaultCursor());
+ 
+     last_state = 0;
++    capture_active = false;
+ }
+ 
+ void Android_QuitMouse(void)
+@@ -206,15 +210,58 @@ static Uint8 TranslateButton(int state)
+         return SDL_BUTTON_RIGHT;
+     } else if (state & BUTTON_TERTIARY) {
+         return SDL_BUTTON_MIDDLE;
+-    } else if (state & BUTTON_FORWARD) {
+-        return SDL_BUTTON_X1;
+     } else if (state & BUTTON_BACK) {
++        return SDL_BUTTON_X1;
++    } else if (state & BUTTON_FORWARD) {
+         return SDL_BUTTON_X2;
+     } else {
+         return 0;
+     }
+ }
+ 
++/* Aphelion: press and release whatever changed. Captured mice report button
++ * state on their motion events too, and capture loss releases every button. */
++static void Android_MouseButtons(SDL_Window *window, int state)
++{
++    int changes = state ^ last_state;
++    for (int i = 0; i < sizeof(k_aAndroidButtons); i++) {
++        if (changes & k_aAndroidButtons[i]) {
++            SDL_SendMouseButton(0, window, SDL_DEFAULT_MOUSE_ID, TranslateButton(k_aAndroidButtons[i]), (state & k_aAndroidButtons[i]) != 0);
++        }
++    }
++    last_state = state;
++}
++
++static void Android_MouseMotion(SDL_Window *window, float x, float y, bool relative)
++{
++    if (relative != capture_active) {
++        return;
++    }
++    if (relative && !(x >= -32768.0f && x <= 32768.0f && y >= -32768.0f && y <= 32768.0f)) {
++        return; // non-finite or out-of-range driver values
++    }
++    SDL_SendMouseMotion(0, window, SDL_DEFAULT_MOUSE_ID, relative, x, y);
++}
++
++void Android_OnMouseCaptureChanged(SDL_Window *window, bool captured)
++{
++    SDL_Event event;
++    capture_active = captured;
++    if (!window) {
++        last_state = 0;
++        return;
++    }
++    if (!captured) {
++        Android_MouseButtons(window, 0);
++    }
++    SDL_zero(event);
++    event.type = SDL_EVENT_USER;
++    event.user.windowID = SDL_GetWindowID(window);
++    event.user.code = SDL_APH_ANDROID_MOUSE_CAPTURE;
++    event.user.data1 = (void *)(size_t)captured;
++    SDL_PushEvent(&event);
++}
++
+ void Android_OnMouse(SDL_Window *window, int state, int action, float x, float y, bool relative)
+ {
+     int changes_press;
+@@ -227,8 +274,11 @@ void Android_OnMouse(SDL_Window *window, int state, int action, float x, float y
+ 
+     switch (action) {
+     case ACTION_MOVE:
++        Android_MouseButtons(window, state);
++        Android_MouseMotion(window, x, y, relative);
++        break;
+     case ACTION_HOVER_MOVE:
+-        SDL_SendMouseMotion(0, window, SDL_DEFAULT_MOUSE_ID, relative, x, y);
++        Android_MouseMotion(window, x, y, relative);
+         break;
+ 
+     case ACTION_SCROLL:
+@@ -258,7 +308,7 @@ void Android_OnMouse(SDL_Window *window, int state, int action, float x, float y
+         changes_press = state & ~last_state;
+         changes_release = last_state & ~state;
+ 
+-        SDL_SendMouseMotion(0, window, SDL_DEFAULT_MOUSE_ID, relative, x, y);
++        Android_MouseMotion(window, x, y, relative);
+ 
+         // Some versions of Android will send multiple mouse buttons in a single
+         // event, so read it bit-by-bit.
+diff --git a/src/video/android/SDL_androidmouse.h b/src/video/android/SDL_androidmouse.h
+index 4b873a3..2ed3078 100644
+--- a/src/video/android/SDL_androidmouse.h
++++ b/src/video/android/SDL_androidmouse.h
+@@ -26,6 +26,7 @@
+ 
+ extern void Android_InitMouse(void);
+ extern void Android_OnMouse(SDL_Window *window, int button, int action, float x, float y, bool relative);
++extern void Android_OnMouseCaptureChanged(SDL_Window *window, bool captured);
+ extern void Android_QuitMouse(void);
+ 
+ #endif // SDL_androidmouse_h_
+diff --git a/src/video/android/SDL_androidvulkan.c b/src/video/android/SDL_androidvulkan.c
+index cd946fe..af155b6 100644
+--- a/src/video/android/SDL_androidvulkan.c
++++ b/src/video/android/SDL_androidvulkan.c
+@@ -146,7 +146,12 @@ bool Android_Vulkan_CreateSurface(SDL_VideoDevice *_this,
+                             " extension is not enabled in the Vulkan instance.");
+     }
+ 
++    /* Aphelion Android modification: the Java surface lifecycle releases and
++     * replaces native_window under the activity mutex. A render-thread retry must
++     * never hand Vulkan a concurrently released native window. */
++    Android_LockActivityMutex();
+     if (!windowData->native_window) {
++        Android_UnlockActivityMutex();
+         // passing a NULL window violates Vulkan spec
+         return SDL_SetError("Android native window is not available for surface creation, usually because of backgrounding");
+     }
+@@ -157,6 +162,7 @@ bool Android_Vulkan_CreateSurface(SDL_VideoDevice *_this,
+     createInfo.flags = 0;
+     createInfo.window = windowData->native_window;
+     result = vkCreateAndroidSurfaceKHR(instance, &createInfo, allocator, surface);
++    Android_UnlockActivityMutex();
+     if (result != VK_SUCCESS) {
+         if (result == VK_ERROR_NATIVE_WINDOW_IN_USE_KHR) {
+             return SDL_SetError("vkCreateAndroidSurfaceKHR failed: %s, was the window created with SDL_WINDOW_VULKAN?", SDL_Vulkan_GetResultString(result));
+diff --git a/src/joystick/hidapi/SDL_hidapi_xboxone.c b/src/joystick/hidapi/SDL_hidapi_xboxone.c
+index 5c92bb0..48e9068 100644
+--- a/src/joystick/hidapi/SDL_hidapi_xboxone.c
++++ b/src/joystick/hidapi/SDL_hidapi_xboxone.c
+@@ -129,6 +129,7 @@ typedef struct
+     Uint64 start_time;
+     Uint8 sequence;
+     Uint64 send_time;
++    bool xbox_nano;
+     bool has_guide_packet;
+     bool has_color_led;
+     bool has_paddles;
+@@ -383,6 +384,11 @@ static bool HIDAPI_DriverXboxOne_IsSupportedDevice(SDL_HIDAPI_Device *device, co
+         return false;
+     }
+ #endif
++    if (vendor_id == USB_VENDOR_MICROSOFT &&
++        (product_id == USB_PRODUCT_XBOX_ONE_NANO ||
++         product_id == USB_PRODUCT_XBOX_ONE_NANO_BLE)) {
++        return true;
++    }
+     if (interface_class &&
+         (interface_class != LIBUSB_CLASS_VENDOR_SPEC ||
+          interface_subclass != XBONE_IFACE_SUBCLASS ||
+@@ -467,6 +473,12 @@ static bool HIDAPI_DriverXboxOne_InitDevice(SDL_HIDAPI_Device *device)
+     ctx->has_trigger_rumble = ControllerHasTriggerRumble(ctx->vendor_id, ctx->product_id);
+     ctx->has_share_button = ControllerHasShareButton(ctx->vendor_id, ctx->product_id);
+ 
++    if (device->vendor_id == USB_VENDOR_MICROSOFT &&
++        (device->product_id == USB_PRODUCT_XBOX_ONE_NANO ||
++         device->product_id == USB_PRODUCT_XBOX_ONE_NANO_BLE)) {
++        ctx->xbox_nano = true;
++    }
++
+     // Assume that the controller is correctly initialized when we start
+     if (!ControllerSendsAnnouncement(device->vendor_id, device->product_id)) {
+         // Jump into the startup sequence for this controller
+@@ -623,15 +635,15 @@ static Uint32 HIDAPI_DriverXboxOne_GetJoystickCapabilities(SDL_HIDAPI_Device *de
+     SDL_DriverXboxOne_Context *ctx = (SDL_DriverXboxOne_Context *)device->context;
+     Uint32 result = 0;
+ 
+-    result |= SDL_JOYSTICK_CAP_RUMBLE;
++    if (!ctx->xbox_nano) {
++        result |= SDL_JOYSTICK_CAP_RUMBLE;
++    }
+     if (ctx->has_trigger_rumble) {
+         result |= SDL_JOYSTICK_CAP_TRIGGER_RUMBLE;
+     }
+-
+     if (ctx->has_color_led) {
+         result |= SDL_JOYSTICK_CAP_RGB_LED;
+     }
+-
+     return result;
+ }
+ 
+@@ -1249,6 +1261,26 @@ static void HIDAPI_DriverXboxOne_HandleModePacket(SDL_Joystick *joystick, SDL_Dr
+     SDL_SendJoystickButton(timestamp, joystick, SDL_GAMEPAD_BUTTON_GUIDE, ((data[0] & 0x01) != 0));
+ }
+ 
++static void HIDAPI_DriverXboxOneBluetooth_HandleNanoButtons(Uint64 timestamp, SDL_Joystick *joystick, SDL_DriverXboxOne_Context *ctx, const Uint8 *data, int size)
++{
++    if (ctx->last_state[14] != data[14]) {
++        SDL_SendJoystickButton(timestamp, joystick, SDL_GAMEPAD_BUTTON_SOUTH, ((data[14] & 0x01) != 0));
++        SDL_SendJoystickButton(timestamp, joystick, SDL_GAMEPAD_BUTTON_EAST, ((data[14] & 0x02) != 0));
++        SDL_SendJoystickButton(timestamp, joystick, SDL_GAMEPAD_BUTTON_WEST, ((data[14] & 0x08) != 0));
++        SDL_SendJoystickButton(timestamp, joystick, SDL_GAMEPAD_BUTTON_NORTH, ((data[14] & 0x10) != 0));
++        SDL_SendJoystickButton(timestamp, joystick, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, ((data[14] & 0x40) != 0));
++        SDL_SendJoystickButton(timestamp, joystick, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, ((data[14] & 0x80) != 0));
++    }
++
++    if (ctx->last_state[15] != data[15]) {
++        SDL_SendJoystickButton(timestamp, joystick, SDL_GAMEPAD_BUTTON_BACK, ((data[15] & 0x04) != 0));
++        SDL_SendJoystickButton(timestamp, joystick, SDL_GAMEPAD_BUTTON_START, ((data[15] & 0x08) != 0));
++        SDL_SendJoystickButton(timestamp, joystick, SDL_GAMEPAD_BUTTON_GUIDE, ((data[15] & 0x10) != 0));
++        SDL_SendJoystickButton(timestamp, joystick, SDL_GAMEPAD_BUTTON_LEFT_STICK, ((data[15] & 0x20) != 0));
++        SDL_SendJoystickButton(timestamp, joystick, SDL_GAMEPAD_BUTTON_RIGHT_STICK, ((data[15] & 0x40) != 0));
++    }
++}
++
+ /*
+  * Xbox One S with firmware 3.1.1221 uses a 16 byte packet and the GUIDE button in a separate packet
+  */
+@@ -1376,8 +1408,12 @@ static void HIDAPI_DriverXboxOneBluetooth_HandleStatePacket(SDL_Joystick *joysti
+     Uint64 timestamp = SDL_GetTicksNS();
+ 
+     if (size == 16) {
+-        // Original Xbox One S, with separate report for guide button
+-        HIDAPI_DriverXboxOneBluetooth_HandleButtons16(timestamp, joystick, ctx, data, size);
++        if (ctx->xbox_nano) {
++            HIDAPI_DriverXboxOneBluetooth_HandleNanoButtons(timestamp, joystick, ctx, data, size);
++        } else {
++            // Original Xbox One S, with separate report for guide button
++            HIDAPI_DriverXboxOneBluetooth_HandleButtons16(timestamp, joystick, ctx, data, size);
++        }
+     } else if (size > 16) {
+         HIDAPI_DriverXboxOneBluetooth_HandleButtons(timestamp, joystick, ctx, data, size);
+     } else {
+@@ -1953,11 +1989,10 @@ static bool HIDAPI_DriverXboxOne_UpdateDevice(SDL_HIDAPI_Device *device)
+         HIDAPI_DumpPacket("Xbox One packet: size = %d", data, size);
+ #endif
+         if (ctx->descriptor) {
+-            if (!joystick) {
+-                break;
++            if (joystick) {
++                HIDAPI_DriverXboxOne_HandleDescriptorReport(joystick, ctx, data, size);
+             }
+-            HIDAPI_DriverXboxOne_HandleDescriptorReport(joystick, ctx, data, size);
+-        } else if (device->is_bluetooth) {
++        } else if (device->is_bluetooth || ctx->xbox_nano) {
+             switch (data[0]) {
+             case 0x01:
+                 if (!joystick) {
+diff --git a/src/joystick/usb_ids.h b/src/joystick/usb_ids.h
+index 2654b93..58f0a5c 100644
+--- a/src/joystick/usb_ids.h
++++ b/src/joystick/usb_ids.h
+@@ -207,6 +207,8 @@
+ #define USB_PRODUCT_XBOX_ONE_S_REV2_BLE                   0x0b20
+ #define USB_PRODUCT_XBOX_SERIES_X                         0x0b12
+ #define USB_PRODUCT_XBOX_SERIES_X_BLE                     0x0b13
++#define USB_PRODUCT_XBOX_ONE_NANO                         0x0b4e
++#define USB_PRODUCT_XBOX_ONE_NANO_BLE                     0x0b4f
+ #define USB_PRODUCT_XBOX_ONE_XBOXGIP_CONTROLLER           0x02ff // XBOXGIP driver software PID
+ #define USB_PRODUCT_STEAM_VIRTUAL_GAMEPAD                 0x11ff
+ #define USB_PRODUCT_HANDHELDLEGEND_SINPUT_GENERIC         0x10c6

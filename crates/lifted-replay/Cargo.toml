@@ -1,0 +1,22 @@
+[package]
+name = "aphelion-lifted-replay"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "Replays recorded SPU job runs through the lifted C code, for benchmarks"
+
+[dependencies]
+aphelion-engine = { path = "../engine" }
+perihelion-runtime = { git = "https://github.com/petralithic/perihelion", rev = "d55a00500b60dd7d93fae4ee27bc15a226c505f1" }
+
+[build-dependencies]
+cc = "1.12"
+
+[dev-dependencies]
+criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
+
+[[bench]]
+name = "lifted"
+harness = false

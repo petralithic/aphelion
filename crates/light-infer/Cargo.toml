@@ -1,0 +1,33 @@
+[package]
+name = "aphelion-light-infer"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "Infers a level's placed lights from its baked lightmaps (and a replay's mesh dump), writes its light file to a pack folder and checks the palette"
+
+[[bin]]
+name = "light-infer"
+path = "src/main.rs"
+
+[dependencies]
+aphelion-files = { package = "aphelion-game-files", path = "../game-files" }
+png = "0.18.1"
+perihelion-mesh = { git = "https://github.com/petralithic/perihelion", rev = "d55a00500b60dd7d93fae4ee27bc15a226c505f1" }
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+# grid cells and counts move between f32, i64 and usize
+cast_possible_truncation = "allow"
+cast_precision_loss = "allow"
+# x, y, z, r, g, b
+many_single_char_names = "allow"
+# weighted sums written as they read
+suboptimal_flops = "allow"
+# the pool search reads best whole
+too_many_lines = "allow"
+
+[lints.cargo]
+unused_dependencies = "warn"

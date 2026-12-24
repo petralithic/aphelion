@@ -1,0 +1,23 @@
+# The game's own gloss masks, for `aph-materials build --gloss`: each line a colour texture and the
+# mask painted over the same UVs, as `aph-materials pairs` found them in the draws of a capture. Each
+# size the game streams a texture in at is a texture of its own. Add a level's by running pairs on it.
+
+# Zolar Forest combat: Ratchet, his wrench and what stands around him
+054684ec33a8b481-256x256-88 0ed8134352c99064-256x256-86
+0db5bd9384db493e-256x256-88 a39ce619bb56e67c-256x256-86
+192f9093f81667d0-512x512-86 749b234e37653df9-128x128-86
+3e5a2f080a7699ba-256x256-86 b403f92ba408786b-256x256-86
+4f04fee7ca7d57ae-256x256-86 5f0e6ded689868a5-256x256-86
+597695e80eb900ea-256x256-88 91d8ec8bcad4acf6-256x256-86
+642218d9a0963427-512x256-88 6c00c8934d4ccb68-256x128-86
+6fca773c0d54cc48-128x128-86 0d80b402701b081f-128x128-86
+cecc6623cc9dbf23-256x256-86 dd7c9307c09240fd-256x256-86
+d088108deff8a247-512x512-88 2e92816ac54efe1f-512x512-86
+e01065cf88fe15de-512x512-86 bf02b29991e6bce0-512x512-86
+e02d0014ac332ea8-128x128-86 5a903002623335a6-128x128-86
+e03cd77cb092e63d-256x256-86 bf02b29991e6bce0-512x512-86
+e87e0363138d50c1-256x256-88 5eff4702dfe80849-256x256-86
+fed4efab9aeb61bc-256x256-86 6abd81b1aa6185ed-256x256-86
+
+# The orange pistol (paired by eye)
+4035fc5b8f3d012d-256x256-88 fa1fde8b6eadef7f-256x256-86

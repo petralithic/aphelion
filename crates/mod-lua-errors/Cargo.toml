@@ -1,0 +1,17 @@
+[package]
+name = "aphelion-mod-lua-errors"
+version = "1.0.0"
+edition = "2024"
+license.workspace = true
+repository.workspace = true
+description = "Example code mod: logs every Lua error and level change (engine feature mod-lua-errors)"
+
+[dependencies]
+aphelion-mod-api = { path = "../mod-api" }
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+
+[lints.cargo]
+unused_dependencies = "warn"

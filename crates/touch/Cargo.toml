@@ -1,0 +1,16 @@
+[package]
+name = "aphelion-touch"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+repository.workspace = true
+description = "On-screen touch controls for phones and tablets without a controller"
+
+[dependencies]
+# The trait the controls plug into (src/sdl.rs).
+perihelion-runtime = { git = "https://github.com/petralithic/perihelion", rev = "d55a00500b60dd7d93fae4ee27bc15a226c505f1", optional = true }
+
+[features]
+# The controls on SDL2, for the runtime (src/sdl.rs). The game turns it on through
+# aphelion-engine's touch-sdl feature, where it links SDL2.
+sdl = ["dep:perihelion-runtime"]

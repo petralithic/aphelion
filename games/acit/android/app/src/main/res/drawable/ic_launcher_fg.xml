@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The Aphelion emblem without its plate (launcher/assets/emblem.svg), inside the adaptive icon's
+     safe zone (66 of 108 dp). Also the themed icon, which uses only its shape. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group
+        android:translateX="54"
+        android:translateY="54"
+        android:rotation="-38"
+        android:scaleX="0.072"
+        android:scaleY="0.072">
+        <group android:translateX="-10">
+            <path
+                android:pathData="M334,0 A334,334 0 0 1 -334,0 A334,334 0 0 1 334,0"
+                android:strokeColor="#FFF3EAD7"
+                android:strokeWidth="56"
+                android:trimPathStart="0.0886"
+                android:trimPathEnd="0.9114" />
+            <path
+                android:fillColor="#FFF2A33C"
+                android:pathData="M-222,0 a108,108 0 1 0 216,0 a108,108 0 1 0 -216,0" />
+            <group
+                android:translateX="334"
+                android:scaleX="0.76"
+                android:scaleY="0.76">
+                <path
+                    android:fillColor="#FFFFFFFF"
+                    android:pathData="M0,-168 C17,-118 30,-62 35,-8 L132,84 L132,122 L50,98 L30,134 L-30,134 L-50,98 L-132,122 L-132,84 L-35,-8 C-30,-62 -17,-118 0,-168 Z" />
+            </group>
+        </group>
+    </group>
+</vector>

@@ -1,0 +1,43 @@
+[package]
+name = "aphelion-hud-msdf"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "Traces the HUD's font and icon textures into outlines and bakes them into MSDF textures with the same UV layout"
+
+[[bin]]
+name = "hud-msdf"
+path = "src/main.rs"
+
+[dependencies]
+# Tracing the thresholded alpha into outlines (the core of vtracer).
+# The multi-channel signed distance field from those outlines.
+ddsfile = "0.6.0"
+fdsm = "0.8.0"
+image = { version = "0.25.6", default-features = false }
+nalgebra = "0.34.1"
+png = "0.18.1"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+# Texel coordinates move between u32, usize, i32 and f64 throughout; every value is an image size or position.
+# texel coordinates and 8-bit channel values
+cast_possible_truncation = "allow"
+# texel coordinates and 8-bit channel values
+cast_sign_loss = "allow"
+# texel coordinates
+cast_precision_loss = "allow"
+# texel coordinates
+cast_possible_wrap = "allow"
+# x, y, w, h, u, v: image coordinates
+many_single_char_names = "allow"
+# the bilinear filter is written as the GPU computes it
+suboptimal_flops = "allow"
+# The contour trace and the bake loop read best whole.
+too_many_lines = "allow"
+
+[lints.cargo]
+unused_dependencies = "warn"

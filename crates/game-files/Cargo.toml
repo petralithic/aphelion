@@ -1,0 +1,50 @@
+[package]
+name = "aphelion-game-files"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+repository.workspace = true
+description = "Reads the player's own game files: ISO images (with the disc key), PSARC archives, the EBOOT, PARAM.SFO, the font's button icons and the level maps"
+
+[lib]
+name = "aphelion_files"
+# The Android launcher loads it as libaphelion_files.so (android-build builds it with android-jni).
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+aes = "0.9.4"
+flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
+sha2 = "0.11.3"
+jni = { version = "0.22.4", optional = true }
+aphelion-savesync = { path = "../savesync", optional = true }
+zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2", "deflate64"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+# Save sync's iroh reads the system DNS settings through the app context (savesync_jni.rs init).
+ndk-context = { version = "0.1", optional = true }
+
+[features]
+# The JNI functions the launcher's GameFiles object calls.
+android-jni = ["dep:jni", "dep:aphelion-savesync", "dep:ndk-context"]
+# The C functions the iPhone and iPad app's Swift shell calls (src/ios_api.rs); the game links them
+# through the engine library.
+ios-ffi = []
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+# Binary formats read fixed-width fields into usize and back.
+cast_possible_truncation = "allow"
+cast_sign_loss = "allow"
+cast_precision_loss = "allow"
+cast_possible_wrap = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+# Byte-format code reads fields into short names (d, o, w, h) as the formats document them.
+many_single_char_names = "allow"
+too_long_first_doc_paragraph = "allow"
+# Colours and map fits round like the Java code they replace; fused multiply-add would not.
+suboptimal_flops = "allow"
+
+[lints.cargo]
+unused_dependencies = "warn"

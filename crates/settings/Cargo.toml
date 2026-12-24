@@ -1,0 +1,18 @@
+[package]
+name = "aphelion-settings"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+repository.workspace = true
+description = "Every launcher setting in one table, for the desktop and Android launchers"
+
+[[bin]]
+name = "gen-settings"
+path = "src/bin/gen-settings.rs"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+
+[lints.cargo]
+unused_dependencies = "warn"

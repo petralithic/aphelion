@@ -1,0 +1,33 @@
+[package]
+name = "aphelion-game-prep"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+repository.workspace = true
+description = "Gets the player's game ready to build: update 1.20 from Sony's server, and the PS3 system software from the player's own disc"
+
+[lib]
+name = "game_prep"
+
+[dependencies]
+aphelion-game-files = { version = "0.1.0", path = "../game-files" }
+aes = { version = "0.9.4", features = ["zeroize"] }
+cbc = { version = "0.2.1", features = ["zeroize"] }
+ctr = { version = "0.10.1", features = ["zeroize"] }
+flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
+hmac = { version = "0.13", features = ["zeroize"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+sha1 = "0.11"
+sha2 = "0.11"
+ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+zeroize = "1.9"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+too_long_first_doc_paragraph = "allow"
+
+[lints.cargo]
+unused_dependencies = "warn"

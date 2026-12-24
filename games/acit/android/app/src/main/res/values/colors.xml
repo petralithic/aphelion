@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="acitOrange">#FFF2A33C</color>
+    <!-- The launcher icon's plate, the game's deep teal (Acit.BG_BOTTOM). The emblem alone was
+         white on transparent: invisible on light home screens and white icon plates (One UI). -->
+    <color name="ic_launcher_bg">#FF0B2228</color>
+</resources>

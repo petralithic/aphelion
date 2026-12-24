@@ -1,0 +1,10 @@
+.gradle/
+build/
+app/build/
+.cx/
+local.properties
+# Native libraries: built by android-build (rust/acit-lift) from the repo's native build, never committed.
+app/src/main/jniLibs/
+*.keystore
+# The player's own update 1.20, there only while android-build packages the APK.
+app/src/main/assets/update/

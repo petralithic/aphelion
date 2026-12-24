@@ -1,0 +1,38 @@
+[package]
+name = "aphelion-guest-addr"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+repository.workspace = true
+description = "Guest addresses per game version: the USA disc's addresses moved to another disc's"
+
+[lib]
+name = "guest_addr"
+
+[[bin]]
+name = "retarget"
+path = "src/bin/retarget.rs"
+required-features = ["retarget"]
+
+# The library is std only: the game links it, so the retarget tool's dependencies stay out of
+# the game's build (and serde_json's preserve_order out of the engine's).
+[features]
+retarget = ["dep:regex", "dep:serde_json", "dep:sha2"]
+
+[[bin]]
+name = "addr-xref"
+path = "src/bin/addr-xref.rs"
+
+[dependencies]
+regex = { version = "1", optional = true }
+serde_json = { version = "1", features = ["preserve_order"], optional = true }
+sha2 = { version = "0.11", optional = true }
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+# guest addresses are 32-bit by construction
+cast_possible_truncation = "allow"
+# an internal crate
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"

@@ -1,0 +1,12 @@
+# Qwark: his surfaces in a skinned mesh dump of the Zolar Forest benchmark route (a copy of a save
+# where he is in the courtyard; the warp seeds don't have him on screen). Each is drawn by the
+# vertex programs 47884f8607702ec6, 7fefd0c65ceecc1c, d2a6d5dde63ddf5b and the depth program
+# 37638213e1505569; a surface line takes every layout, so all passes smooth alike.
+# Left out: 2aa0b7cd28d9bcbb (a mechanical piece the thumbnails don't tie to him).
+surface 98c2df7b4f301ab2  # head and helmet (1,474 vertices)
+surface cdb43f9cccd0b4b5  # body and arms (1,916)
+surface 2bea2d25383682b6  # gloves and hands (2,542)
+surface 5d5424824d5eb3e6  # collar and chest (658)
+surface 47953c95ee3d5e4c  # shoulder pieces (612)
+surface 0ba1384b2fa01f7e  # belt and trims (694)
+surface 41632a1069511a41  # boots (990)

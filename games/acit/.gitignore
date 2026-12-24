@@ -1,0 +1,37 @@
+# Game data — never commit
+input/*
+!input/.keep
+*.ELF
+*.elf
+*.BIN
+# Not game data: the compiled menu actions (crates/engine/src/menu_prepare.rs)
+!game/menu_keycaps.actions.bin
+!game/menu_options.actions.bin
+*.SELF
+*.self
+*.sprx
+*.prx
+# Generated
+out/*
+!out/.keep
+analysis/ghidra/*.json
+game/src/recomp/*
+game/spu/*
+game/build/
+build*/
+# Toolchains (rebuild from README)
+tools/
+vfs/
+game/prx/
+data/
+/user-data/
+__pycache__/
+run/
+analysis/ghidra_project/
+analysis/ghidra_analyze.log
+analysis/decomp_*
+team/
+/build/
+/user-data/
+# Rust tool builds outside CMake (tests, cargo by hand)
+rust/*/target/

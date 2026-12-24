@@ -1,0 +1,36 @@
+# cmake -DROOT=<games/acit> -DOUT=<file> -P build_label.cmake: writes the build
+# label (app version, Aphelion commit, Perihelion pin) into OUT as plain text, only
+# when it changed, so cargo rebuilds crates/companion (its build.rs) only then.
+execute_process(COMMAND git rev-parse --short=7 HEAD WORKING_DIRECTORY "${ROOT}"
+                OUTPUT_VARIABLE commit OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+execute_process(COMMAND git status --porcelain --untracked-files=no WORKING_DIRECTORY "${ROOT}"
+                OUTPUT_VARIABLE dirty OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+if(dirty)
+    set(commit "${commit}+")
+endif()
+set(pin "")
+if(EXISTS "${ROOT}/perihelion.rev")
+    file(READ "${ROOT}/perihelion.rev" pin)
+    string(STRIP "${pin}" pin)
+    string(SUBSTRING "${pin}" 0 8 pin)
+endif()
+set(version "")
+# app/build.gradle.kts (Kotlin DSL, `val appVersionName = "..."`), or the older app/build.gradle
+if(EXISTS "${ROOT}/android/app/build.gradle.kts")
+    file(STRINGS "${ROOT}/android/app/build.gradle.kts" line REGEX "val appVersionName *=")
+    string(REGEX MATCH "val appVersionName *= *\"([^\"$\\\\]*)\"" m "${line}")
+    set(version "${CMAKE_MATCH_1}")
+elseif(EXISTS "${ROOT}/android/app/build.gradle")
+    file(STRINGS "${ROOT}/android/app/build.gradle" line REGEX "versionName '")
+    string(REGEX MATCH "versionName '([^'\"\\\\]*)'" m "${line}")
+    set(version "${CMAKE_MATCH_1}")
+endif()
+string(TIMESTAMP day "%Y-%m-%d")
+set(text "Aphelion ${version} ${commit} / Perihelion ${pin} / built ${day}\n")
+set(old "")
+if(EXISTS "${OUT}")
+    file(READ "${OUT}" old)
+endif()
+if(NOT old STREQUAL text)
+    file(WRITE "${OUT}" "${text}")
+endif()

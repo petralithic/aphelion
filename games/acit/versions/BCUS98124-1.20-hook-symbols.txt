@@ -1,0 +1,67 @@
+# Hook calls the patched BCUS98124-1.20 lift must contain: symbol and minimum count of
+# call sites. rust/acit-lift (check-lift-hooks) checks it at build time (game/CMakeLists.txt).
+# Add a line with every new hook in patch-lift (rust/acit-lift) or versions/*-hooks.json.
+# @function lines name functions only this executable's lift has: a lift without
+# them is another version's, and is left alone.
+@function 0066AD24
+@function 004A2DF4
+aph_xform_inline_submit 1
+aph_xform_inline_wait 1
+aph_aspect_game 1
+aph_aspect_projection 2
+aph_aspect_viewport 1
+aph_ppu_vec_exp 1
+aph_ppu_vec_log 1
+aph_ppu_vec_pow 1
+aph_ppu_mat4_mul 1
+aph_ppu_sphere_cull 1
+aph_ppu_sphere_visible 1
+aph_ppu_cmd_record 1
+aph_ppu_build_cmd 1
+acit_armor_look 1
+acit_bink_opened 2
+acit_bonus_grant 1
+acit_bonus_owned 1
+acit_caster_box 1
+acit_clock_tick 1
+acit_equip_skin 1
+aph_follow_dist 2
+acit_follow_dist_unscale 1
+aph_follow_fov 1
+acit_follow_fov_unscale 1
+acit_force_abort 3
+acit_frame60_at 48
+aph_frame_limit 1
+acit_front_end_cards 1
+acit_front_end_menu 1
+acit_gcm_put_moved 2
+acit_igpm_push 1
+acit_jb_pop 1
+acit_jb_push 1
+acit_level_change 1
+acit_longjmp 1
+acit_lua_exec_hook 1
+acit_lua_throw_hook 1
+acit_luac_trace 43
+aph_menu_fscommand 1
+acit_mainmenu_fscommand 1
+acit_movie_update_hook 1
+acit_skillpoint_blocked 1
+acit_new60 23
+acit_skin_armor_rows 1
+acit_skin_armor_selected 1
+acit_snd_play_hook 4
+acit_snd_start_end 1
+acit_snd_stop_hook 2
+acit_stream_pause_hook 1
+aph_wait_begin 4
+aph_wait_end 4
+acit_camera_turn 17
+acit_camera_peek 1
+acit_mouse_now 18
+acit_publish_menu_keyboard 3
+aph_aim_autoaim_store 1
+acit_loading_frame 2
+aph_poll_pause 2
+acit_photo_lens 1
+acit_photo_view 1

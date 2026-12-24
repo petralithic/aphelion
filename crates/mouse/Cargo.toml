@@ -1,0 +1,11 @@
+[package]
+name = "aphelion-mouse"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+repository.workspace = true
+description = "The desktop mouse: camera turns from the captured mouse, and a right-stick push where no camera takes it"
+
+[lib]
+# staticlib only for the old C++ test's link check; the game gets it through the engine.
+crate-type = ["rlib", "staticlib"]

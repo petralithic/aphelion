@@ -1,0 +1,11 @@
+[package]
+name = "aphelion-profiler"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+repository.workspace = true
+description = "The Android build's sampling profiler, for devices that can't stay on a USB cable while played"
+
+[target.'cfg(target_os = "android")'.dependencies]
+# Per-thread CPU-time timers, SIGPROF and dladdr (android.rs).
+libc = "0.2.191"

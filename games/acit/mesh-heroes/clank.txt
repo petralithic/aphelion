@@ -1,0 +1,8 @@
+# Clank: his surfaces in skinned mesh dumps of Great Clock A (level 1, the warp seed's start) and
+# Zolar Forest (level 2, on Ratchet's back), drawn by the vertex programs 7fefd0c65ceecc1c and
+# 37638213e1505569. A surface line takes every layout of it (depth, shadow and material passes),
+# so they smooth alike.
+surface 7049938f0794e916  # head, body and feet, Great Clock (3,039 vertices)
+surface 5dcf46b8b8eb4a29  # head, body and feet, Zolar Forest (3,039)
+surface 96245daa2f40f95b  # arms, hands and legs (5,211)
+surface 9a67a85eaa035fa9  # antenna (156)

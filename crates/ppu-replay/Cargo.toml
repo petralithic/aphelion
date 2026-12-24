@@ -1,0 +1,27 @@
+[package]
+name = "aphelion-ppu-replay"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "Replays recorded calls of hot lifted PPU functions through the lifted C code, for benchmarks"
+
+[dependencies]
+aphelion-engine = { path = "../engine" }
+memchr = "2"
+memmap2 = "0.9.12"
+
+[dev-dependencies]
+criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
+
+[[bench]]
+name = "ppu"
+harness = false
+
+[build-dependencies]
+aphelion-engine = { version = "0.1.0", path = "../engine" }
+memchr = "2"
+
+[target."cfg(unix)".dependencies]
+libc = "0.2.191"

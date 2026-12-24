@@ -1,0 +1,19 @@
+# Weapons rebuilt by mesh-remodel (round tubes and knobs, bevelled edges, raised rivets) instead of
+# smoothed: `mesh-remodel DUMP PACK games/acit/mesh-remodel/weapons.txt --textures TEXDUMP`.
+# A surface line takes every layout. `normal=` names the surface's normal map in a texture dump.
+
+# Ratchet's wrench (the combat capture: he swings it at frames 24 to 66).
+surface 815d6a8742c14279 normal=c51fbc1548d99af4-512x512-88  # head
+surface bb1bcc358da795ff normal=c51fbc1548d99af4-512x512-88  # grip and guard
+
+# The weapon that fires saw blades, in Ratchet's hand at the Zolar Forest seed.
+surface 2970ed7f7032dcf5
+
+# The orange pistol of in-hand.txt. Its map is all fine
+# scratches and vents: raised, they only roughen the edges.
+surface 05057024d8f8825b normal=e47de8e3d8123111-256x256-88 relief=0  # frame
+surface 6192a87842dc82f2 normal=e47de8e3d8123111-256x256-88 relief=0  # barrel
+surface 251c2d2f4a623a52 normal=e47de8e3d8123111-256x256-88 relief=0  # grip and trigger guard
+surface 06414337c7621565 normal=e47de8e3d8123111-256x256-88 relief=0  # body and sight
+surface 222665fdb23ce4c9 normal=e47de8e3d8123111-256x256-88 relief=0  # side horn
+surface f9755bb4ac4a1115 normal=e47de8e3d8123111-256x256-88 relief=0  # disc

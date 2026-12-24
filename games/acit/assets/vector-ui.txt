@@ -1,0 +1,52 @@
+# A Crack in Time's vector UI: the textures `hud-msdf pack` bakes from a texture dump
+# (APH_TEXTURE_DUMP_DIR), by pack key. `msdf`: a one-colour font page, a distance field with each
+# glyph's weight fitted to the original. `layers`: a multi-colour icon or frame, flat colour
+# layers over a smooth base that keeps its glows. Options after the mode go to the bake.
+# Checked on gpu-replay at 2x against Classic.
+
+# HUD (hud1, grcombat): the HUD font, then the weapon hexagon, ammo and bolt icons, planet glyph,
+# bar panels and brackets.
+89948c43af99055e-1024x512-86 msdf     # HUD font
+6b5459fbca20f964-136x56-a8 layers
+7758409d96457e35-128x128-86 layers
+8c8429b8ea6c682b-116x118-a8 layers
+967fe96e96f3b677-64x64-86 layers
+a28da870d6a8295e-90x13-a8 layers
+b8ebed0a8486bfe8-18x60-a6 layers
+d056abe7c75c84f4-10x20-a6 layers
+ec31ea45519d7234-12x58-a8 layers
+efc682f2862bd57a-64x64-86 layers
+
+# Weapon select (uiwsel): the wheel's frames, slots, name and ammo bars and icons.
+1a4c1701558c333a-18x7-a8 layers
+3b54fb052b2d12e8-181x13-a8 layers
+44d3ee064cf592f3-66x76-a8 layers
+45ba52e4972e67e6-9x16-a6 layers
+4e18a8d826840a6a-87x100-a8 layers
+58a656f59e1098b2-18x9-a8 layers
+5e9d7d389a4a5f32-64x64-86 layers
+6d14edf833a30f91-123x177-a8 layers
+7777a28f9b090052-181x13-a6 layers
+79e0199a52518fb4-124x40-a6 layers
+abdc674074c361da-64x64-86 layers
+bb18e4921a267a4e-244x44-a8 layers
+ec99a45ef77585fa-250x70-a8 layers
+
+# Map (uimap): five region pieces and the level icon.
+5677f852c55cf191-112x112-a5 layers
+60756a6335d5f435-144x112-a5 layers
+6bf04a55b52fa191-160x128-a5 layers
+723c14636969d149-224x144-a5 layers
+a52eb69c8ea06c81-192x144-a5 layers
+90f9d99c8df23d52-120x120-a6 layers
+
+# Pause menu (uipause on a warp save): the Zoni counter's icon. The rest of the screen is
+# Scaleform shapes (panels, key boxes, objective rings), already sharp, painted art (the
+# background and the level banner, kept raster) and the font pages below.
+0f04240c3d1b9039-64x64-86 layers
+
+# Menu font pages (Scaleform's glyph cache as each screen fills it: a page fits only the screen
+# it was dumped on, so these cover the main menu and the pause menu's two tabs).
+dc3af34f59df6001-512x512-a1 msdf      # main menu
+9b3b04e1c7bed585-512x512-a1 msdf      # pause, first tab
+1098f410656cab62-512x512-a1 msdf      # pause, second tab

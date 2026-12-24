@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Full screen, no title bar; the launcher draws everything itself (Acit). -->
+    <style name="AppTheme" parent="android:Theme.Material.NoActionBar.Fullscreen">
+        <item name="android:windowBackground">@drawable/window_back</item>
+        <item name="android:colorAccent">@color/acitOrange</item>
+    </style>
+
+    <!-- The game: no preview window. The launcher's starting screen stays in view while this
+         process starts and loads the game, and the game's window opens on the same screen. -->
+    <style name="GameTheme" parent="AppTheme">
+        <item name="android:windowDisablePreview">true</item>
+        <item name="android:windowAnimationStyle">@null</item>
+    </style>
+</resources>

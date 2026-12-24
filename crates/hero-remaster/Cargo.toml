@@ -1,0 +1,15 @@
+[package]
+name = "hero-remaster"
+description = "Repairs a dumped hero mesh and grows fur on it (preview stills)"
+publish = false
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+[dependencies]
+glam = "0.30"
+perihelion-mesh = { git = "https://github.com/petralithic/perihelion", rev = "d55a00500b60dd7d93fae4ee27bc15a226c505f1", features = ["build"] }
+rayon = "1"
+serde_json = "1"
+bcdec_rs = "0.2.1"
+zstd = "0.14.5"
+image = { version = "0.25", default-features = false, features = ["png"] }

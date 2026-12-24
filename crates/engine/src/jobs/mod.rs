@@ -1,0 +1,46 @@
+//! SPU job kernels in Rust.
+//!
+//! Each kernel stands in for one lifted SPU function: it gets the SPU's local store and
+//! registers, issues the same DMA through the runtime's MFC, and leaves the local store,
+//! the callee-saved registers and main memory as the SPU code would, bit for bit.
+
+use perihelion_runtime::spu::ls::Ls;
+
+pub mod bp_pipe;
+pub mod bp_ring;
+pub mod broad_static;
+pub mod lanes;
+pub mod moby_bounds;
+pub mod narrow_box;
+pub mod narrow_mesh;
+pub mod narrow_obj;
+pub mod narrow_path;
+pub mod narrow_ray;
+pub mod narrow_seg;
+pub mod render_mats;
+pub mod spu_ops;
+pub mod tie_box;
+pub mod tie_cull;
+pub mod tie_loops;
+pub mod vtx;
+pub mod xform_consts;
+
+/// Where the jobs keep their DMA guard windows: words 0 and 1 for GETs, 2 and 3 for PUTs.
+pub const GUARD: u32 = 0x3FEA0;
+
+/// The jobs' guard test (job_B89800 0x1080, job_B63680 0xAE0, job_B5D900 0xA28): a transfer
+/// is clear of the window at `window` when it lies wholly before or after it, compared signed.
+pub fn window_clear(ls: &Ls, window: u32, ea: u32, size: u32) -> bool {
+    let (lo, hi) = (ls.w(window) as i32, ls.w(window + 4) as i32);
+    lo > ea.wrapping_add(size) as i32 || ea as i32 > hi
+}
+
+/// The SPU stopped where the job's own code stops it (`stop 0x3FFF`: a tripped DMA guard or
+/// a failed bounds check). [`stop`] unwinds to the FFI layer with it.
+pub struct Stop;
+
+/// Stops the SPU: unwinds out of the kernel (through `resume_unwind`, so no panic message)
+/// to the FFI layer, which stops the SPU as the job would at that point.
+pub fn stop() -> ! {
+    std::panic::resume_unwind(Box::new(Stop))
+}

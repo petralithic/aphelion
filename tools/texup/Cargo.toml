@@ -1,0 +1,35 @@
+[package]
+name = "aph-texup"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+description = "Neural 4x upscaler for texture packs: a SPAN network (PBRify) on Metal through candle"
+publish = false
+
+# Its own workspace: the ML dependencies stay out of the game's lockfile and builds.
+[workspace]
+
+[dependencies]
+candle-core = "0.11.1"
+candle-nn = "0.11.1"
+zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+candle-core = { version = "0.11.1", features = ["metal"] }
+candle-nn = { version = "0.11.1", features = ["metal"] }
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+cast_possible_truncation = "allow" # pixel and tile arithmetic on bounded sizes
+cast_precision_loss = "allow" # pixel values
+cast_sign_loss = "allow" # clamped pixel values
+cast_possible_wrap = "allow" # image sizes far below isize::MAX
+many_single_char_names = "allow" # tensor and pixel index arithmetic (x, y, c, w, h, r)
+
+[lints.cargo]
+unused_dependencies = "warn"
+
+[profile.release]
+debug = false
