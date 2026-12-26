@@ -16,7 +16,7 @@ private val ABOUT = mapOf(
     Step.GAME to About("Your own copy of the USA disc: a disc image (.iso), a .zip, or a folder you dumped. It's about 25 GB.",
         "Aphelion plays the USA disc of A Crack in Time (BCUS98124). Copy it from your own disc on a computer or a PS3, then " +
             "put it on this device over USB or on a card.\n\nThree forms work: an .iso (with its .dkey beside it if it is encrypted), a .zip of the disc, " +
-            "or the disc's folder, the one with PS3_GAME in it.\n\nNothing from the game comes with Aphelion."),
+            "or the disc's folder, the one with PS3_GAME in it.\n\nAphelion comes with none of the game's files."),
     Step.UPDATE to About("The folder BCUS98124, which the update installs into. A .zip of it works too.",
         "Aphelion plays version 1.20. Let your PS3 download the update for the disc, then copy the folder BCUS98124 from " +
             "dev_hdd0/game. It has PARAM.SFO and USRDIR in it.\n\nIf your copy of the game already has the update in it, this step is done for you."),
@@ -57,7 +57,7 @@ internal fun LauncherActivity.drawSetup(f: Facts, asked: Step?) {
 
     infoLine(info, "What you need", if (Bundled.inside(assets)) "A copy of A Crack in Time from your own USA disc. Update 1.20 came with this app: the computer that made it put your copy in, so keep the app to yourself."
         else if (f.steps != Step.OWN) "Two things: the game file Aphelion on your computer makes, and a copy of A Crack in Time from your own USA disc. Aphelion has nothing from the game in it."
-        else "A copy of A Crack in Time from your own USA disc, with update 1.20. Aphelion has nothing from the game in it.")
+        else "A copy of A Crack in Time from your own USA disc, with update 1.20. Aphelion comes with none of the game's files.")
     infoLine(info, "Room for it", "Adding the game copies about 25 GB into this app. To save the space, open The game and choose Use it where it is.")
     if (f.problems[Step.GAME]?.said != Store.NO_GAME) {
         heading(col, "The game's files")

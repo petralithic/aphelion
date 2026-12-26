@@ -46,7 +46,7 @@ The PS2 games (Ratchet & Clank 1 to 3, Deadlocked) come next through a PS2 backe
 
 - No game files in this repo, its issues or its releases: no executables, PRX modules, keys, disc images, packages, audio or video. Players bring their own copy.
 - New code is Rust. This repository is, apart from Kotlin on Android, Swift on iPhone, shaders, build scripts and three small patches to C libraries. Perihelion isn't there yet: parts of its graphics, sound, SPU and system-call code are still C and C++ from [ps3recomp](https://github.com/sp00nznet/ps3recomp), being ported piece by piece.
-- The game's own code is neither in here nor rewritten by hand. It is translated on the player's machine, from their own files, into C++ that is compiled there; Aphelion replaces parts of it with Rust as it goes.
+- The game's own code is neither in here nor rewritten by hand. It is translated on the player's machine, from their own files, into C++ that is compiled there, or comes already compiled in the Android app; Aphelion replaces parts of it with Rust as it goes.
 - Code taken from other projects keeps its notice and is listed in [CREDITS.md](CREDITS.md). Contributors sign the [Contributor License Agreement](CLA.md) once; see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
