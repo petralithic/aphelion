@@ -27,7 +27,18 @@ class RecompActivity : SDLActivity() {
     private var safe: IntArray? = null
     private var previousDisplayModeId: Int? = null
 
-    override fun getLibraries(): Array<String> = arrayOf("c++_shared", "SDL3", "SDL2", "main")
+    /** The game's program from the player's game file; null when it is inside this app. */
+    private val program by lazy { GameProgram.library(this) }
+
+    override fun getLibraries(): Array<String> =
+        if (program == null) arrayOf("c++_shared", "SDL3", "SDL2", "main") else arrayOf("c++_shared", "SDL3", "SDL2")
+
+    override fun loadLibraries() {
+        super.loadLibraries()
+        program?.let { System.load(it.path) }
+    }
+
+    override fun getMainSharedObject(): String = program?.path ?: super.getMainSharedObject()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         LaunchTrace.tapAt = intent.getLongExtra(LaunchTrace.EXTRA, 0L)

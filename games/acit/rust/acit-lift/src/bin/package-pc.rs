@@ -238,7 +238,39 @@ fn archive(pc: Pc, out: &Path, name: &str) -> Result<PathBuf> {
     Ok(file)
 }
 
-fn package(root: &Path, out: &Path, pc: Pc, archive_it: bool) -> Result<PathBuf> {
+/// The Android parts of the Mac release's kit in `from`: the engine and libaphelion_files.so for
+/// arm64 phones, and the sources they compile with. The same on every computer.
+fn android_kit(from: &Path, kit: &Path) -> Result<()> {
+    let tools = "source/games/acit/tools";
+    for d in fs::read_dir(from.join(tools))
+        .map_err(|e| format!("{}: {e}", from.join(tools).display()))?
+        .flatten()
+    {
+        let to = kit.join(tools).join(d.file_name());
+        // The computer's own build has some of them already.
+        if d.path().is_dir() && !to.exists() {
+            copy_tree(&d.path(), &to)?;
+        }
+    }
+    for lib in ["libaphelion_engine.a", "libaphelion_files.so"] {
+        copy(
+            &from.join("android").join(lib),
+            &kit.join("android").join(lib),
+        )?;
+    }
+    if !kit.join(tools).join("SDL3-src/CMakeLists.txt").is_file() {
+        return Err(format!("{} has no Android sources", from.display()));
+    }
+    Ok(())
+}
+
+fn package(
+    root: &Path,
+    out: &Path,
+    pc: Pc,
+    archive_it: bool,
+    android: Option<&Path>,
+) -> Result<PathBuf> {
     let repo = root.join("../..");
     if pc == Pc::Linux && !(cfg!(target_os = "linux") && cfg!(target_arch = "x86_64")) {
         return Err(
@@ -325,6 +357,9 @@ fn package(root: &Path, out: &Path, pc: Pc, archive_it: bool) -> Result<PathBuf>
         copy(&engine, &kit.join(to).join("libaphelion_engine.a"))?;
     }
     hle_table(&perihelion, &kit)?;
+    if let Some(from) = android {
+        android_kit(from, &kit)?;
+    }
 
     hide_home(&rel)?;
     refuse_game_files(&rel)?;
@@ -334,8 +369,8 @@ fn package(root: &Path, out: &Path, pc: Pc, archive_it: bool) -> Result<PathBuf>
     Ok(rel)
 }
 
-const USAGE: &str =
-    "usage: package-pc --root GAMES_ACIT --target windows|linux [--out DIR] [--no-archive]";
+const USAGE: &str = "usage: package-pc --root GAMES_ACIT --target windows|linux [--out DIR] [--no-archive] \
+     [--android-kit MAC_RELEASE_KIT]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
@@ -343,12 +378,14 @@ fn main() -> ExitCode {
     let mut out = None;
     let mut pc = None;
     let mut archive_it = true;
+    let mut android = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--root" => root = it.next().map(PathBuf::from),
             "--out" => out = it.next().map(PathBuf::from),
             "--no-archive" => archive_it = false,
+            "--android-kit" => android = it.next().map(PathBuf::from),
             "--target" => {
                 pc = match it.next().map(String::as_str) {
                     Some("windows") => Some(Pc::Windows),
@@ -378,7 +415,7 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    match package(&root, &out, pc, archive_it) {
+    match package(&root, &out, pc, archive_it, android.as_deref()) {
         Ok(rel) => {
             println!("{}", rel.display());
             ExitCode::SUCCESS

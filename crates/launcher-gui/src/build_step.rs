@@ -8,7 +8,7 @@
 //! game folder, `data/update` and `data/libsre.prx`; its tools and work tree stay there too.
 //! libsre.prx also goes as `--libsre`, so the build reads the file the player picked.
 //!
-//! "Build for Android" runs `aphelion build --android` the same way: the APK lands in
+//! "Make the game file for Android" runs `aphelion build --android --game-file` the same way: it lands in
 //! `data/aphelion-build/android`, and the folder opens. Its first build downloads Google's NDK,
 //! build-tools and platform, which come under the Android SDK License: the launcher shows it
 //! and passes `--accept-android-sdk-license` only once the player has pressed Accept
@@ -64,6 +64,7 @@ fn build_args(libsre: &Path, target: Target, license_accepted: bool) -> Vec<std:
         // work tree.
         args.retain(|a| a != "--no-install");
         args.push("--android".into());
+        args.push("--game-file".into());
         if license_accepted {
             args.push("--accept-android-sdk-license".into());
         }
@@ -418,7 +419,7 @@ fn run(s: &Store, aphelion: &Path, target: Target, p: &Progress) -> Result<Strin
             crate::sys::shell_open(dir);
         }
         return Ok(format!(
-            "The app is {}. Copy it to your phone and open it there; Android asks once to allow installing from that app. Your saves stay on each device.",
+            "The game file is {}. Copy it to your phone, then open Aphelion there and choose it under Set up. The Android app itself is on Aphelion's download page. The file holds the game's program, so keep it to yourself.",
             crate::util::short_path(&binary)
         ));
     }
@@ -554,9 +555,9 @@ fn build_failed(a: &mut App, why: String) {
     a.ov.no = "Close".into();
 }
 
-/// The Build for Android button: Google's license first (once), then the build.
+/// The button for Android's game file: Google's license first (once), then the build.
 pub fn start_android(a: &mut App) {
-    if ready(a, "Build for Android").is_none() {
+    if ready(a, "Game file for Android").is_none() {
         return;
     }
     if license_accepted(a.s()) {
@@ -572,7 +573,7 @@ pub fn android_license(a: &mut App) {
     a.confirm(
         "Android SDK License",
         format!(
-            "Building the Android app downloads Google's Android NDK, build tools and platform (about 1.2 GB, once). Google offers them only under the Android Software Development Kit License Agreement, which just opened in your browser ({ANDROID_LICENSE_URL}).\n\nPress Accept if you have read it and agree to it. Cancel builds nothing."
+            "Making the game file for Android downloads Google's Android NDK (about 1 GB, once). Google offers it only under the Android Software Development Kit License Agreement, which just opened in your browser ({ANDROID_LICENSE_URL}).\n\nPress Accept if you have read it and agree to it. Cancel builds nothing."
         ),
         "Accept",
         |a| {
@@ -597,17 +598,17 @@ fn confirm_android(a: &mut App) {
         return;
     };
     a.confirm(
-        "Build for Android?",
-        "This makes an app for your phone (an APK, for 64-bit phones) from the same files. The first time it downloads Google's Android tools. It takes from half an hour to a few hours, and a later build installs over an earlier one.",
-        "Build",
+        "Make the game file for Android?",
+        "This makes one file for Aphelion on your phone (64-bit phones) from your own copy of the game. The first time it downloads Google's Android compiler. It takes from ten minutes to a few hours.",
+        "Make it",
         move |a| {
             let aph = aph.clone();
             a.run_work(
-                "Building for Android",
+                "Making the game file for Android",
                 LEAVE_IT,
                 move |s, p| run(s, &aph, Target::Android, p),
                 |a, r| match r {
-                    Ok(t) => a.message("Built for Android", t),
+                    Ok(t) => a.message("Made for Android", t),
                     Err(BuildError::Stopped) => {}
                     Err(BuildError::Failed(e)) => build_failed(a, e),
                 },
@@ -666,7 +667,8 @@ mod tests {
                 "--progress-json",
                 "--libsre",
                 "/d/libsre.prx",
-                "--android"
+                "--android",
+                "--game-file"
             ]
         );
         assert!(s(Target::Android, true).contains(&"--accept-android-sdk-license".to_string()));

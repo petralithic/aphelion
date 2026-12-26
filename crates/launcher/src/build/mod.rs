@@ -44,7 +44,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 const USAGE: &str = "\
-aphelion build [--android [--usb] [--without-update] [--accept-android-sdk-license]] [--progress-json] [--jobs N]
+aphelion build [--android [--game-file] [--usb] [--without-update] [--accept-android-sdk-license]] [--progress-json] [--jobs N]
                [--libsre FILE] [--kit DIR] [--relift] [--no-install]
   Lifts and compiles A Crack in Time (update 1.20) from your game data and installs it as the
   latest build. The first build fetches CMake and Ninja (and zig on Linux and Windows) into
@@ -59,6 +59,8 @@ aphelion build [--android [--usb] [--without-update] [--accept-android-sdk-licen
   --no-install      build and check, but leave builds/latest as it is
   --android         build the Android APK instead, saved under DATA_HOME/android (the first
                     one fetches a JDK and Google's NDK, build-tools and platform)
+  --game-file       with --android: make the game file for the public Android app instead of
+                    an APK of your own. It holds the game's program: only for your own phone
   --usb             with --android: also install it on the phone connected over USB
   --without-update  with --android: leave your update 1.20 files out of the APK. Without this
                     the APK holds them, so it is only for your own phone; use it for any APK
@@ -127,6 +129,7 @@ struct Options {
     usb: bool,
     accept_android_license: bool,
     without_update: bool,
+    game_file: bool,
     signing: ios::Signing,
 }
 
@@ -150,6 +153,7 @@ fn parse(args: &[OsString]) -> Result<Option<Options>> {
             "--no-install" => o.install = false,
             "--usb" => o.usb = true,
             "--without-update" => o.without_update = true,
+            "--game-file" => o.game_file = true,
             "--accept-android-sdk-license" => o.accept_android_license = true,
             "--sign" => {
                 o.signing.identity =
@@ -189,6 +193,11 @@ fn parse(args: &[OsString]) -> Result<Option<Options>> {
     if o.without_update && o.target != Target::Android {
         return Err(Error::msg(
             "--without-update is about the Android APK: pass it with --android",
+        ));
+    }
+    if o.game_file && (o.target != Target::Android || o.usb) {
+        return Err(Error::msg(
+            "--game-file makes the public Android app's game file: pass it with --android, without --usb",
         ));
     }
     if o.usb && !o.install {
@@ -307,6 +316,7 @@ fn run(o: &Options, progress: &mut Progress) -> Result<()> {
         Target::Android => Some(android::prepare(
             &home.root.join("toolchain"),
             o.accept_android_license,
+            o.game_file,
             progress,
         )?),
         Target::Desktop | Target::Web | Target::Ios | Target::IosSimulator => None,
@@ -420,6 +430,7 @@ fn build_android(
             keystore: &home.root.join("android/aphelion.keystore"),
             update: (!o.without_update).then_some(&*update),
             jobs: o.jobs,
+            game_file: o.game_file,
         },
         progress,
     )?;
@@ -432,12 +443,9 @@ fn build_android(
     progress.stage(Stage::Install);
     let saved = if o.install {
         let saved = android::save(&apk, &home.root.join("android"))?;
-        progress.log(&format!(
-            "saved {} (copy it to a phone to install)",
-            saved.display()
-        ));
+        progress.log(&format!("saved {} (copy it to a phone)", saved.display()));
         if o.usb {
-            android::install_usb(&sdk.adb, &saved, progress)?;
+            android::install_usb(sdk.app()?.adb.as_path(), &saved, progress)?;
         }
         saved
     } else {
@@ -448,7 +456,9 @@ fn build_android(
     // An APK isn't played with `aphelion play`: say where it went instead.
     progress.built(
         &saved.display().to_string(),
-        if o.usb {
+        if o.game_file {
+            "copy it to your phone and choose it in Aphelion there, under Set up."
+        } else if o.usb {
             "it is installed on the phone: open Aphelion there."
         } else {
             "copy it to your phone and open it there to install it."

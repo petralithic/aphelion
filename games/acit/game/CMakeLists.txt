@@ -317,7 +317,8 @@ else()
                 --manifest-path "${_hle_tool}/Cargo.toml" --target-dir "${APH_LIFT_TARGET}"
                 --bin hle-nids -- "${PS3RECOMP_DIR}" "${HLE_NID_TABLE}"
         DEPENDS ${_hle_sources} "${_hle_tool}/Cargo.lock" "${_hle_tool}/src/bin/hle-nids.rs"
-        COMMENT "Generating the HLE NID -> handler table")
+        COMMENT "Generating the HLE NID -> handler table"
+        VERBATIM)
     message(STATUS "HLE NID table:   generated (every module)")
 endif()
 
@@ -494,9 +495,11 @@ if(ANDROID)
     # crates/companion's build.rs reads it (APH_BUILD_LABEL_FILE, below).
     set(APH_BUILD_LABEL_FILE "${CMAKE_CURRENT_BINARY_DIR}/aph_build_label.txt")
     add_custom_target(aph_build_label
-        COMMAND ${CMAKE_COMMAND} -DROOT=${CMAKE_CURRENT_SOURCE_DIR}/.. -DOUT=${APH_BUILD_LABEL_FILE}
-                -P ${CMAKE_CURRENT_SOURCE_DIR}/build_label.cmake
-        BYPRODUCTS ${APH_BUILD_LABEL_FILE})
+        # VERBATIM and quotes: a player's folder may hold spaces and parentheses ("Downloads (1)").
+        COMMAND ${CMAKE_COMMAND} "-DROOT=${CMAKE_CURRENT_SOURCE_DIR}/.." "-DOUT=${APH_BUILD_LABEL_FILE}"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/build_label.cmake"
+        BYPRODUCTS "${APH_BUILD_LABEL_FILE}"
+        VERBATIM)
     foreach(_aph_jni setSafeInset prepareProgress press hold quickSelect beginQuickSelect
             updateQuickSelect endQuickSelect pageQuickSelect equip cancel setActive openMenu stats)
         target_link_options(${PROJECT_NAME} PRIVATE "LINKER:-u,Java_dev_aphelion_acit_NativeBridge_${_aph_jni}")

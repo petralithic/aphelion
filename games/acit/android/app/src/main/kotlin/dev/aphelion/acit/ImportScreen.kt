@@ -35,6 +35,32 @@ internal fun LauncherActivity.pickEboot() {
     openDocument(REQ_EBOOT, false)
 }
 
+internal fun LauncherActivity.pickGameFile() {
+    if (busy || !canChangeGameFiles()) return
+    openDocument(REQ_GAME_FILE, false)
+}
+
+/** Takes the player's game file (GameProgram), then says what is still missing. */
+internal fun LauncherActivity.importGameFile(uri: Uri) {
+    val wanted = GameProgram.wanted(assets)
+    if (busy || wanted == null) return
+    busy = true
+    working("Adding your game file", "Checking it", stops = false)
+    Thread {
+        val message = try {
+            val from = contentResolver.openInputStream(uri) ?: throw java.io.IOException("The file couldn't be opened.")
+            from.use { GameProgram.install(it, GameProgram.folder(filesDir), wanted) { dir -> GameProgram.bringUpdate(dir, store) } }
+            null
+        } catch (e: Exception) { e.message ?: e.toString() }
+        ui.post {
+            busy = false
+            if (gone()) return@post
+            facts = null; showSetup()
+            if (message != null) toast("The game file wasn't added", message)
+        }
+    }.start()
+}
+
 internal fun LauncherActivity.pickIso() {
     if (busy || !canChangeGameFiles()) return
     openDocument(REQ_ISO, true)

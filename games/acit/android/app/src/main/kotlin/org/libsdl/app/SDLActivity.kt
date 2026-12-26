@@ -106,7 +106,7 @@ open class SDLActivity : Activity(), View.OnSystemUiVisibilityChangeListener {
      */
     protected open fun getLibraries(): Array<String> = arrayOf("SDL3", "main")
 
-    fun loadLibraries() {
+    open fun loadLibraries() {
         for (lib in getLibraries()) SDL.loadLibrary(lib, this)
     }
 

@@ -817,11 +817,14 @@ pub fn help_screen(a: &mut App) {
     scr.push(header("On your phone"));
     scr.push(
         button(
-            "Build for Android",
+            "Make the game file for Android",
             if ready && built {
-                when(running, "Makes an app for your phone from the same files")
+                when(
+                    running,
+                    "What Aphelion on your phone needs, from your own copy",
+                )
             } else {
-                "Makes an app for your phone, once the game is built here"
+                "What Aphelion on your phone needs, once the game is built here"
             },
             crate::build_step::start_android,
         )

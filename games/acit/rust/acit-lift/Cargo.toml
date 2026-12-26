@@ -71,9 +71,11 @@ lto = "thin"
 [dependencies]
 memchr = "2.8.3"
 object = { version = "0.41.1", default-features = false, features = ["read"] }
-perihelion-compiler = { git = "https://github.com/petralithic/perihelion", rev = "046d6e22f4057a5f2c637eca5a216c3281f40ade" }
+perihelion-compiler = { git = "https://github.com/petralithic/perihelion", rev = "fa0958ae59586f40868c6e3208a1ddbc0e9575ae" }
 regex = "1.13.2"
 serde_json = "1.0.154"
+# The Android game file (android-build --game-file).
+zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 sha1 = "0.11.0"
 sha2 = "0.11.1"
 
