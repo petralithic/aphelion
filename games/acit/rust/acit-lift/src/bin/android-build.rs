@@ -1036,6 +1036,8 @@ fn build(o: &Opts) -> Result<()> {
         cfg.arg(format!("-DPRX_DIR={}", lifted.join("prx").display()));
         cfg.arg(format!("-DHOST_DIR={}", lifted.join("host").display()));
         cfg.arg("-DAPH_GAME_PROFILE=BCUS98124-1.20");
+        // The game never decodes ATRAC3plus itself, so the app goes without the LGPL decoder.
+        cfg.arg("-DPS3RECOMP_ATRAC_LGPL=OFF");
         if o.public_app {
             cfg.arg("-DAPH_PUBLIC_APP=ON");
         }

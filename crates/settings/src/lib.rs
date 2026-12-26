@@ -138,7 +138,10 @@ pub fn battery_saver_on(value: Option<&str>) -> bool {
 /// The repository root.
 #[must_use]
 pub fn root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+    // Read when it runs (cargo sets it), not built in: env! would put the build folder, and with
+    // it the builder's name, into every program that links this crate.
+    let here = std::env::var_os("CARGO_MANIFEST_DIR").unwrap_or_else(|| "crates/settings".into());
+    Path::new(&here).join("../..")
 }
 
 pub const KOTLIN_PATH: &str =

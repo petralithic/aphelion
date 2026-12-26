@@ -10,8 +10,8 @@ plugins { id("com.android.application") }
 
 // android-build reads these three lines; keep each on one line.
 val defaultAppId = "dev.aphelion"
-val appVersionCode = 13002
-val appVersionName = "1.0.2"
+val appVersionCode = 13003
+val appVersionName = "1.0.3"
 
 android {
     namespace = "dev.aphelion.acit"

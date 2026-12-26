@@ -39,6 +39,27 @@ Press **Add them yourself** in Set up, or drop the files on the window at any ti
 
 ## Android
 
+There are two ways to play on a phone or tablet (64-bit, Android 10 or later). Both need your own copy of the game.
+
+### With the game's program built in (1.0.3)
+
+Nothing has to be built on a computer. The app has the game's program in it, translated for phones, and none of the game's own files: you add those.
+
+1. Install one app from the [Android 1.0.3 page](https://github.com/petralithic/aphelion/releases/tag/android-v1.0.3). If you aren't sure which, take `generic`.
+   - `generic`: any 64-bit phone.
+   - `snapdragon`: recent Snapdragon phones.
+   - `mali-armv9`: recent phones with an ARMv9 chip and Mali graphics. It crashes on Snapdragon.
+2. Copy these to the phone or its card:
+   - your game: an `.iso` (with its `.dkey` if it is encrypted), a `.zip` or the folder
+   - update 1.20: the `BCUS98124` folder from `dev_hdd0/game` on your PS3 or in RPCS3
+   - `EBOOT.elf`: the update's `EBOOT.BIN`, decrypted on a computer with RPCS3 (Utilities > Decrypt PS3 Binaries)
+3. Open Aphelion, press **Set up** and add them. Adding the game copies about 25 GB into the app; **Use it where it is** reads it from where you put it instead.
+4. Press **Play**.
+
+It installs over the 1.0.2 app, and your game, saves and settings stay.
+
+### With a game file from your computer (1.0.2)
+
 You need two things on the phone: the Aphelion app, and a **game file** your computer makes from your own copy of the game. The app has nothing of the game in it. The game file holds the game's program made for phones, which is why each player makes their own.
 
 **On your computer** (Windows, Mac or Linux):
