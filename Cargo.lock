@@ -380,7 +380,7 @@ dependencies = [
 
 [[package]]
 name = "aphelion-launcher"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "aphelion-game-files",
  "aphelion-game-prep",
@@ -402,7 +402,7 @@ dependencies = [
 
 [[package]]
 name = "aphelion-launcher-gui"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "ab_glyph",
  "accesskit",
@@ -4139,7 +4139,7 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 [[package]]
 name = "perihelion-compiler"
 version = "0.1.0"
-source = "git+https://github.com/petralithic/perihelion?rev=d55a00500b60dd7d93fae4ee27bc15a226c505f1#d55a00500b60dd7d93fae4ee27bc15a226c505f1"
+source = "git+https://github.com/petralithic/perihelion?rev=046d6e22f4057a5f2c637eca5a216c3281f40ade#046d6e22f4057a5f2c637eca5a216c3281f40ade"
 dependencies = [
  "rayon",
  "regex",
@@ -4152,12 +4152,12 @@ dependencies = [
 [[package]]
 name = "perihelion-fast-libc"
 version = "0.1.0"
-source = "git+https://github.com/petralithic/perihelion?rev=d55a00500b60dd7d93fae4ee27bc15a226c505f1#d55a00500b60dd7d93fae4ee27bc15a226c505f1"
+source = "git+https://github.com/petralithic/perihelion?rev=046d6e22f4057a5f2c637eca5a216c3281f40ade#046d6e22f4057a5f2c637eca5a216c3281f40ade"
 
 [[package]]
 name = "perihelion-mesh"
 version = "0.1.0"
-source = "git+https://github.com/petralithic/perihelion?rev=d55a00500b60dd7d93fae4ee27bc15a226c505f1#d55a00500b60dd7d93fae4ee27bc15a226c505f1"
+source = "git+https://github.com/petralithic/perihelion?rev=046d6e22f4057a5f2c637eca5a216c3281f40ade#046d6e22f4057a5f2c637eca5a216c3281f40ade"
 dependencies = [
  "bytemuck",
  "meshopt",
@@ -4168,12 +4168,12 @@ dependencies = [
 [[package]]
 name = "perihelion-photo"
 version = "0.1.0"
-source = "git+https://github.com/petralithic/perihelion?rev=d55a00500b60dd7d93fae4ee27bc15a226c505f1#d55a00500b60dd7d93fae4ee27bc15a226c505f1"
+source = "git+https://github.com/petralithic/perihelion?rev=046d6e22f4057a5f2c637eca5a216c3281f40ade#046d6e22f4057a5f2c637eca5a216c3281f40ade"
 
 [[package]]
 name = "perihelion-rt"
 version = "0.1.0"
-source = "git+https://github.com/petralithic/perihelion?rev=d55a00500b60dd7d93fae4ee27bc15a226c505f1#d55a00500b60dd7d93fae4ee27bc15a226c505f1"
+source = "git+https://github.com/petralithic/perihelion?rev=046d6e22f4057a5f2c637eca5a216c3281f40ade#046d6e22f4057a5f2c637eca5a216c3281f40ade"
 dependencies = [
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",
@@ -4183,7 +4183,7 @@ dependencies = [
 [[package]]
 name = "perihelion-rt-vk"
 version = "0.1.0"
-source = "git+https://github.com/petralithic/perihelion?rev=d55a00500b60dd7d93fae4ee27bc15a226c505f1#d55a00500b60dd7d93fae4ee27bc15a226c505f1"
+source = "git+https://github.com/petralithic/perihelion?rev=046d6e22f4057a5f2c637eca5a216c3281f40ade#046d6e22f4057a5f2c637eca5a216c3281f40ade"
 dependencies = [
  "ash",
  "perihelion-rt",
@@ -4192,11 +4192,12 @@ dependencies = [
 [[package]]
 name = "perihelion-runtime"
 version = "0.1.0"
-source = "git+https://github.com/petralithic/perihelion?rev=d55a00500b60dd7d93fae4ee27bc15a226c505f1#d55a00500b60dd7d93fae4ee27bc15a226c505f1"
+source = "git+https://github.com/petralithic/perihelion?rev=046d6e22f4057a5f2c637eca5a216c3281f40ade#046d6e22f4057a5f2c637eca5a216c3281f40ade"
 dependencies = [
  "ab_glyph",
  "ab_glyph_rasterizer",
  "ash",
+ "bcdec_rs",
  "block2 0.6.2",
  "flate2",
  "getrandom 0.4.4",

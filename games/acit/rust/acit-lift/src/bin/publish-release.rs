@@ -12,7 +12,7 @@
 //! 3. Aphelion's snapshot gets its Perihelion pins (perihelion.rev, the Cargo git
 //!    dependencies and lock files) moved to that commit, and its Perihelion URLs to the public
 //!    repository. Then it gets its own one commit, "Aphelion 1.0", and the tag
-//!    `aphelion-v<version>`.
+//!    `v<version>`, which is what the launcher can read a version from.
 //!    Any other git dependency must be readable without signing in, or it stops here.
 //!    meld (device-to-device save sync) goes the same way: one commit, "meld", of the commit
 //!    Aphelion's lock file names.
@@ -77,7 +77,7 @@ fn parse() -> Result<Opts> {
         meld_repo: "petralithic/meld".into(),
         artifacts: None,
         notes: None,
-        version: "1.0.0".into(),
+        version: "1.0.1".into(),
     };
     let mut it = env::args().skip(1);
     while let Some(a) = it.next() {
@@ -231,14 +231,22 @@ fn git(dir: &Path) -> Command {
     c
 }
 
-/// A fresh repository in `dir` with everything in it as one commit; returns the commit.
-fn squash(dir: &Path, message: &str) -> Result<String> {
+/// A repository in `dir` with everything in it as one commit: the first one, or the next on top
+/// of the main branch of `onto`, the public repository's address. When nothing changed there, its
+/// own commit stands. Returns the commit.
+fn squash(dir: &Path, message: &str, onto: Option<&str>) -> Result<String> {
     run(Command::new("git")
         .args(["init", "-q", "-b", "main", "--template="])
         .arg(dir))?;
+    if let Some(url) = onto {
+        run(git(dir).args(["fetch", "-q", url, "main"]))?;
+        run(git(dir).args(["update-ref", "refs/heads/main", "FETCH_HEAD"]))?;
+    }
     run(git(dir).args(["add", "-A"]))?;
-    run(git(dir).args(["commit", "-q", "-m", message]))?;
-    let who = output(git(dir).args(["log", "--format=%an <%ae>|%cn <%ce>|%(trailers)"]))?;
+    if onto.is_none() || !output(git(dir).args(["status", "--porcelain"]))?.is_empty() {
+        run(git(dir).args(["commit", "-q", "-m", message]))?;
+    }
+    let who = output(git(dir).args(["log", "-1", "--format=%an <%ae>|%cn <%ce>|%(trailers)"]))?;
     let want = format!("{NAME} <{EMAIL}>|{NAME} <{EMAIL}>|");
     if who.trim() != want {
         return Err(format!(
@@ -375,6 +383,27 @@ fn is_public(url: &str) -> bool {
     plain_https(url) && reads(url, "https")
 }
 
+/// The address of the public repository `repo`, when there is one already.
+fn existing(repo: &str) -> Option<String> {
+    let url = format!("https://github.com/{repo}");
+    is_public(&url).then_some(url)
+}
+
+/// The commands that put `dir`'s main (and `extra`) on GitHub as `repo`, made first when it is
+/// `new`.
+fn push_steps(repo: &str, dir: &Path, about: &str, new: bool, extra: &str) -> String {
+    let d = dir.display();
+    let create = if new {
+        format!("gh repo create {repo} --public --description '{about}'\n")
+    } else {
+        String::new()
+    };
+    format!(
+        "{create}git -C '{d}' remote add origin https://github.com/{repo}.git\n\
+         git -C '{d}' push -u origin main{extra}\n"
+    )
+}
+
 /// Whether git, held to the transport `protocol` and without this machine's credentials, can read
 /// the repository `url`.
 fn reads(url: &str, protocol: &str) -> bool {
@@ -426,6 +455,21 @@ fn all_public(sources: BTreeSet<String>) -> Result<()> {
     ))
 }
 
+/// The notes (a file in docs/) as the release page's text: its title is the page's own, and the
+/// page can't follow links relative to docs/, so they name the file at `tag`.
+fn release_body(notes: &str, repo: &str, tag: &str) -> Result<String> {
+    let link = Regex::new(r"\]\((\.\./)?([^):#][^):]*)\)").map_err(|e| e.to_string())?;
+    let body = notes
+        .strip_prefix("# ")
+        .map_or(notes, |t| t.split_once('\n').map_or("", |(_, b)| b));
+    Ok(link
+        .replace_all(body.trim_start(), |c: &regex::Captures| {
+            let dir = if c.get(1).is_some() { "" } else { "docs/" };
+            format!("](https://github.com/{repo}/blob/{tag}/{dir}{})", &c[2])
+        })
+        .into_owned())
+}
+
 fn go(o: &Opts) -> Result<()> {
     let script = o.snapshot.clone().ok_or(
         "no snapshot script: pass --snapshot or set APH_SNAPSHOT_SCRIPT (it holds the \
@@ -470,7 +514,13 @@ fn go(o: &Opts) -> Result<()> {
 
     let v = &o.version;
     let short = v.strip_suffix(".0").unwrap_or(v);
-    let peri_pub = squash(&peri_dir, &format!("Perihelion {short}"))?;
+    let [old_peri, old_aph, old_meld] =
+        [&o.perihelion_repo, &o.aphelion_repo, &o.meld_repo].map(|r| existing(r));
+    let peri_pub = squash(
+        &peri_dir,
+        &format!("Perihelion {short}"),
+        old_peri.as_deref(),
+    )?;
     println!("== Perihelion {short}: {peri_pub}");
     let changed = repin(
         &aph_dir,
@@ -491,7 +541,7 @@ fn go(o: &Opts) -> Result<()> {
         resolve(&projects.join("meld"), old)?;
         snapshot(&script, "meld", old, &meld_dir)?;
         all_public(other_git_sources(&meld_dir, &[])?)?;
-        let meld_pub = squash(&meld_dir, "meld")?;
+        let meld_pub = squash(&meld_dir, "meld", old_meld.as_deref())?;
         let changed = repin(&aph_dir, PRIVATE_MELD, old, &meld_pub, &o.meld_repo)?;
         println!(
             "== meld: {meld_pub}; Aphelion now names {} at it ({})",
@@ -499,8 +549,10 @@ fn go(o: &Opts) -> Result<()> {
             changed.join(", ")
         );
     }
-    let aph_pub = squash(&aph_dir, &format!("Aphelion {short}"))?;
-    let tag = format!("aphelion-v{v}");
+    let aph_pub = squash(&aph_dir, &format!("Aphelion {short}"), old_aph.as_deref())?;
+    // The launcher takes "v1.0.1" or "1.0.1" for a version, and nothing with a name before it:
+    // it would never offer the release (1.0.0's was aphelion-v1.0.0).
+    let tag = format!("v{v}");
     run(git(&aph_dir).args(["tag", "-a", &tag, "-m", &format!("Aphelion {short}")]))?;
     println!("== Aphelion {short}: {aph_pub}, tagged {tag}");
 
@@ -524,29 +576,44 @@ fn go(o: &Opts) -> Result<()> {
         }
         None => "RELEASE_ARTIFACTS_DIR/*.zip RELEASE_ARTIFACTS_DIR/*.tar.gz RELEASE_ARTIFACTS_DIR/SHA256SUMS".into(),
     };
-    let notes = o
-        .notes
-        .as_ref()
-        .map_or_else(|| "NOTES.md".into(), |n| format!("'{}'", n.display()));
+    let notes = match &o.notes {
+        Some(n) => {
+            let text = fs::read_to_string(n).map_err(|e| format!("{}: {e}", n.display()))?;
+            let body = work.join("release-body.md");
+            fs::write(&body, release_body(&text, &o.aphelion_repo, &tag)?)
+                .map_err(|e| format!("{}: {e}", body.display()))?;
+            format!("'{}'", body.display())
+        }
+        None => "NOTES.md".into(),
+    };
     let (p, a) = (&o.perihelion_repo, &o.aphelion_repo);
-    let (pd, ad) = (peri_dir.display(), aph_dir.display());
     let meld_steps = meld.map_or_else(String::new, |_| {
-        let (m, md) = (&o.meld_repo, meld_dir.display());
-        format!(
-            "gh repo create {m} --public --description 'Records that merge field by field, synced directly between devices'\n\
-             git -C '{md}' remote add origin https://github.com/{m}.git\n\
-             git -C '{md}' push -u origin main\n"
+        push_steps(
+            &o.meld_repo,
+            &meld_dir,
+            "Records that merge field by field, synced directly between devices",
+            old_meld.is_none(),
+            "",
         )
     });
+    let peri_steps = push_steps(
+        p,
+        &peri_dir,
+        "PS3 recompiler and runtime",
+        old_peri.is_none(),
+        "",
+    );
+    let aph_steps = push_steps(
+        a,
+        &aph_dir,
+        "Ratchet & Clank: A Crack in Time on Mac, Windows, Linux, Android and iPhone, built from \
+         your own game",
+        old_aph.is_none(),
+        &format!(" {tag}"),
+    );
     println!(
-        "\nDry run: nothing was created or pushed. To publish, once 1.0 is verified:\n\
-         {meld_steps}\
-         gh repo create {p} --public --description 'PS3 recompiler and runtime'\n\
-         git -C '{pd}' remote add origin https://github.com/{p}.git\n\
-         git -C '{pd}' push -u origin main\n\
-         gh repo create {a} --public --description 'Ratchet & Clank: A Crack in Time on Mac, Windows, Linux, Android and iPhone, built from your own game'\n\
-         git -C '{ad}' remote add origin https://github.com/{a}.git\n\
-         git -C '{ad}' push -u origin main {tag}\n\
+        "\nDry run: nothing was created or pushed. To publish, once {short} is verified:\n\
+         {meld_steps}{peri_steps}{aph_steps}\
          gh release create {tag} -R {a} --draft --verify-tag --title 'Aphelion {short}' --notes-file {notes} {assets}\n\
          \nThe release stays a draft until the owner publishes it.\n{}",
         work.display()
@@ -590,6 +657,16 @@ mod tests {
     }
 
     #[test]
+    fn the_release_page_gets_links_it_can_follow() {
+        let notes = "# Game 1.0\n\nSee [a](INSTALL.md#mac), [b](../CREDITS.md), [c](https://x.org/y) and [d](#e).\n";
+        assert_eq!(
+            release_body(notes, "o/r", "v1").unwrap(),
+            "See [a](https://github.com/o/r/blob/v1/docs/INSTALL.md#mac), \
+             [b](https://github.com/o/r/blob/v1/CREDITS.md), [c](https://x.org/y) and [d](#e).\n"
+        );
+    }
+
+    #[test]
     fn a_second_run_starts_from_an_empty_folder() {
         let w = env::temp_dir().join(format!("publish-again-{}", std::process::id()));
         let _ = fs::remove_dir_all(&w);
@@ -599,8 +676,35 @@ mod tests {
             assert!(!p.exists());
             fs::create_dir_all(&p).unwrap();
             fs::write(p.join("file.txt"), "text").unwrap();
-            squash(&p, "Test 1.0").unwrap(); // one commit each time
+            squash(&p, "Test 1.0", None).unwrap(); // one commit each time
         }
+        fs::remove_dir_all(&w).unwrap();
+    }
+
+    /// An update goes on top of what is public, without the files it dropped, and a project with
+    /// no change keeps its commit.
+    #[test]
+    fn an_update_goes_on_top_of_the_public_commit() {
+        let w = env::temp_dir().join(format!("publish-onto-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&w);
+        let made = |name: &str, files: &[(&str, &str)], onto: Option<&str>| {
+            let d = w.join(name);
+            fs::create_dir_all(&d).unwrap();
+            for (f, text) in files {
+                fs::write(d.join(f), text).unwrap();
+            }
+            (squash(&d, name, onto).unwrap(), d)
+        };
+        let (first, public) = made("one", &[("a", "1"), ("b", "1")], None);
+        let url = public.to_str().unwrap();
+        let (second, d) = made("two", &[("a", "2")], Some(url));
+        let parent = output(git(&d).args(["rev-parse", "HEAD~1"])).unwrap();
+        assert_eq!(parent.trim(), first);
+        let files = output(git(&d).args(["ls-tree", "--name-only", "HEAD"])).unwrap();
+        assert_eq!(files.trim(), "a");
+        assert_ne!(second, first);
+        let (same, _) = made("three", &[("a", "1"), ("b", "1")], Some(url));
+        assert_eq!(same, first);
         fs::remove_dir_all(&w).unwrap();
     }
 
@@ -621,7 +725,7 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         fs::write(d.join("a.txt"), "a").unwrap();
-        squash(&d, "Test 1.0").unwrap();
+        squash(&d, "Test 1.0", None).unwrap();
         let here = d.to_str().unwrap();
         assert!(reads(here, "file") && !reads(here, "https"));
         assert!(!reads(d.join("missing").to_str().unwrap(), "file"));

@@ -1,5 +1,7 @@
 # Aphelion 1.0
 
+These notes cover all of 1.0. [What changed in 1.0.1](RELEASE-NOTES-1.0.1.md).
+
 Aphelion plays Ratchet & Clank Future: A Crack in Time (USA, BCUS98124, update 1.20) as a native game on macOS, Windows, Linux, Android and iPhone or iPad. It's built on Perihelion, a static recompiler for PlayStation 3 games: the launcher turns your own copy of the game into a program for your computer, so the release contains no game code or data and no PlayStation keys. While setting up it downloads update 1.20 from Sony's servers, and reads the keys that update and one system file on your disc need from the public source code of the emulator RPCS3 on GitHub. Setup is in [INSTALL.md](INSTALL.md).
 
 ## What's in 1.0
@@ -11,7 +13,7 @@ Aphelion plays Ratchet & Clank Future: A Crack in Time (USA, BCUS98124, update 1
 - Quality-of-life options: skippable intro and cutscenes, quicker starts, sprint, camera distance, the helmet toggle and more, all off unless you turn them on.
 - Every setting is in one Settings menu, the game's own options included, in its main menu and pause menu, for a controller, keyboard, mouse or touch, with saves backed up before every start.
 - A battery saver for laptops and phones that holds the game at 60 FPS.
-- Android: a launcher that imports the update and the game program through the file picker, with touch controls and controller support.
+- Android: an app you build on your computer with Help > Build for Android and install yourself, with touch controls and controller support. You add the disc's game on the phone.
 - iPhone and iPad: built on a Mac with `aphelion build --ios` and installed with your own signing, with touch controls and controller support.
 
 ## Not in 1.0 yet
@@ -25,6 +27,7 @@ Aphelion plays Ratchet & Clank Future: A Crack in Time (USA, BCUS98124, update 1
 - The first start of each area builds shaders, which can cause brief stutters the first time through.
 - Once in a while the game stops for about a seventh of a second in the middle of play. It's rare, and the cause isn't known yet.
 - The settings Aphelion adds are in English only, whatever language the game is in.
+- On Android the game has only been played on a phone with an Adreno graphics chip (Qualcomm Snapdragon). On chips without BC texture support, which includes most Mali ones (such as Google Pixel 6 to 9 and many MediaTek phones), 1.0.0 left most of the picture black. 1.0.1 fixes that, checked on a Mac made to behave like such a chip but not yet on a phone with one.
 - On Android, sound could crackle when the game ran under 60 FPS; 1.0 includes a fix that still needs more phones to confirm it.
 - If your computer is busy with other programs, sound can crackle or slow down for a moment, even when the game itself runs smoothly. Closing heavy programs may help.
 - The iPhone and iPad version has never run on a real device, only in simulated environments. Please report what you find.
