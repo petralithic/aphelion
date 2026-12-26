@@ -51,6 +51,11 @@
 //!   --keystore FILE   signing key (default: android/acit-independent.keystore, made on the
 //!                     first build, never committed). An APK installs over another only when
 //!                     both carry the same key.
+//!   --game-file       make the player's game file (libmain.so and, with --update, the update) for
+//!                     the public app instead of an APK: needs the NDK alone. It holds the game's
+//!                     program, so it is for its owner only and says so in its name.
+//!   --public-app      the public app: everything but the game's program, which it takes from a
+//!                     game file. Nothing of the game is in it, so it may be shared.
 //!   --native-only     stop after libmain.so;  --package-only: skip the native build
 //!   -D NAME=VALUE     passed to CMake as is
 //!
@@ -469,6 +474,8 @@ struct Opts {
     keystore: Option<PathBuf>,
     native_only: bool,
     package_only: bool,
+    game_file: bool,
+    public_app: bool,
     reset: bool,
     defines: Vec<String>,
     rev: Option<String>,
@@ -696,6 +703,97 @@ fn stage_update(from: Option<&Path>, assets: &Path) -> Result<bool> {
     Ok(true)
 }
 
+/// The game file's list of what is in it, its first entry.
+const GAME_FILE_LIST: &str = "aphelion-game.txt";
+/// The format of a game file; the app refuses another.
+const GAME_FILE_FORMAT: u32 = 1;
+/// The public app's asset that says it has no game program of its own, and which game files fit.
+const PUBLIC_APP_ASSET: &str = "assets/game-file.txt";
+/// Counted up by hand when the app and libmain.so stop fitting each other in a way the files
+/// [`fit`] reads don't show: a Kotlin function the engine calls, or a changed meaning.
+const FIT_EXTRA: u32 = 1;
+
+/// Which app a libmain.so fits, as a short hash: the functions the app calls in it, and the SDL
+/// both were built with. An app takes only a game file with its own.
+fn fit(root: &Path) -> Result<String> {
+    let read = |p: PathBuf| fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()));
+    let bridge = read(root.join("android/app/src/main/kotlin/dev/aphelion/acit/NativeBridge.kt"))?;
+    let mut h = Sha256::new();
+    h.update(FIT_EXTRA.to_string());
+    for l in bridge.lines().filter(|l| l.contains("external fun")) {
+        h.update(l.trim());
+    }
+    for (name, _, rev) in PINS
+        .iter()
+        .filter(|p| p.0.starts_with("SDL3") || p.0.starts_with("sdl2"))
+    {
+        h.update(name);
+        h.update(rev);
+    }
+    for (_, patch) in PIN_PATCHES {
+        h.update(read(root.join(patch))?.replace('\r', ""));
+    }
+    Ok(hex(&h.finalize())[..16].to_string())
+}
+
+/// Writes the player's game file: the list, libmain.so and the update when there is one.
+fn write_game_file(
+    to: &Path,
+    version: &str,
+    fit: &str,
+    lib: &Path,
+    update: Option<&Path>,
+) -> Result<()> {
+    let mut parts = vec![("libmain.so", lib.to_path_buf())];
+    if let Some(u) = update {
+        for (name, at, want) in UPDATE_FILES {
+            let file = u.join(name);
+            if sha256_file(&file)? != want {
+                return Err(format!("{} is not update 1.20's", file.display()));
+            }
+            parts.push((at, file));
+        }
+    }
+    let mut list = format!("format={GAME_FILE_FORMAT}\nversion={version}\nfit={fit}\n");
+    for (name, file) in &parts {
+        list.push_str(&format!("{name}={}\n", sha256_file(file)?));
+    }
+    let failed = |e: &dyn std::fmt::Display| format!("{}: {e}", to.display());
+    let part = to.with_extension("part");
+    let mut z = zip::ZipWriter::new(fs::File::create(&part).map_err(|e| failed(&e))?);
+    let o = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    z.start_file(GAME_FILE_LIST, o).map_err(|e| failed(&e))?;
+    std::io::Write::write_all(&mut z, list.as_bytes()).map_err(|e| failed(&e))?;
+    for (name, file) in &parts {
+        z.start_file(*name, o).map_err(|e| failed(&e))?;
+        let mut f = fs::File::open(file).map_err(|e| format!("{}: {e}", file.display()))?;
+        std::io::copy(&mut f, &mut z).map_err(|e| failed(&e))?;
+    }
+    z.finish().map_err(|e| failed(&e))?;
+    fs::rename(&part, to).map_err(|e| failed(&e))
+}
+
+/// Fails unless every LOAD segment of `lib` is aligned for 16 KB pages.
+fn check_pages(lib: &Path, llvm: &Path) -> Result<()> {
+    let ph = output(
+        Command::new(llvm.join("bin").join(exe("llvm-readelf")))
+            .args(["-W", "-l"])
+            .arg(lib),
+    )?;
+    for l in ph.lines().filter(|l| l.trim_start().starts_with("LOAD")) {
+        let align = l.split_whitespace().last().unwrap_or("0");
+        let a = u64::from_str_radix(align.trim_start_matches("0x"), 16).unwrap_or(0);
+        if a < 0x4000 {
+            return Err(format!(
+                "{}: LOAD segment aligned to {align}, needs 0x4000 (16 KB pages)",
+                lib.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// What an installed copy is checked against: package, version, ABI, signature, zip and ELF
 /// alignment. Packaging only; it says nothing about gameplay.
 fn check_apk(
@@ -742,21 +840,7 @@ fn check_apk(
         .map(|e| e.path())
         .collect();
     for lib in &libs {
-        let ph = output(
-            Command::new(llvm.join("bin").join(exe("llvm-readelf")))
-                .args(["-W", "-l"])
-                .arg(lib),
-        )?;
-        for l in ph.lines().filter(|l| l.trim_start().starts_with("LOAD")) {
-            let align = l.split_whitespace().last().unwrap_or("0");
-            let a = u64::from_str_radix(align.trim_start_matches("0x"), 16).unwrap_or(0);
-            if a < 0x4000 {
-                return Err(format!(
-                    "{}: LOAD segment aligned to {align}, needs 0x4000 (16 KB pages)",
-                    lib.display()
-                ));
-            }
-        }
+        check_pages(lib, llvm)?;
     }
     println!(
         "APK checks passed: {app_id} {version_code}, arm64-v8a, signed, 16 KB aligned ({} libraries)",
@@ -925,6 +1009,8 @@ fn build(o: &Opts) -> Result<()> {
         // CMake) before the lift: a tree of its own, and no hook check, which needs the lift.
         let native = if o.configure_only {
             state.join("configure-check")
+        } else if o.public_app {
+            state.join("native-public")
         } else {
             native.clone()
         };
@@ -950,6 +1036,9 @@ fn build(o: &Opts) -> Result<()> {
         cfg.arg(format!("-DPRX_DIR={}", lifted.join("prx").display()));
         cfg.arg(format!("-DHOST_DIR={}", lifted.join("host").display()));
         cfg.arg("-DAPH_GAME_PROFILE=BCUS98124-1.20");
+        if o.public_app {
+            cfg.arg("-DAPH_PUBLIC_APP=ON");
+        }
         if cfg!(windows) {
             cfg.arg("-DCMAKE_OBJECT_PATH_MAX=240");
         }
@@ -976,19 +1065,45 @@ fn build(o: &Opts) -> Result<()> {
         if let Some(j) = &o.jobs {
             b.args(["--parallel", j]);
         }
-        b.args(["--target", "acit", "SDL3-shared", "SDL2"]);
+        b.args(["--target", "SDL3-shared", "SDL2"]);
+        if !o.public_app {
+            b.arg("acit");
+        }
         run(&mut b)?;
         let strip = llvm.join("bin").join(exe("llvm-strip"));
-        for (from, to) in [
+        let made: &[(&str, &str)] = &[
             ("game/libmain.so", "libmain.so"),
             ("SDL3/libSDL3.so", "libSDL3.so"),
             ("SDL2/libSDL2.so", "libSDL2.so"),
-        ] {
+        ];
+        // The public app has no game program: an earlier build's must not stay either.
+        let made = &made[usize::from(o.public_app)..];
+        if o.public_app {
+            let _ = fs::remove_file(jni.join("libmain.so"));
+        }
+        for &(from, to) in made {
             run(Command::new(&strip)
                 .arg("--strip-unneeded")
                 .arg(native.join(from))
                 .arg("-o")
                 .arg(jni.join(to)))?;
+        }
+        if o.game_file {
+            check_pages(&jni.join("libmain.so"), &llvm)?;
+            let file = artifacts.join(format!("Aphelion-{version_name}-game{PERSONAL}.aphgame"));
+            write_game_file(
+                &file,
+                &version_name,
+                &fit(root)?,
+                &jni.join("libmain.so"),
+                o.update.as_deref(),
+            )?;
+            println!(
+                "The game's program is inside: only for your own phone, never to be shared or uploaded.\n\
+                 GAME FILE: {}",
+                file.display()
+            );
+            return Ok(());
         }
         let cxx = llvm.join("sysroot/usr/lib/aarch64-linux-android/libc++_shared.so");
         fs::copy(&cxx, jni.join("libc++_shared.so"))
@@ -1024,7 +1139,9 @@ fn build(o: &Opts) -> Result<()> {
                     "CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS",
                     "-C link-arg=-Wl,-z,max-page-size=16384",
                 ))?;
-            repo.join("target/aarch64-linux-android/release/libaphelion_files.so")
+            env::var_os("CARGO_TARGET_DIR")
+                .map_or_else(|| repo.join("target"), PathBuf::from)
+                .join("aarch64-linux-android/release/libaphelion_files.so")
         };
         run(Command::new(&strip)
             .arg("--strip-unneeded")
@@ -1034,15 +1151,11 @@ fn build(o: &Opts) -> Result<()> {
         // Debug symbols kept beside the APK, for crash addresses and profiles from a device.
         let symbols = artifacts.join("symbols").join(&version_name);
         fs::create_dir_all(&symbols).map_err(|e| format!("{}: {e}", symbols.display()))?;
-        for (from, to) in [
-            ("game/libmain.so", "libmain.so.debug"),
-            ("SDL3/libSDL3.so", "libSDL3.so.debug"),
-            ("SDL2/libSDL2.so", "libSDL2.so.debug"),
-        ] {
+        for &(from, to) in made {
             run(Command::new(llvm.join("bin").join(exe("llvm-objcopy")))
                 .args(["--only-keep-debug", "--compress-debug-sections=zlib"])
                 .arg(native.join(from))
-                .arg(symbols.join(to)))?;
+                .arg(symbols.join(format!("{to}.debug"))))?;
         }
         if o.native_only {
             println!("Native build done: {}", jni.display());
@@ -1092,6 +1205,13 @@ fn build(o: &Opts) -> Result<()> {
     // Only for the packaging: the next APK, made without --update, must not find it here.
     let assets = android.join("app/src/main").join(UPDATE_ASSETS);
     let holds_update = stage_update(o.update.as_deref(), &assets)?;
+    let marker = android.join("app/src/main").join(PUBLIC_APP_ASSET);
+    if o.public_app {
+        fs::write(&marker, format!("{}\n", fit(root)?))
+            .map_err(|e| format!("{}: {e}", marker.display()))?;
+    } else if marker.exists() {
+        fs::remove_file(&marker).map_err(|e| format!("{}: {e}", marker.display()))?;
+    }
     let packaged = run(Command::new(&gradlew)
         .current_dir(&android)
         .args(["--no-daemon", "--console=plain", "assembleRelease"])
@@ -1101,10 +1221,13 @@ fn build(o: &Opts) -> Result<()> {
         .arg(format!("-PacitKeystore={}", keystore.display()))
         .args(o.app_name.as_ref().map(|n| format!("-PacitAppName={n}"))));
     stage_update(None, &assets)?;
+    let _ = fs::remove_file(&marker);
     packaged?;
     println!(
         "APK kind: {}",
-        if holds_update {
+        if o.public_app {
+            "public. Nothing of the game is inside; it takes the player's own game file."
+        } else if holds_update {
             "personal. Your own update 1.20 files are inside: only for your phone, never to be shared or uploaded."
         } else {
             "without update files. The app asks for update 1.20 on the phone."
@@ -1112,8 +1235,13 @@ fn build(o: &Opts) -> Result<()> {
     );
     let built = android.join("app/build/outputs/apk/release/app-release.apk");
     let apk = artifacts.join(format!(
-        "Aphelion-{version_name}-arm64{}.apk",
-        if holds_update { PERSONAL } else { "" }
+        "Aphelion-{version_name}-{}.apk",
+        if o.public_app {
+            "android".to_string()
+        } else {
+            // Every other APK has the game's program in it.
+            format!("arm64{PERSONAL}")
+        }
     ));
     fs::copy(&built, &apk).map_err(|e| format!("{}: {e}", built.display()))?;
     let hash = sha256_file(&apk)?;
@@ -1126,6 +1254,15 @@ fn build(o: &Opts) -> Result<()> {
     check_apk(&apk, &jni, &sdk, &llvm, &app_id, &version_code)?;
     println!("APK: {}\nSHA-256: {hash}", apk.display());
     Ok(())
+}
+
+/// The whole path of a folder that must exist. Not `canonicalize`: on Windows that gives a
+/// `\\?\C:\...` path, which compilers don't take with the forward slashes CMake adds to it.
+fn full(p: &Path) -> Result<PathBuf> {
+    if !p.is_dir() {
+        return Err(format!("{} is not a folder", p.display()));
+    }
+    std::path::absolute(p).map_err(|e| format!("{}: {e}", p.display()))
 }
 
 fn parse(args: &[String]) -> std::result::Result<(String, Opts), String> {
@@ -1144,6 +1281,8 @@ fn parse(args: &[String]) -> std::result::Result<(String, Opts), String> {
         keystore: None,
         native_only: false,
         package_only: false,
+        game_file: false,
+        public_app: false,
         reset: false,
         defines: vec![],
         rev: None,
@@ -1172,15 +1311,22 @@ fn parse(args: &[String]) -> std::result::Result<(String, Opts), String> {
             "-D" => o.defines.push(val()?),
             "--native-only" => o.native_only = true,
             "--package-only" => o.package_only = true,
+            "--game-file" => o.game_file = true,
+            "--public-app" => o.public_app = true,
             "--reset" => o.reset = true,
             "--rev" => o.rev = Some(val()?),
             d if d.starts_with("-D") && d.len() > 2 => o.defines.push(d[2..].to_string()),
             _ => return Err(format!("unknown argument {a}")),
         }
     }
-    o.root = fs::canonicalize(&o.root).map_err(|e| format!("{}: {e}", o.root.display()))?;
+    if o.public_app && (o.game_file || o.update.is_some()) {
+        return Err(
+            "--public-app holds nothing of the game: no --game-file or --update with it".into(),
+        );
+    }
+    o.root = full(&o.root)?;
     if let Some(l) = &o.lift {
-        o.lift = Some(fs::canonicalize(l).map_err(|e| format!("{}: {e}", l.display()))?);
+        o.lift = Some(full(l)?);
     }
     Ok((cmd, o))
 }
@@ -1345,6 +1491,37 @@ mod tests {
         assert_eq!(hours_of_2026(1_767_225_600 + 7200), Some(2));
         assert!(13_000 + hours_of_2026(1_797_980_000).unwrap() > 14_860);
         assert_eq!(hours_of_2026(0), None);
+    }
+
+    /// The app reads the list first and checks every part by it (GameProgram.kt).
+    #[test]
+    fn a_game_file_starts_with_its_list() {
+        let d = env::temp_dir().join(format!("game-file-{}", std::process::id()));
+        fs::create_dir_all(&d).unwrap();
+        let lib = d.join("libmain.so");
+        fs::write(&lib, "code").unwrap();
+        let to = d.join("g.aphgame");
+        write_game_file(&to, "1.0.2", "abc", &lib, None).unwrap();
+        let mut z = zip::ZipArchive::new(fs::File::open(&to).unwrap()).unwrap();
+        assert_eq!(z.len(), 2);
+        let mut list = String::new();
+        std::io::Read::read_to_string(&mut z.by_index(0).unwrap(), &mut list).unwrap();
+        let sum = sha256_file(&lib).unwrap();
+        assert_eq!(
+            list,
+            format!("format=1\nversion=1.0.2\nfit=abc\nlibmain.so={sum}\n")
+        );
+        // An update that isn't 1.20's is refused, not left out.
+        fs::write(d.join("PARAM.SFO"), "x").unwrap();
+        assert!(write_game_file(&to, "1.0.2", "abc", &lib, Some(&d)).is_err());
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// The fit changes with what the app calls, so it must be readable from the tree.
+    #[test]
+    fn the_tree_has_a_fit() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        assert_eq!(fit(&root).unwrap().len(), 16);
     }
 
     #[test]

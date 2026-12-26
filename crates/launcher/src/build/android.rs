@@ -188,14 +188,33 @@ fn pieces(os: &str, arch: &str) -> Option<(Archive, &'static str, Vec<Piece>)> {
 pub struct Sdk {
     pub root: PathBuf,
     pub ndk: PathBuf,
-    pub java_home: PathBuf,
+    /// What packaging an APK needs besides; not fetched for a game file.
+    app: Option<AppTools>,
+}
+
+pub struct AppTools {
+    java_home: PathBuf,
     pub adb: PathBuf,
 }
 
-/// Fetches the JDK and the SDK pieces into `dir` (the toolchain folder) where missing.
-pub fn prepare(dir: &Path, accepted: bool, progress: &mut Progress) -> Result<Sdk> {
+impl Sdk {
+    pub fn app(&self) -> Result<&AppTools> {
+        self.app
+            .as_ref()
+            .ok_or_else(|| Error::msg("the tools for an APK weren't fetched"))
+    }
+}
+
+/// Fetches the NDK into `dir` (the toolchain folder) where missing, and unless only a game file
+/// is made, the JDK and the other SDK pieces.
+pub fn prepare(
+    dir: &Path,
+    accepted: bool,
+    game_file: bool,
+    progress: &mut Progress,
+) -> Result<Sdk> {
     let (os, arch) = toolchain::host();
-    let (jdk, jdk_top, pieces) = pieces(os, arch)
+    let (jdk, jdk_top, mut pieces) = pieces(os, arch)
         .ok_or_else(|| Error::msg(format!("no pinned Android SDK or JDK for {os} on {arch}")))?;
     let root = dir.join("android-sdk");
     let license = root.join("licenses/android-sdk-license");
@@ -212,15 +231,23 @@ pub fn prepare(dir: &Path, accepted: bool, progress: &mut Progress) -> Result<Sd
         fs::write(&license, format!("\n{SDK_LICENSE}")).map_err(|e| Error::io(&license, &e))?;
         progress.log("Android SDK License accepted (recorded in the SDK's licenses/)");
     }
+    let ndk = root.join("ndk").join(NDK);
+    if game_file {
+        pieces.truncate(1); // the NDK comes first
+    }
     let downloads = dir.join("downloads");
     let total = (pieces.len() + 1) as f64;
-    let java = toolchain::ensure_in(
-        &dir.join(format!("jdk-{JDK}")),
-        &downloads,
-        &jdk,
-        Some(jdk_top),
-        progress,
-    )?;
+    let java = if game_file {
+        None
+    } else {
+        Some(toolchain::ensure_in(
+            &dir.join(format!("jdk-{JDK}")),
+            &downloads,
+            &jdk,
+            Some(jdk_top),
+            progress,
+        )?)
+    };
     progress.percent(100.0 / total);
     let mut found = Vec::new();
     for (i, p) in pieces.iter().enumerate() {
@@ -233,17 +260,18 @@ pub fn prepare(dir: &Path, accepted: bool, progress: &mut Progress) -> Result<Sd
         )?);
         progress.percent((i + 2) as f64 * 100.0 / total);
     }
-    let java_home = java
-        .parent()
-        .and_then(Path::parent)
-        .ok_or_else(|| Error::msg("JDK layout"))?
-        .to_path_buf();
-    Ok(Sdk {
-        ndk: root.join("ndk").join(NDK),
-        adb: found[3].clone(),
-        root,
-        java_home,
-    })
+    let app = match java {
+        None => None,
+        Some(java) => Some(AppTools {
+            java_home: java
+                .parent()
+                .and_then(Path::parent)
+                .ok_or_else(|| Error::msg("JDK layout"))?
+                .to_path_buf(),
+            adb: found[3].clone(),
+        }),
+    };
+    Ok(Sdk { root, ndk, app })
 }
 
 /// PATH with the toolchain's CMake and Ninja and the JDK in front.
@@ -252,7 +280,9 @@ fn path_with(tools: &Toolchain, sdk: &Sdk) -> Result<OsString> {
         .iter()
         .filter_map(|p| p.parent().map(Path::to_path_buf))
         .collect();
-    dirs.push(sdk.java_home.join("bin"));
+    if let Some(app) = &sdk.app {
+        dirs.push(app.java_home.join("bin"));
+    }
     if let Some(p) = env::var_os("PATH") {
         dirs.extend(env::split_paths(&p));
     }
@@ -270,9 +300,11 @@ pub struct Inputs<'a> {
     /// `None` leaves it out (`--without-update`).
     pub update: Option<&'a Path>,
     pub jobs: Option<usize>,
+    /// The game file for the public app instead of an APK.
+    pub game_file: bool,
 }
 
-/// Builds the APK; returns its path.
+/// Builds the APK or the game file; returns its path.
 pub fn run(i: &Inputs<'_>, progress: &mut Progress) -> Result<PathBuf> {
     let source = i.kit.source();
     let path = path_with(i.tools, i.sdk)?;
@@ -282,10 +314,12 @@ pub fn run(i: &Inputs<'_>, progress: &mut Progress) -> Result<PathBuf> {
             .arg("--root")
             .arg(&source)
             .env("PATH", &path)
-            .env("JAVA_HOME", &i.sdk.java_home)
             .env("ANDROID_HOME", &i.sdk.root)
             .env_remove("ANDROID_SDK_ROOT")
             .env_remove("ANDROID_NDK_HOME");
+        if let Some(app) = &i.sdk.app {
+            c.env("JAVA_HOME", &app.java_home);
+        }
         c
     };
     let sources = source.join("tools/SDL3-src/CMakeLists.txt");
@@ -317,6 +351,9 @@ pub fn run(i: &Inputs<'_>, progress: &mut Progress) -> Result<PathBuf> {
         .arg(i.keystore);
     if let Some(update) = i.update {
         c.arg("--update").arg(update);
+    }
+    if i.game_file {
+        c.arg("--game-file");
     }
     if let Some(n) = i.jobs {
         c.args(["--jobs", &n.to_string()]);
@@ -350,12 +387,15 @@ pub fn run(i: &Inputs<'_>, progress: &mut Progress) -> Result<PathBuf> {
         } else if line.starts_with("> Task ") {
             p.percent(92.0);
         }
-        if let Some(a) = line.strip_prefix("APK: ") {
+        if let Some(a) = line
+            .strip_prefix("APK: ")
+            .or_else(|| line.strip_prefix("GAME FILE: "))
+        {
             apk = Some(PathBuf::from(a.trim()));
         }
         p.log(line);
     })?;
-    let apk = apk.ok_or_else(|| Error::msg("android-build named no APK"))?;
+    let apk = apk.ok_or_else(|| Error::msg("android-build named no file"))?;
     progress.percent(100.0);
     Ok(apk)
 }

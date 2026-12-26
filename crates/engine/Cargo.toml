@@ -14,9 +14,9 @@ aphelion-mouse = { path = "../mouse" }
 aphelion-hud-msdf = { path = "../hud-msdf" }
 aphelion-settings = { path = "../settings" }
 # Pinned: the kernels are bit-exact against Perihelion's SPU float code, so it moves only by PR.
-perihelion-runtime = { git = "https://github.com/petralithic/perihelion", rev = "046d6e22f4057a5f2c637eca5a216c3281f40ade" }
+perihelion-runtime = { git = "https://github.com/petralithic/perihelion", rev = "fa0958ae59586f40868c6e3208a1ddbc0e9575ae" }
 # Mesh packs and dumps (meshpack.rs): the draw engine backend hook, glTF and Loop smoothing.
-perihelion-mesh = { git = "https://github.com/petralithic/perihelion", rev = "046d6e22f4057a5f2c637eca5a216c3281f40ade" }
+perihelion-mesh = { git = "https://github.com/petralithic/perihelion", rev = "fa0958ae59586f40868c6e3208a1ddbc0e9575ae" }
 # mesh-pack export's glTF document.
 serde_json = "1.0.157"
 # The touch controls (installed at boot with touch-sdl).
@@ -49,7 +49,7 @@ jni = "0.22.4"
 # (iroh needs sockets a browser doesn't give).
 aphelion-savesync = { path = "../savesync" }
 # mesh-pack virtual's cluster hierarchies (meshoptimizer, C++): desktop tools only, never Android.
-perihelion-mesh = { git = "https://github.com/petralithic/perihelion", rev = "046d6e22f4057a5f2c637eca5a216c3281f40ade", features = ["build"] }
+perihelion-mesh = { git = "https://github.com/petralithic/perihelion", rev = "fa0958ae59586f40868c6e3208a1ddbc0e9575ae", features = ["build"] }
 # mesh-remodel's triangles between a panel's points (Delaunay): desktop tools only, never Android.
 delaunator = "1.1.0"
 

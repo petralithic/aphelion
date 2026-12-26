@@ -7,25 +7,42 @@ import java.util.Calendar
 import java.util.Date
 
 /** What the player has to add, in order. */
-internal enum class Step(val title: String) { GAME("The game"), UPDATE("Update 1.20"), PROGRAM("The update's program") }
+internal enum class Step(val title: String) {
+    FILE("Your game file"), GAME("The game"), UPDATE("Update 1.20"), PROGRAM("The update's program");
+
+    companion object {
+        /** An app with the game's program inside. */
+        val OWN = listOf(GAME, UPDATE, PROGRAM)
+        /** The public app: the game file brings the update too. */
+        val PUBLIC = listOf(FILE, GAME)
+    }
+}
 
 /**
  * Where things stand, worked out from the files each time, never remembered: for each step null when
  * it is done or what is missing or wrong, and what was found.
  */
-internal class Facts(val problems: Map<Step, Problem>, val found: Map<Step, String>, val lastSave: Long, val mods: Int, val paired: Boolean) {
+internal class Facts(val problems: Map<Step, Problem>, val found: Map<Step, String>, val lastSave: Long, val mods: Int, val paired: Boolean,
+                     val steps: List<Step> = Step.OWN) {
     /** [wrong]: it is there but not usable, as against not added yet. */
     class Problem(val said: String, val wrong: Boolean)
 
     val ready get() = problems.isEmpty()
-    val next get() = Step.entries.firstOrNull { it in problems }
-    val done get() = Step.entries.size - problems.size
+    val next get() = steps.firstOrNull { it in problems }
+    val done get() = steps.size - problems.size
 
     companion object {
         /** Reads the files: a second or so the first time, so on a worker thread. */
         fun read(c: LauncherActivity, store: Store): Facts {
             Bundled.install(c.assets, store)
             val bad = LinkedHashMap<Step, Problem>(); val found = HashMap<Step, String>()
+            val wanted = GameProgram.wanted(c.assets)
+            if (wanted != null) {
+                val folder = GameProgram.folder(c.filesDir)
+                val p = GameProgram.problem(folder, wanted)
+                if (p != null) bad[Step.FILE] = Problem(p.ifEmpty { "Not added yet." }, p.isNotEmpty())
+                else found[Step.FILE] = "Made by Aphelion " + (GameProgram.version(folder) ?: "")
+            }
             val data = store.gameDataStatus()
             if (data != "ok") bad[Step.GAME] = Problem(data, data != Store.NO_GAME)
             else found[Step.GAME] = "The USA disc" + if (store.gameRoot() != store.base) ", used from " + store.gameRoot().path else ""
@@ -35,14 +52,17 @@ internal class Facts(val problems: Map<Step, Problem>, val found: Map<Step, Stri
             val why = if (!elf.exists()) "Not added yet." else try { EbootFile.validate(elf); if (EbootFile.isKnown(elf)) null else Store.EBOOT_NOT_120 } catch (e: IOException) { Store.ebootInvalid(e.message) }
             if (why == null) found[Step.PROGRAM] = "Added" else bad[Step.PROGRAM] = Problem(why, elf.exists())
             if (bad.isEmpty()) GameCheck.cached(c, store.gameRoot(), elf, store.update()).let { if (it.known() && !it.complete()) bad[Step.GAME] = Problem(it.line(), true) }
+            /* The game file brings the update: asked for on its own only when a file here came without it. */
+            val steps = if (wanted == null) Step.OWN else if (Step.FILE in bad) { bad.remove(Step.UPDATE); bad.remove(Step.PROGRAM); Step.PUBLIC }
+                else Step.PUBLIC + listOf(Step.UPDATE, Step.PROGRAM).filter { it in bad }
             val saved = store.saveSlots().maxOfOrNull { File(it, "GAME.SAV").lastModified() } ?: 0L
-            return Facts(bad, found, saved, store.enabledMods().size, SaveSync.enabled(store))
+            return Facts(bad, found, saved, store.enabledMods().size, SaveSync.enabled(store), steps)
         }
 
         /** What the last start ended on, to show until the files have been read. */
-        fun guess(store: Store): Facts {
+        fun guess(store: Store, steps: List<Step>): Facts {
             val ready = File(store.base, READY).exists()
-            return Facts(if (ready) emptyMap() else Step.entries.associateWith { Problem("", false) }, emptyMap(), 0L, 0, false)
+            return Facts(if (ready) emptyMap() else steps.associateWith { Problem("", false) }, emptyMap(), 0L, 0, false, steps)
         }
 
         private const val READY = ".setup_done"
@@ -53,6 +73,9 @@ internal class Facts(val problems: Map<Step, Problem>, val found: Map<Step, Stri
         }
     }
 }
+
+/** The steps this app has: the public one starts with the game file. */
+internal fun LauncherActivity.steps() = if (GameProgram.wanted(assets) == null) Step.OWN else Step.PUBLIC
 
 internal fun LauncherActivity.lastPlayFile() = File(store.base, ".last_play")
 
@@ -74,8 +97,8 @@ internal fun homeState(f: Facts, running: Boolean, sync: SyncGate.State?, oddLev
     val step = f.next
     if (step != null) {
         val p = f.problems.getValue(step)
-        val count = if (f.done == 0) "Add your own copy of the game to start." else "${f.done} of ${Step.entries.size} steps done"
-        return HomeState("Set up", f.done / Step.entries.size.toFloat(), name,
+        val count = if (f.done == 0) "Add your own copy of the game to start." else "${f.done} of ${f.steps.size} steps done"
+        return HomeState("Set up", f.done / f.steps.size.toFloat(), name,
             if (f.done == 0) listOf(count) else listOf("Next: " + step.title.replaceFirstChar { if (step == Step.UPDATE) 'u' else it.lowercaseChar() }, count),
             if (p.wrong) p.said else null)
     }
@@ -93,7 +116,7 @@ internal fun homeState(f: Facts, running: Boolean, sync: SyncGate.State?, oddLev
 
 /** Home: shown at once from what was last known, and again when the files have been read. */
 internal fun LauncherActivity.showHome() {
-    drawHome(facts ?: Facts.guess(store).also { facts = it })
+    drawHome(facts ?: Facts.guess(store, steps()).also { facts = it })
     refreshFacts { if (atHome && modal == null && starting == null) drawHome(it) }
 }
 

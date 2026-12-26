@@ -22,18 +22,22 @@ internal object Bundled {
     @Synchronized
     fun install(assets: AssetManager, store: Store, known: String = EbootFile.KNOWN_SHA256) {
         try {
-            if (!store.updateInstalled()) open(assets, SFO)?.use { sfo ->
-                val dest = store.update(); val incoming = Importer.updateIncoming(dest)
-                Store.deleteTree(incoming)
-                try {
-                    if (!File(incoming, "USRDIR").mkdirs()) throw IOException("cannot create $incoming")
-                    File(incoming, "PARAM.SFO").outputStream().use { Store.copy(sfo, it) }
-                    GameFiles.updateValidate(incoming.path)
-                    Importer.installUpdate(incoming, dest)
-                } finally { Store.deleteTree(incoming) }
-            }
+            if (!store.updateInstalled()) open(assets, SFO)?.use { update(it, store) }
             if (!store.eboot().exists()) open(assets, PROGRAM)?.use { program(it, store.privateEboot(), known) }
         } catch (e: IOException) { android.util.Log.w("acit", "the update in the app was not used: $e") }
+    }
+
+    /** Puts the update in place from its PARAM.SFO: its program is [program]. */
+    @Throws(IOException::class)
+    fun update(sfo: InputStream, store: Store) {
+        val dest = store.update(); val incoming = Importer.updateIncoming(dest)
+        Store.deleteTree(incoming)
+        try {
+            if (!File(incoming, "USRDIR").mkdirs()) throw IOException("cannot create $incoming")
+            File(incoming, "PARAM.SFO").outputStream().use { Store.copy(sfo, it) }
+            GameFiles.updateValidate(incoming.path)
+            Importer.installUpdate(incoming, dest)
+        } finally { Store.deleteTree(incoming) }
     }
 
     private fun open(assets: AssetManager, name: String): InputStream? = try { assets.open(name) } catch (_: IOException) { null }

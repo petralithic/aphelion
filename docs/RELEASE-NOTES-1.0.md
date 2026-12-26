@@ -1,6 +1,6 @@
 # Aphelion 1.0
 
-These notes cover all of 1.0. [What changed in 1.0.1](RELEASE-NOTES-1.0.1.md).
+These notes cover all of 1.0. What changed since: [1.0.1](RELEASE-NOTES-1.0.1.md), [1.0.2](RELEASE-NOTES-1.0.2.md).
 
 Aphelion plays Ratchet & Clank Future: A Crack in Time (USA, BCUS98124, update 1.20) as a native game on macOS, Windows, Linux, Android and iPhone or iPad. It's built on Perihelion, a static recompiler for PlayStation 3 games: the launcher turns your own copy of the game into a program for your computer, so the release contains no game code or data and no PlayStation keys. While setting up it downloads update 1.20 from Sony's servers, and reads the keys that update and one system file on your disc need from the public source code of the emulator RPCS3 on GitHub. Setup is in [INSTALL.md](INSTALL.md).
 
@@ -13,7 +13,7 @@ Aphelion plays Ratchet & Clank Future: A Crack in Time (USA, BCUS98124, update 1
 - Quality-of-life options: skippable intro and cutscenes, quicker starts, sprint, camera distance, the helmet toggle and more, all off unless you turn them on.
 - Every setting is in one Settings menu, the game's own options included, in its main menu and pause menu, for a controller, keyboard, mouse or touch, with saves backed up before every start.
 - A battery saver for laptops and phones that holds the game at 60 FPS.
-- Android: an app you build on your computer with Help > Build for Android and install yourself, with touch controls and controller support. You add the disc's game on the phone.
+- Android: an app with touch controls and controller support. It takes a game file your computer makes with Help > Make the game file for Android, and your own copy of the game.
 - iPhone and iPad: built on a Mac with `aphelion build --ios` and installed with your own signing, with touch controls and controller support.
 
 ## Not in 1.0 yet

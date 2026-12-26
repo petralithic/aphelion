@@ -77,7 +77,7 @@ fn parse() -> Result<Opts> {
         meld_repo: "petralithic/meld".into(),
         artifacts: None,
         notes: None,
-        version: "1.0.1".into(),
+        version: "1.0.2".into(),
     };
     let mut it = env::args().skip(1);
     while let Some(a) = it.next() {
@@ -389,19 +389,30 @@ fn existing(repo: &str) -> Option<String> {
     is_public(&url).then_some(url)
 }
 
-/// The commands that put `dir`'s main (and `extra`) on GitHub as `repo`, made first when it is
-/// `new`.
-fn push_steps(repo: &str, dir: &Path, about: &str, new: bool, extra: &str) -> String {
+/// The commands that put `dir`'s main (and the tag `tag`) on GitHub as `repo`: made and pushed
+/// when it is `new`, else merged by a pull request. That is a merge, not a squash: the commit keeps
+/// its hash, which the tag and Aphelion's pins name.
+fn push_steps(repo: &str, dir: &Path, about: &str, new: bool, tag: &str) -> String {
     let d = dir.display();
-    let create = if new {
-        format!("gh repo create {repo} --public --description '{about}'\n")
+    let main = if new {
+        format!(
+            "gh repo create {repo} --public --description '{about}'\n\
+             git -C '{d}' remote add origin https://github.com/{repo}.git\n\
+             git -C '{d}' push -u origin main\n"
+        )
     } else {
-        String::new()
+        format!(
+            "git -C '{d}' remote add origin https://github.com/{repo}.git\n\
+             git -C '{d}' push origin main:refs/heads/release\n\
+             gh pr create -R {repo} --base main --head release --fill\n\
+             gh pr merge release -R {repo} --merge --delete-branch\n"
+        )
     };
-    format!(
-        "{create}git -C '{d}' remote add origin https://github.com/{repo}.git\n\
-         git -C '{d}' push -u origin main{extra}\n"
-    )
+    if tag.is_empty() {
+        main
+    } else {
+        format!("{main}git -C '{d}' push origin {tag}\n")
+    }
 }
 
 /// Whether git, held to the transport `protocol` and without this machine's credentials, can read
@@ -564,7 +575,7 @@ fn go(o: &Opts) -> Result<()> {
                 .map(|e| e.path())
                 .filter(|p| {
                     let n = p.file_name().unwrap_or_default().to_string_lossy();
-                    n.ends_with(".zip") || n.ends_with(".tar.gz") || n == "SHA256SUMS"
+                    n.ends_with(".zip") || n.ends_with(".tar.gz") || n.ends_with(".apk") || n == "SHA256SUMS"
                 })
                 .map(|p| format!("'{}'", p.display()))
                 .collect();
@@ -574,7 +585,7 @@ fn go(o: &Opts) -> Result<()> {
             }
             a.join(" ")
         }
-        None => "RELEASE_ARTIFACTS_DIR/*.zip RELEASE_ARTIFACTS_DIR/*.tar.gz RELEASE_ARTIFACTS_DIR/SHA256SUMS".into(),
+        None => "RELEASE_ARTIFACTS_DIR/*.zip RELEASE_ARTIFACTS_DIR/*.tar.gz RELEASE_ARTIFACTS_DIR/*.apk RELEASE_ARTIFACTS_DIR/SHA256SUMS".into(),
     };
     let notes = match &o.notes {
         Some(n) => {
@@ -609,7 +620,7 @@ fn go(o: &Opts) -> Result<()> {
         "Ratchet & Clank: A Crack in Time on Mac, Windows, Linux, Android and iPhone, built from \
          your own game",
         old_aph.is_none(),
-        &format!(" {tag}"),
+        &tag,
     );
     println!(
         "\nDry run: nothing was created or pushed. To publish, once {short} is verified:\n\

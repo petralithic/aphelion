@@ -39,17 +39,26 @@ Press **Add them yourself** in Set up, or drop the files on the window at any ti
 
 ## Android
 
-A phone can't build the game itself. Build the Android version on a computer: once the game is built there, press **Help > Build for Android** in the launcher, then install the APK it makes on your phone. The first time it asks you to accept Google's Android SDK License and downloads Google's build tools; the build itself takes about ten minutes on a fast computer.
+You need two things on the phone: the Aphelion app, and a **game file** your computer makes from your own copy of the game. The app has nothing of the game in it. The game file holds the game's program made for phones, which is why each player makes their own.
 
-1. Copy your game to the phone or its card: an `.iso`, a `.zip` or the folder. Update 1.20 is already in the APK your computer built, so you don't add it again.
-2. Open Aphelion, press **Set up** and choose the folder the game is in. Adding the game copies about 25 GB into the app; **Use it where it is** reads it from where you put it instead.
-3. Press **Play**. Your saves are backed up before every start.
+**On your computer** (Windows, Mac or Linux):
 
-The APK holds your own update files, so its name ends in `personal-do-not-share`: keep it to yourself. If you build one without them (`aphelion build --android --without-update`), Set up also asks for update 1.20's `BCUS98124` folder and its decrypted `EBOOT.elf`. One folder for all of it is easiest.
+1. Set up Aphelion and build the game, as above.
+2. Press **Help > Make the game file for Android**. The first time, it asks you to accept Google's Android SDK License and downloads Google's compiler (about 1 GB). Making the file takes from ten minutes to a few hours, depending on the computer.
+3. Copy the file, whose name ends in `personal-do-not-share.aphgame`, to your phone. Keep it to yourself, and only ever add one you made: it is a program the app runs.
+
+**On your phone** (64-bit, Android 10 or later):
+
+1. Install `Aphelion-...-android.apk` from the [download page](https://github.com/petralithic/aphelion/releases). Android asks once to allow installing it.
+2. Copy your game to the phone or its card: an `.iso`, a `.zip` or the folder. Update 1.20 comes with the game file, so you don't add it again.
+3. Open Aphelion, press **Set up**, choose the game file, then the game. Adding the game copies about 25 GB into the app; **Use it where it is** reads it from where you put it instead.
+4. Press **Play**. Your saves are backed up before every start.
 
 Play shows the starting screen at once and says what it is doing. Aphelion checks the files and asks your other devices for their saves while its home screen is open, so Play has little left to do. It waits at most a second for another device; if that one is off, the game starts anyway and the saves sync the next time both are on.
 
-To update Aphelion, install the newer APK over it. Your game, saves and settings stay.
+To update, install the newer app over the old one. Your game, saves and settings stay. If the app then says your game file doesn't fit, update Aphelion on your computer and make the file again.
+
+If you built your own app with an earlier version (its name ends in `personal-do-not-share.apk`), it is signed with your own key, so the app from the download page can't install over it. Export your saves first (**Saves > Export**), uninstall the old one, install the new one and import them. You can also go on making your own app: `aphelion build --android`.
 
 ## iPhone and iPad
 

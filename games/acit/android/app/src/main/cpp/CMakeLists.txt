@@ -21,6 +21,12 @@ set(SDL2COMPAT_INSTALL OFF CACHE BOOL "" FORCE)
 set(SDL2COMPAT_X11     OFF CACHE BOOL "" FORCE)   # on by default for any UNIX, Android has none
 add_subdirectory("${APH_ROOT}/tools/sdl2-compat-src" "${CMAKE_BINARY_DIR}/SDL2")
 
+# The public app (android-build --public-app) has no game program: SDL is all of it, and no lift
+# is read.
+if(APH_PUBLIC_APP)
+    return()
+endif()
+
 # ---- glslang: HLSL -> SPIR-V for the RSX shader decompilers ----------------
 # tools/glslang-src if present, else fetched at configure time (needs git).
 include(FetchContent)

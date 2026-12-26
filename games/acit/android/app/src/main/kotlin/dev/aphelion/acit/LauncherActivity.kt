@@ -223,7 +223,11 @@ class LauncherActivity : Activity() {
         val view = showStarting("A Crack in Time", "Checking your game")
         val f = PlayFlow(object : PlayFlow.Steps {
             override fun oldGameGone() = waitForOldGame { ui.post { view.say("The last game is still saving") } }
-            override fun status() = store.gameStatus()
+            override fun status(): String {
+                val wanted = GameProgram.wanted(assets)
+                val file = if (wanted == null) null else GameProgram.problem(GameProgram.folder(filesDir), wanted)
+                return if (file == null) store.gameStatus() else file.ifEmpty { "The game file isn't added yet." }
+            }
             override fun check() = GameCheck.cached(this@LauncherActivity, store.gameRoot(), store.eboot(), store.update())
             override fun settleSync() = sync.settle(SYNC_WAIT_MS)
             override fun backUp() = store.backUpForPlay()
@@ -427,6 +431,7 @@ class LauncherActivity : Activity() {
             REQ_PLACE -> usePlace(u)
             REQ_REPAIR -> runRepair(u)
             REQ_EBOOT -> importEboot(u)
+            REQ_GAME_FILE -> importGameFile(u)
             REQ_ISO -> {
                 try { contentResolver.takePersistableUriPermission(u, data.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) { }
                 /* Peeked off the UI thread: a cloud provider can be slow to open. */
@@ -603,7 +608,7 @@ internal const val REQ_COPY = 1; internal const val REQ_PLACE = 2; internal cons
 internal const val REQ_SAVE_OUT = 4; internal const val REQ_SAVE_IN = 5; internal const val REQ_REPAIR = 6
 internal const val REQ_EBOOT = 7; internal const val REQ_ISO = 8; internal const val REQ_DKEY = 9
 internal const val REQ_MIGRATION = 10; internal const val REQ_GAME_UPDATE = 13
-internal const val REQ_NEW_GAME = 14; internal const val REQ_NEW_UPDATE = 15
+internal const val REQ_NEW_GAME = 14; internal const val REQ_NEW_UPDATE = 15; internal const val REQ_GAME_FILE = 16
 
 /* A copy into the app is running (static: it outlives a recreated launcher in
  * this process). Its screen has no way out but Stop: Start, Back and a

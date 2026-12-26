@@ -107,13 +107,22 @@ class ScreensTest(private val name: String, private val qualifiers: String, priv
     private val half = Facts(mapOf(Step.UPDATE to Facts.Problem("Not added yet.", false), Step.PROGRAM to Facts.Problem("Not added yet.", false)), mapOf(Step.GAME to "The USA disc"), 0L, 0, false)
     private val wrong = Facts(mapOf(Step.GAME to Facts.Problem("This is another disc (BCES00511). Aphelion 1.0 plays the USA disc (BCUS98124).", true),
         Step.UPDATE to Facts.Problem("Not added yet.", false), Step.PROGRAM to Facts.Problem("Not added yet.", false)), emptyMap(), 0L, 0, false)
-    private val none = Facts(Step.entries.associateWith { Facts.Problem(if (it == Step.GAME) Store.NO_GAME else "Not added yet.", false) }, emptyMap(), 0L, 0, false)
+    private val none = Facts(Step.OWN.associateWith { Facts.Problem(if (it == Step.GAME) Store.NO_GAME else "Not added yet.", false) }, emptyMap(), 0L, 0, false)
 
     @Test fun appHome() = app("app-home", ready) { showHome() }
     @Test fun appHomeProblem() = app("app-home-wrong", wrong) { showHome() }
     @Test fun setupNothing() = app("app-setup-nothing", none) { showSetup() }
     @Test fun setupHalf() = app("app-setup-half", half) { showSetup() }
     @Test fun setupWrong() = app("app-setup-wrong", wrong) { showSetup() }
+    /* the public app, which takes the game's program from a game file */
+    private val noFile = Facts(Step.PUBLIC.associateWith { Facts.Problem(if (it == Step.GAME) Store.NO_GAME else "Not added yet.", false) }, emptyMap(), 0L, 0, false, Step.PUBLIC)
+    private val oldFile = Facts(mapOf(Step.FILE to Facts.Problem(GameProgram.OTHER_VERSION, true)), mapOf(Step.GAME to "The USA disc"), 0L, 0, false, Step.PUBLIC)
+    private val fileOnly = Facts(mapOf(Step.GAME to Facts.Problem(Store.NO_GAME, false)), mapOf(Step.FILE to "Made by Aphelion 1.0.2"), 0L, 0, false, Step.PUBLIC)
+    @Test fun publicHome() = app("public-home", noFile) { showHome() }
+    @Test fun publicHomeOldFile() = app("public-home-old-file", oldFile) { showHome() }
+    @Test fun publicSetup() = app("public-setup", noFile) { showSetup() }
+    @Test fun publicSetupOldFile() = app("public-setup-old-file", oldFile) { showSetup() }
+    @Test fun publicSetupFileDone() = app("public-setup-file-done", fileOnly) { showSetup() }
     @Test fun setupReady() = app("app-setup-ready", ready) { showSetup() }
     @Test fun settings() = app("app-settings", ready) { showSettings() }
     @Test fun settingsGraphics() = app("app-settings-graphics", ready) { showGameSettings(0) }
