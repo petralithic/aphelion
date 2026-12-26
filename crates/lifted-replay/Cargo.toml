@@ -9,7 +9,7 @@ description = "Replays recorded SPU job runs through the lifted C code, for benc
 
 [dependencies]
 aphelion-engine = { path = "../engine" }
-perihelion-runtime = { git = "https://github.com/petralithic/perihelion", rev = "d55a00500b60dd7d93fae4ee27bc15a226c505f1" }
+perihelion-runtime = { git = "https://github.com/petralithic/perihelion", rev = "046d6e22f4057a5f2c637eca5a216c3281f40ade" }
 
 [build-dependencies]
 cc = "1.12"

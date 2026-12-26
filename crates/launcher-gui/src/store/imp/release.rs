@@ -528,7 +528,8 @@ impl Store {
         if read_bytes(zip, 2) == [0x1f, 0x8b] {
             return zipio::untar(zip, fresh, release_part, p);
         }
-        let all = zipio::list(zip)?;
+        let mut a = zipio::open(zip)?;
+        let all = zipio::list(&mut a)?;
         let is_main = |s: &str| {
             let n = lower(s);
             if n.starts_with("builds/") || n.starts_with("nexus/builds/") {
@@ -570,7 +571,7 @@ impl Store {
         p.set(0, need);
         for (e, n) in &take {
             p.set_line(format!("Unpacking {n}"));
-            zipio::unpack_entry(zip, e, fresh, n, Some(p))?;
+            zipio::unpack_entry(&mut a, e, fresh, n, Some(p))?;
         }
         Ok(())
     }

@@ -4,7 +4,7 @@
 
 use crate::util::Progress;
 use std::fs::{self, File};
-use std::io::{self, Read, Write};
+use std::io::{self, BufReader, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
@@ -17,9 +17,12 @@ pub struct Entry {
     index: usize,
 }
 
-fn open(zip: &Path) -> Result<ZipArchive<File>, String> {
+/// An open zip. Opening reads its whole list of files, so one is opened for all of them.
+pub type Archive = ZipArchive<BufReader<File>>;
+
+pub fn open(zip: &Path) -> Result<Archive, String> {
     let f = File::open(zip).map_err(|e| format!("cannot open {}: {e}", zip.display()))?;
-    ZipArchive::new(f).map_err(|e| format!("not a zip ({e})"))
+    ZipArchive::new(BufReader::new(f)).map_err(|e| format!("not a zip ({e})"))
 }
 
 fn safe(name: &str) -> bool {
@@ -31,8 +34,7 @@ fn safe(name: &str) -> bool {
             .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
 }
 
-pub fn list(zip: &Path) -> Result<Vec<Entry>, String> {
-    let mut a = open(zip)?;
+pub fn list(a: &mut Archive) -> Result<Vec<Entry>, String> {
     let mut out = Vec::with_capacity(a.len());
     for i in 0..a.len() {
         let e = a.by_index_raw(i).map_err(|e| format!("entry {i}: {e}"))?;
@@ -73,7 +75,7 @@ fn copy_counted(from: &mut impl Read, to: &mut impl Write, p: Option<&Progress>)
 /// Writes one entry to `rel` in `dir` (its folders made), adding to `p.done`. "cancelled" when
 /// stopped.
 pub fn unpack_entry(
-    zip: &Path,
+    a: &mut Archive,
     e: &Entry,
     dir: &Path,
     rel: &str,
@@ -81,7 +83,6 @@ pub fn unpack_entry(
 ) -> Result<(), String> {
     let to = &dir.join(rel);
     no_link_above(dir, rel)?;
-    let mut a = open(zip)?;
     let mut f = a
         .by_index(e.index)
         .map_err(|err| format!("{}: {err}", e.name))?;
@@ -201,7 +202,8 @@ pub fn untar(
 
 /// Every entry into `to_dir`.
 pub fn extract(zip: &Path, to_dir: &Path) -> Result<(), String> {
-    let entries = list(zip)?;
+    let mut a = open(zip)?;
+    let entries = list(&mut a)?;
     fs::create_dir_all(to_dir).map_err(|e| format!("cannot create {}: {e}", to_dir.display()))?;
     for e in &entries {
         if e.is_dir {
@@ -210,7 +212,7 @@ pub fn extract(zip: &Path, to_dir: &Path) -> Result<(), String> {
             fs::create_dir_all(&dst)
                 .map_err(|err| format!("cannot create {}: {err}", dst.display()))?;
         } else {
-            unpack_entry(zip, e, to_dir, &e.name, None)?;
+            unpack_entry(&mut a, e, to_dir, &e.name, None)?;
         }
     }
     Ok(())
@@ -361,7 +363,7 @@ mod tests {
         fs::create_dir_all(src.join("BCUS98124_SAVE_0")).unwrap();
         fs::write(src.join("BCUS98124_SAVE_0/GAME.SAV"), b"save").unwrap();
         create(&src, &t.join("a.zip")).unwrap();
-        let names: Vec<_> = list(&t.join("a.zip"))
+        let names: Vec<_> = list(&mut open(&t.join("a.zip")).unwrap())
             .unwrap()
             .into_iter()
             .map(|e| e.name)

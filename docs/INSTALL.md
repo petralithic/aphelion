@@ -39,7 +39,7 @@ Press **Add them yourself** in Set up, or drop the files on the window at any ti
 
 ## Android
 
-A phone can't build the game itself. Build the Android version on a computer: once the game is built there, press **Help > Build for Android** in the launcher, then install the APK it makes on your phone. *(The Android build step is still being finished for 1.0.)*
+A phone can't build the game itself. Build the Android version on a computer: once the game is built there, press **Help > Build for Android** in the launcher, then install the APK it makes on your phone. The first time it asks you to accept Google's Android SDK License and downloads Google's build tools; the build itself takes about ten minutes on a fast computer.
 
 1. Copy your game to the phone or its card: an `.iso`, a `.zip` or the folder. Update 1.20 is already in the APK your computer built, so you don't add it again.
 2. Open Aphelion, press **Set up** and choose the folder the game is in. Adding the game copies about 25 GB into the app; **Use it where it is** reads it from where you put it instead.
