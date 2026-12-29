@@ -181,14 +181,37 @@ impl Run {
         let Some(Some(j)) = JOBS.get(job) else {
             return Err("no lifted code".into());
         };
+        self.go(job, j.fun, j.at, mfc)
+    }
+
+    /// [`Self::call`] for another function of the job's image, or of an overlay it has loaded, by
+    /// its address.
+    #[cfg(test)]
+    pub fn call_at(&mut self, job: usize, at: u32, mfc: &mut ReplayMfc) -> Result<(), String> {
+        let table = tables().jobs.get(job).and_then(Option::as_ref);
+        let slot = (at >> 2) as usize;
+        // SAFETY: the context's own local store, which nothing else writes now.
+        let ls = unsafe { std::slice::from_raw_parts(self.ctx.ls, LS_SIZE) };
+        let loaded = || {
+            overlay(ls, at).and_then(|o| {
+                tables().overlays[o][slot].or_else(|| gap(ls, at).map(|_| across as Fun))
+            })
+        };
+        let Some(fun) = table.and_then(|t| t[slot]).or_else(loaded) else {
+            return Err(format!("no lifted function at {at:05X}"));
+        };
+        self.go(job, fun, at, mfc)
+    }
+
+    fn go(&mut self, job: usize, fun: Fun, at: u32, mfc: &mut ReplayMfc) -> Result<(), String> {
         let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
-        self.start = Some(j.fun);
+        self.start = Some(fun);
         self.job = tables().jobs[job].as_ref();
         self.mfc = std::ptr::from_mut(mfc).cast();
         self.why.clear();
         self.ctx.image_id = 0;
         self.ctx.event_status.store(0, Ordering::Relaxed);
-        self.ctx.pc = j.at;
+        self.ctx.pc = at;
         let c = (&raw mut *self).cast::<SpuCtx>();
         // SAFETY: this run's context, which starts it; as the job's own caller leaves it:
         // inside one call, interrupts off. No other run is in progress. A stop unwinds through
@@ -198,6 +221,11 @@ impl Run {
             *field(c, STEPS) = 1;
             *field(c, INT_ENABLE) = 0;
             lh_g_spu_trampoline_fn = None;
+            #[cfg(lifted_x86)]
+            {
+                // The helpers' copy of the thread's float mode, as `spu_run_with_halt` sets it.
+                spu_xr_rz_g = i32::from(aphelion_engine::jobs::simd::truncates());
+            }
             let end = catch_unwind(AssertUnwindSafe(|| enter(c)));
             lh_g_spu_trampoline_fn = None;
             end
@@ -208,6 +236,11 @@ impl Run {
             Err(_) => Err("replay panicked".into()),
         }
     }
+}
+
+#[cfg(lifted_x86)]
+unsafe extern "C" {
+    static mut spu_xr_rz_g: i32;
 }
 
 unsafe fn enter(c: *mut SpuCtx) {
@@ -241,28 +274,116 @@ unsafe fn lookup(c: *mut SpuCtx) -> Fun {
         }
         let ls = std::slice::from_raw_parts((*c).ls, LS_SIZE);
         overlay(ls, pc)
-            .and_then(|o| tables().overlays[o][slot])
+            .and_then(|o| tables().overlays[o][slot].or_else(|| gap(ls, pc).map(|_| across as Fun)))
             .unwrap_or_else(|| stop(c, "branch to an address with no lifted function", (*c).pc))
     }
 }
 
+/// An instruction the lifter took for data, in front of a jump table's target that it lifted.
+enum Skipped {
+    /// `ilhu`, `ila` and `il` load a splat into a register.
+    Load(usize, u32),
+    /// `lqd` and `stqd`, by the pointer's register and the offset.
+    Read(usize, usize, i32),
+    Write(usize, usize, i32),
+    /// A branch hint.
+    Nothing,
+}
+
+/// The instruction at `pc`, if it is one [`across`] knows.
+fn gap(ls: &[u8], pc: u32) -> Option<Skipped> {
+    let i = u32::from_be_bytes(ls[pc as usize..][..4].try_into().ok()?);
+    let (rt, ra) = ((i & 0x7F) as usize, (i >> 7 & 0x7F) as usize);
+    let off = ((i as i32) << 8 >> 22) * 16;
+    Some(match (i >> 24, i >> 23) {
+        (0x34, _) => Skipped::Read(rt, ra, off),
+        (0x24, _) => Skipped::Write(rt, ra, off),
+        (_, 0x82) => Skipped::Load(rt, (i >> 7 & 0xFFFF) << 16),
+        (_, 0x81) => Skipped::Load(rt, (i << 9) as i32 as u32 >> 16 | sign(i)),
+        (0x42 | 0x43, _) => Skipped::Load(rt, i >> 7 & 0x3_FFFF),
+        (0x10..=0x13, _) => Skipped::Nothing,
+        _ => return None,
+    })
+}
+
+/// The upper half of `il`'s value.
+const fn sign(i: u32) -> u32 {
+    if i >> 22 & 1 == 1 { 0xFFFF_0000 } else { 0 }
+}
+
+/// Runs the code at the pc up to the next lifted function, as the game's runtime interprets it.
+unsafe extern "C-unwind" fn across(c: *mut SpuCtx) {
+    // SAFETY: a run's context, whose store nothing else uses now.
+    unsafe {
+        loop {
+            let pc = (*c).pc & LS_MASK;
+            let ls = std::slice::from_raw_parts_mut((*c).ls, LS_SIZE);
+            let lifted = overlay(ls, pc).and_then(|o| tables().overlays[o][(pc >> 2) as usize]);
+            if let Some(f) = lifted {
+                return f(c);
+            }
+            let place = |ra: usize, off: i32| {
+                ((*c).gpr[ra][0].wrapping_add_signed(off) & LS_MASK & !15) as usize
+            };
+            match gap(ls, pc) {
+                Some(Skipped::Load(rt, x)) => (*c).gpr[rt] = [x; 4],
+                Some(Skipped::Read(rt, ra, off)) => {
+                    let at = &ls[place(ra, off)..];
+                    (*c).gpr[rt] = std::array::from_fn(|k| {
+                        u32::from_be_bytes([at[4 * k], at[4 * k + 1], at[4 * k + 2], at[4 * k + 3]])
+                    });
+                }
+                Some(Skipped::Write(rt, ra, off)) => {
+                    let at = place(ra, off);
+                    for (k, x) in (*c).gpr[rt].into_iter().enumerate() {
+                        ls[at + 4 * k..][..4].copy_from_slice(&x.to_be_bytes());
+                    }
+                }
+                Some(Skipped::Nothing) => {}
+                None => stop(c, "an instruction the replay doesn't know", pc),
+            }
+            (*c).pc = pc + 4;
+        }
+    }
+}
+
 /// How much of an overlay identifies it: its code comes first, and data after the code may have
-/// changed since it was loaded.
+/// changed since it was loaded. Of several alike that far, the one with the most bytes in common.
 const ID_BYTES: usize = 512;
 /// The overlay header, which the loader fills in (its first words and the `DEADDEAD`
 /// placeholders at 0x28 differ in local store from the EBOOT's bytes), so the comparison starts
 /// after it.
 const HEADER: usize = 48;
 
+/// The overlay that loads at `base`, as it is in the EBOOT.
+#[cfg(test)]
+pub fn overlay_at(base: u32) -> Option<&'static [u8]> {
+    let found = OVERLAYS.iter().find(|&&(at, ..)| at == base);
+    found.map(|&(_, bytes, _)| bytes)
+}
+
 /// Which overlay local store holds where `pc` points.
 fn overlay(ls: &[u8], pc: u32) -> Option<usize> {
-    OVERLAYS.iter().position(|&(base, bytes, _)| {
-        let (b, n) = (base as usize, bytes.len().min(ID_BYTES));
+    let fits = |&(_, &(base, bytes, _)): &(usize, &(u32, &[u8], _))| {
+        // Its file is padded to whole lines, which the game doesn't load.
+        let loaded = bytes.iter().rposition(|x| *x != 0).map_or(0, |i| i + 1);
+        let (b, n) = (base as usize, loaded.min(ID_BYTES));
         (base..base + bytes.len() as u32).contains(&pc)
             && n > HEADER
             && b + n <= ls.len()
             && ls[b + HEADER..b + n] == bytes[HEADER..n]
-    })
+    };
+    let common = |&(_, &(base, bytes, _)): &(usize, &(u32, &[u8], _))| {
+        let same = ls[base as usize..].iter().zip(bytes).skip(HEADER);
+        same.take_while(|(a, b)| a == b).count()
+    };
+    let mut found = OVERLAYS.iter().enumerate().filter(fits);
+    let first = found.next()?;
+    let Some(second) = found.next() else {
+        return Some(first.0);
+    };
+    let alike = [first, second].into_iter().chain(found);
+    alike.max_by_key(common).map(|(i, _)| i)
 }
 
 #[unsafe(no_mangle)]
@@ -421,6 +542,7 @@ forward!(
     lh_aph_narrow_rays => aph_narrow_rays,
     lh_aph_narrow_sphere => aph_narrow_sphere,
     lh_aph_narrow_box => aph_narrow_box,
+    lh_aph_narrow_obb => aph_narrow_obb,
     lh_aph_narrow_path => aph_narrow_path,
     lh_aph_vtx_xform => aph_vtx_xform,
     lh_aph_vtx_cull => aph_vtx_cull,

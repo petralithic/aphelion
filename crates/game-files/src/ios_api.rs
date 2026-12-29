@@ -1,6 +1,6 @@
 //! The iPhone and iPad app's game data checks, for its Swift shell (games/acit/ios). The player
-//! copies their own dump into the app's Documents folder (the Files app shows it as "Aphelion"),
-//! laid out as on Android:
+//! picks their own dump in the app (`ios_game.rs`), or copies it into the app's Documents folder
+//! themselves (the Files app shows it as "Aphelion"), laid out as on Android:
 //!
 //! ```text
 //! Documents/PS3_GAME/                       the disc's game folder
@@ -15,34 +15,63 @@
 use std::ffi::{CStr, c_char};
 use std::path::{Path, PathBuf};
 
-use crate::{eboot, update};
-
-/// The update's program, under `dev_hdd0`.
-const EBOOT: &str = "USRDIR/EBOOT.ELF";
+use crate::{eboot, game_import, pick, update};
 
 /// Checks the game data in `documents` and builds the VFS in `vfs`. Returns the program's path.
 fn prepare(documents: &Path, vfs: &Path) -> crate::Result<PathBuf> {
     let hdd0 = documents.join("dev_hdd0");
     let install = hdd0.join(update::INSTALL_DIR);
-    update::validate(&install)?;
-    let program = install.join(EBOOT);
-    if !program.is_file() {
-        return Err(crate::invalid(format!(
-            "No decrypted EBOOT.ELF in dev_hdd0/{}/USRDIR. Copy update 1.20's decrypted program there.",
-            update::INSTALL_DIR
-        )));
+    // What an app closed in the middle of a swap had moved away.
+    game_import::recover(documents)?;
+    update::recover(&install)?;
+    let program = update_here(&install)?;
+    pick::check_folder(&documents.join("PS3_GAME"))?;
+    update::build_vfs(documents, &hdd0, vfs)?;
+    // The game came another way than the copy that was stopped.
+    let _ = game_import::discard(documents);
+    Ok(program)
+}
+
+/// The program of the update in `install`, when both are update 1.20's.
+pub(crate) fn update_here(install: &Path) -> crate::Result<PathBuf> {
+    update::validate(install)?;
+    let program = update::program(install).ok_or_else(|| {
+        crate::invalid("Update 1.20 is here without its program: a decrypted EBOOT.elf goes in its USRDIR folder.")
+    })?;
+    if eboot::is_known(&program) {
+        return Ok(program);
     }
     eboot::validate(&program)?;
-    update::build_vfs(documents, &hdd0, vfs)?;
-    Ok(program)
+    Err(crate::invalid(
+        "The EBOOT.elf here isn't update 1.20's. The disc's own is version 1.00 and doesn't work.",
+    ))
+}
+
+/// The path in a C string from Swift; `None` for a null or one that isn't UTF-8.
+///
+/// # Safety
+/// `p` is null or a NUL-terminated string.
+#[must_use]
+pub unsafe fn path(p: *const c_char) -> Option<PathBuf> {
+    if p.is_null() {
+        return None;
+    }
+    // SAFETY: as the caller promised.
+    unsafe { CStr::from_ptr(p) }
+        .to_str()
+        .ok()
+        .map(PathBuf::from)
 }
 
 /// Copies `text` and its terminating NUL into `out`. Returns `Err(needed)`, the byte count with
 /// the NUL, and writes nothing when it doesn't fit: a cut path would name a different file.
 ///
+/// # Errors
+/// The size it needs.
+///
 /// # Safety
 /// `out` is null or points to `len` writable bytes.
-unsafe fn put(out: *mut c_char, len: usize, text: &str) -> Result<(), usize> {
+pub unsafe fn put(out: *mut c_char, len: usize, text: &str) -> Result<(), usize> {
     let needed = text.len() + 1;
     if out.is_null() || needed > len {
         return Err(needed);
@@ -55,8 +84,9 @@ unsafe fn put(out: *mut c_char, len: usize, text: &str) -> Result<(), usize> {
     Ok(())
 }
 
-/// `put`'s answer as `aph_files_prepare` returns it: `code`, or minus the bytes needed.
-fn status(put: Result<(), usize>, code: i32) -> i32 {
+/// [`put`]'s answer as [`aph_files_prepare`] returns it: `code`, or minus the bytes needed.
+#[must_use]
+pub fn status(put: Result<(), usize>, code: i32) -> i32 {
     put.map_or_else(
         |needed| i32::try_from(needed).map_or(i32::MIN, |n| -n),
         |()| code,
@@ -78,16 +108,8 @@ pub unsafe extern "C" fn aph_files_prepare(
     out: *mut c_char,
     out_len: usize,
 ) -> i32 {
-    let path = |p: *const c_char| -> Option<PathBuf> {
-        if p.is_null() {
-            return None;
-        }
-        // SAFETY: the caller passes NUL-terminated strings.
-        unsafe { CStr::from_ptr(p) }
-            .to_str()
-            .ok()
-            .map(PathBuf::from)
-    };
+    // SAFETY: the caller passes NUL-terminated strings.
+    let path = |p| unsafe { path(p) };
     let result = std::panic::catch_unwind(|| match (path(documents), path(vfs)) {
         (Some(d), Some(v)) => prepare(&d, &v).map_err(|e| e.to_string()),
         _ => Err("bad path".to_owned()),

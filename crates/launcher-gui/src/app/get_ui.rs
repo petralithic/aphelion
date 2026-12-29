@@ -10,7 +10,7 @@ use crate::gfx::{Font, col};
 use crate::setup::{Setup, State, Step, is_library};
 use crate::sys::pick_open_file;
 use crate::util::delete_tree;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -82,7 +82,14 @@ fn offer(a: &App) -> String {
     let set = Setup::read(a.s());
     let update = !(done(&set, Step::Update) && done(&set, Step::Program));
     let library = !done(&set, Step::Library);
+    let here = can_open(a);
     let (what, both, need) = match (update, library) {
+        (true, false) if here => ("The update you added.", "it", "it needs"),
+        (true, true) if here => (
+            "The update you added, and a PS3 system file from your disc.",
+            "both",
+            "they need",
+        ),
         (true, false) => ("Update 1.20 from Sony's servers (15 MB).", "it", "it needs"),
         (false, _) => ("A PS3 system file from your disc.", "it", "it needs"),
         (true, true) => (
@@ -99,7 +106,10 @@ fn offer(a: &App) -> String {
 /// How it ended; missing system software never sounds as if the update were missing too.
 pub fn ending(a: &App, e: &End) -> String {
     if matches!(e, End::System(_)) && a.s().update_ready() {
-        format!("Update 1.20 is ready. {}", e.text())
+        format!(
+            "The game's update is done. One PS3 system file is still missing. {}",
+            e.text()
+        )
     } else {
         e.text().into()
     }
@@ -221,6 +231,7 @@ fn begin(a: &mut App) -> bool {
     let want = Want {
         work: work(a),
         game: a.s().game().root,
+        installed: a.s().update_dir(),
         system: a.get.system.clone(),
         update: !(done(&set, Step::Update) && done(&set, Step::Program)),
         library: !done(&set, Step::Library),
@@ -245,15 +256,40 @@ pub fn clean(s: &crate::store::Store) {
 }
 
 fn work(a: &App) -> PathBuf {
-    a.s().data().join("update.download")
+    work_of(a.s())
+}
+
+fn work_of(s: &crate::store::Store) -> PathBuf {
+    s.data().join("update.download")
+}
+
+/// The player's own copy of the update's `.pkg`: checked, and put where the download would be, so that
+/// only its keys are fetched.
+pub fn give(s: &crate::store::Store, pkg: &Path) -> Result<(), String> {
+    use game_prep::{Error, download, words};
+    let given = std::fs::File::open(pkg)
+        .map_err(Error::from)
+        .and_then(|mut f| download::given(&download::UPDATE_120, &mut f, &work_of(s)));
+    given.map_err(|e| match e {
+        Error::WrongFile => words::another_package(&crate::util::name_of(pkg)),
+        e => e.to_string(),
+    })
+}
+
+/// The update's own files are here, locked: opening them needs nothing from Sony.
+pub fn can_open(a: &App) -> bool {
+    let Some(how) = &a.get.how else { return false };
+    !a.s().update_ready()
+        && (work(a).join(game_prep::download::UPDATE_120.name).is_file()
+            || how.is_installed(&a.s().update_dir()))
 }
 
 /// The system software from another place, or the finished library itself.
 fn add_system(a: &mut App) {
     if let Some(p) = pick_open_file(
-        "Choose PS3UPDAT.PUP, the disc's .iso, or libsre.prx",
+        "Choose PS3UPDAT.PUP, the disc's .iso, or libsre",
         "PS3 system software",
-        &["pup", "iso", "zip", "prx"],
+        &["pup", "iso", "zip", "prx", "sprx"],
     ) {
         if is_library(&p) {
             add_files(a, vec![p]);
@@ -290,7 +326,7 @@ pub fn tick(a: &mut App) -> bool {
     // The files go in place when nothing else is going on, the game least of all.
     if a.get.got.is_some()
         && a.task.is_none()
-        && a.game.is_none()
+        && !a.playing()
         && a.ov.ty == OvType::None
         && let Some(got) = a.get.got.take()
     {
@@ -517,7 +553,9 @@ mod tests {
         let (mut a, fake, t) = app("system");
         run(&mut a);
         assert!(a.s().update_ready());
-        assert!(says(&a, "made without the disc's PS3_UPDATE folder"));
+        // What is missing comes first; a player read "Update 1.20 is ready" as the update failing.
+        assert!(says(&a, "One PS3 system file is still missing"));
+        assert!(says(&a, "PS3UPDAT.PUP from your own disc (version 3.01)"));
         assert_eq!(amber(&a), ["Add it"]);
         assert!(says(&a, "How do I get this?"));
         // Dropped on the window: used, once the button is pressed again.
@@ -617,12 +655,69 @@ mod tests {
         std::fs::remove_dir_all(t).unwrap();
     }
 
+    /// What [`give`] leaves, made up: the real file is Sony's.
+    fn given(a: &App) {
+        std::fs::create_dir_all(work(a)).unwrap();
+        let to = work(a).join(game_prep::download::UPDATE_120.name);
+        std::fs::write(to, b"package").unwrap();
+    }
+
+    #[test]
+    fn the_update_as_sony_sends_it_needs_no_download() {
+        let (mut a, fake, t) = app("given");
+        system(&t.join("disc"));
+        *fake.download.lock().unwrap() = None;
+        fake.hold.store(true, Ordering::Relaxed);
+        // Another package: said, and nothing starts.
+        let other = t.join("UP9000-other.pkg");
+        std::fs::write(&other, b"\x7fPKG made up").unwrap();
+        add_files(&mut a, vec![other]);
+        until(&mut a, |a| a.task.is_none());
+        assert!(
+            says(&a, "UP9000-other.pkg isn't update 1.20"),
+            "{:?}",
+            a.added
+        );
+        assert!(a.get.job.is_none() && !can_open(&a));
+        // The right one: the held download would never end.
+        given(&a);
+        assert!(can_open(&a) && offer(&a).starts_with("The update you added"));
+        run(&mut a);
+        assert!(matches!(state(&a), State::Done(_)));
+        assert!(!work(&a).exists());
+        std::fs::remove_dir_all(t).unwrap();
+    }
+
+    #[test]
+    fn an_installed_update_is_opened_as_soon_as_it_is_added() {
+        let (mut a, fake, t) = app("installed");
+        system(&t.join("disc"));
+        fake.hold.store(true, Ordering::Relaxed);
+        a.get.by_hand = true;
+        let mine = t.join("BCUS98124");
+        std::fs::create_dir_all(mine.join("USRDIR")).unwrap();
+        std::fs::write(mine.join("USRDIR/EBOOT.BIN"), crate::get::tests::LOCKED).unwrap();
+        let sfo = crate::store::tests::sfo(&[("APP_VER", "01.20"), ("TITLE_ID", "BCUS98124")]);
+        std::fs::write(mine.join("PARAM.SFO"), sfo).unwrap();
+        add_files(&mut a, vec![mine.clone()]);
+        until(&mut a, |a| a.get.job.is_some());
+        assert!(says(&a, "Added update 1.20.") && !a.get.by_hand);
+        fake.hold.store(false, Ordering::Relaxed);
+        settle(&mut a);
+        assert!(matches!(state(&a), State::Done(_)), "{:?}", a.get.end);
+        assert!(
+            mine.join("USRDIR/EBOOT.BIN").is_file(),
+            "the player's own stays"
+        );
+        std::fs::remove_dir_all(t).unwrap();
+    }
+
     #[test]
     fn by_hand_has_its_three_steps_and_a_way_back() {
         let (mut a, _, t) = app("by-hand");
         a.get.by_hand = true;
         a.go(setup_screen);
-        assert_eq!(amber(&a), ["Choose the folder"]);
+        assert_eq!(amber(&a), ["Choose a file"]);
         assert!(says(&a, "The update's program") && says(&a, "Get them for me"));
         // Without what opens the files, that is all there is.
         a.get.how = None;

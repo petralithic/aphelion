@@ -39,7 +39,7 @@ fn slope(p: &[(f64, u64)]) -> Option<f64> {
         num += (t - mt) * (b as f64 - mb);
         den += (t - mt) * (t - mt);
     }
-    (den > 0.0).then(|| num / den * 60.0 / (1u64 << 20) as f64)
+    (den > 0.0).then_some(num / den * 60.0 / (1u64 << 20) as f64)
 }
 
 /// The growth of footprint samples `(seconds into the window, bytes)` in time order, judged

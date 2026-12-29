@@ -213,8 +213,12 @@ impl<S: Source> IsoImage<S> {
         let parent = target
             .parent()
             .ok_or_else(|| invalid("ISO path escapes extraction root"))?;
-        fs::create_dir_all(parent)
-            .map_err(|e| invalid(format!("Cannot create directory for {}: {e}", entry.path)))?;
+        fs::create_dir_all(parent).map_err(|e| {
+            io::Error::new(
+                e.kind(),
+                format!("Cannot create directory for {}: {e}", entry.path),
+            )
+        })?;
         if !parent.canonicalize()?.starts_with(&root) {
             return Err(invalid("ISO path escapes extraction root"));
         }

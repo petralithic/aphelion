@@ -37,6 +37,9 @@ pub const UPDATE_120: Pinned = Pinned {
     redirects: 0,
 };
 
+/// The first bytes of any PS3 package.
+pub const PKG_MAGIC: &[u8] = b"\x7fPKG";
+
 impl Pinned {
     fn check(&self, path: &Path) -> io::Result<bool> {
         let mut file = File::open(path)?;
@@ -116,6 +119,27 @@ pub fn get(what: &Pinned, dir: &Path, step: Step, tick: &mut Tick<'_>) -> Result
     .get(what, dir, step, tick)
 }
 
+/// Takes the player's own copy of `what`, read from `from`, into `dir`, where [`get`] uses it
+/// instead of the network. Anything but that exact file gives [`Error::WrongFile`], and `dir` keeps
+/// what it had.
+pub fn given(what: &Pinned, from: &mut dyn Read, dir: &Path) -> Result<()> {
+    fs::create_dir_all(dir)?;
+    let copy = dir.join(format!("{}.given", what.name));
+    let taken = (|| {
+        // One byte more than it should have tells a longer file.
+        io::copy(&mut from.take(what.size + 1), &mut File::create(&copy)?)?;
+        if !what.check(&copy)? {
+            return Err(Error::WrongFile);
+        }
+        fs::rename(&copy, dir.join(what.name))?;
+        Ok(())
+    })();
+    if taken.is_err() {
+        let _ = fs::remove_file(&copy);
+    }
+    taken
+}
+
 // ring, as the rest of the launcher's TLS already uses (see crates/launcher's build/fetch.rs).
 #[allow(
     deprecated,
@@ -147,14 +171,15 @@ impl Downloader {
     fn get(&self, what: &Pinned, dir: &Path, step: Step, tick: &mut Tick<'_>) -> Result<PathBuf> {
         fs::create_dir_all(dir)?;
         let whole = dir.join(what.name);
-        if whole.is_file() && what.check(&whole)? {
-            return Ok(whole);
-        }
         let part = dir.join(format!("{}.part", what.name));
         let have = || fs::metadata(&part).map_or(0, |m| m.len());
         let agent = agent(self.stall, what.redirects);
         let (mut empty, mut answered, mut resumed) = (0, false, have() > 0);
         for _ in 0..TRIES {
+            // Asked before every try: the player can add their own copy meanwhile ([`given`]).
+            if whole.is_file() && what.check(&whole)? {
+                return Ok(whole);
+            }
             let before = have();
             match self.once(&agent, what, &part, step, tick) {
                 Ok(()) => {
@@ -180,7 +205,7 @@ impl Downloader {
             if empty == EMPTY_TRIES {
                 break;
             }
-            self.wait(empty, what, before, step, tick)?;
+            self.wait(empty, what, have(), step, tick)?;
         }
         Err(if answered {
             Error::Interrupted
@@ -393,8 +418,16 @@ mod tests {
             );
         });
         let what = pinned(url, &data);
-        let got = run(&quick(), &what, &dir).unwrap();
+        let mut told = Vec::new();
+        let got = quick()
+            .get(&what, &dir, Step::DownloadUpdate, &mut |_, done, _| {
+                told.push(done);
+                true
+            })
+            .unwrap();
         assert_eq!(fs::read(&got).unwrap(), data);
+        // A cut doesn't take back what came.
+        assert!(told.is_sorted(), "{told:?}");
         let asked_for = asked.lock().unwrap().clone();
         assert_eq!(asked_for.len(), 3);
         assert_eq!(asked_for[0], 0);
@@ -529,6 +562,42 @@ mod tests {
         assert!((100_000..data.len() as u64).contains(&kept));
         assert_eq!(fs::read(run(&quick(), &what, &dir).unwrap()).unwrap(), data);
         assert_eq!(*asked.lock().unwrap(), [0, kept]);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_players_own_copy_is_used_and_no_other() {
+        let dir = scratch("given");
+        let data = payload();
+        // Nobody answers there.
+        let what = pinned("http://127.0.0.1:9/u.pkg".into(), &data);
+        let longer = [&data[..], b"x"].concat();
+        for wrong in [&data[..100], &longer[..], &vec![0; data.len()][..]] {
+            let r = given(&what, &mut &*wrong, &dir);
+            assert!(matches!(r, Err(Error::WrongFile)));
+            assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+        }
+        given(&what, &mut &*data, &dir).unwrap();
+        // A wrong one later doesn't take its place.
+        assert!(given(&what, &mut &b"no"[..], &dir).is_err());
+        assert_eq!(fs::read(run(&quick(), &what, &dir).unwrap()).unwrap(), data);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_copy_added_while_the_download_gets_nowhere_ends_it() {
+        let dir = scratch("given-late");
+        let data = payload();
+        let what = pinned("http://127.0.0.1:9/u.pkg".into(), &data);
+        let mut added = false;
+        let got = quick().get(&what, &dir, Step::DownloadUpdate, &mut |_, _, _| {
+            if !added {
+                given(&what, &mut &*data, &dir).unwrap();
+                added = true;
+            }
+            true
+        });
+        assert_eq!(fs::read(got.unwrap()).unwrap(), data);
         fs::remove_dir_all(dir).unwrap();
     }
 

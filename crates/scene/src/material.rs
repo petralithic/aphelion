@@ -78,12 +78,15 @@ pub const fn missing() -> Material {
     Material {
         name: String::new(),
         maps: [NONE; 4],
+        map_names: [const { String::new() }; 4],
         flags: 0,
         tint: [1.0; 3],
         specular: [0.2; 3],
+        glows: false,
         exponent: 9.0,
         detail_scale: 1.0,
         parallax: [0.0; 2],
+        relief: 0.0,
         blend: Blend::Opaque,
         surface: Surface::Plain,
     }
@@ -101,6 +104,8 @@ const fn blend(flags: u32) -> Blend {
     }
 }
 
+/// Set where the extra map has no glow in its blue.
+const NO_GLOW: u32 = 8;
 /// Materials with their own shader (fur, leaf cards) keep other numbers where these are.
 const SPECIAL: u32 = 0x0000_0C00;
 
@@ -125,6 +130,8 @@ pub fn read(f: Ighw, textures: &HashMap<u32, u32>) -> Material {
             .copied()
             .unwrap_or(NONE)
     };
+    let map_names: [String; 4] =
+        std::array::from_fn(|k| names.get(k + 1).cloned().unwrap_or_default());
     let flags = h.u32(0x20);
     let name = names.first().cloned().unwrap_or_default();
     let named = surface(&name);
@@ -142,12 +149,13 @@ pub fn read(f: Ighw, textures: &HashMap<u32, u32>) -> Material {
     let plain = missing();
     if flags & SPECIAL != 0 {
         let mut maps: [u32; 4] = std::array::from_fn(map);
-        if maps[0] == NONE {
-            // Fur skins keep their colour second; the first isn't among the level's textures.
-            (maps[0], maps[1]) = (maps[1], NONE);
+        if flags & SPECIAL == SPECIAL {
+            // A fur skin's second map is which way the fur lies, not a normal map.
+            maps[1] = NONE;
         }
         return Material {
             maps,
+            map_names,
             flags,
             surface,
             // Leaf cards and fur fins are cut out by their colour map's alpha.
@@ -165,12 +173,15 @@ pub fn read(f: Ighw, textures: &HashMap<u32, u32>) -> Material {
     }
     Material {
         maps: std::array::from_fn(map),
+        map_names,
         flags,
         tint: h.f32s(0x24),
         specular: h.f32s(0x50),
+        glows: flags & NO_GLOW == 0,
         exponent: h.f32(0x38),
         detail_scale: h.f32(0x3C),
         parallax: h.f32s(0x60),
+        relief: 0.0,
         blend: if name.contains("shadowcaster_only") {
             Blend::ShadowOnly
         } else {

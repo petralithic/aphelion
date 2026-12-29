@@ -20,8 +20,8 @@ use std::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
-type Handle = *mut c_void;
-type VoidFn = unsafe extern "C" fn();
+pub type Handle = *mut c_void;
+pub type VoidFn = unsafe extern "C" fn();
 type GetProcAddr = unsafe extern "C" fn(Handle, *const c_char) -> Option<VoidFn>;
 type QueueSubmit = unsafe extern "C" fn(Handle, u32, *const c_void, u64) -> i32;
 type QueuePresent = unsafe extern "C" fn(Handle, *const c_void) -> i32;
@@ -31,7 +31,7 @@ type AcquireNextImage2 = unsafe extern "C" fn(Handle, *const c_void, *mut u32) -
 type QueueWaitIdle = unsafe extern "C" fn(Handle) -> i32;
 
 /// `VK_ERROR_INITIALIZATION_FAILED`: the real loader or function is missing.
-const VK_ERROR_INITIALIZATION_FAILED: i32 = -3;
+pub const VK_ERROR_INITIALIZATION_FAILED: i32 = -3;
 
 #[derive(Default)]
 struct Gate {
@@ -85,7 +85,7 @@ fn real_gipa() -> Option<GetProcAddr> {
 }
 
 /// The real loader's function `name`, for the instance seen first.
-fn real(slot: &AtomicUsize, name: &CStr) -> usize {
+pub fn real(slot: &AtomicUsize, name: &CStr) -> usize {
     let cached = slot.load(Ordering::Acquire);
     if cached != 0 {
         return cached;
@@ -306,6 +306,10 @@ unsafe extern "C" fn destroy_device(device: Handle, allocator: *const c_void) {
 
 /// The gated function for `name`, if it is one.
 fn gated_fn(name: &CStr) -> Option<VoidFn> {
+    #[cfg(target_abi = "sim")]
+    if let Some(f) = crate::ios_sim_draw::gated_fn(name) {
+        return Some(f);
+    }
     let f: usize = match name.to_bytes() {
         b"vkQueueSubmit" => queue_submit as *const () as usize,
         b"vkQueueSubmit2" => queue_submit2 as *const () as usize,

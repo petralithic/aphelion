@@ -36,6 +36,12 @@ class FolderScanTest {
         assertEquals(listOf("hdd/EBOOT.BIN"), found.encrypted.map { it.path })
     }
 
+    @Test fun theUpdateAsSonySendsItIsSomethingToImport() {
+        val found = FolderScan.sort(listOf(e("Update/UP9000-BCUS98124_00-A0120-V0101-PE.PKG")))
+        assertEquals(1, found.packages.size)
+        assertTrue(!found.nothing())
+    }
+
     @Test fun aGameFolderIsNeverTakenAsTheUpdate() {
         // PS3_GAME also holds PARAM.SFO and USRDIR, the shape of an update folder.
         val found = FolderScan.sort(listOf(e("PS3_GAME", dir = true, update = true)))
@@ -110,14 +116,14 @@ class FolderScanTest {
     }
 
     @Test fun theReportEndsWithWhatIsStillNeeded() {
-        assertEquals("Ready to play.", FolderScan.stillNeeded("ok"))
-        assertTrue(FolderScan.stillNeeded(Store.updateMissing("no PARAM.SFO")).startsWith("Still needed: update 1.20."))
-        assertTrue(FolderScan.stillNeeded(Store.EBOOT_MISSING).startsWith("Still needed: EBOOT.elf"))
-        assertTrue(FolderScan.stillNeeded(Store.EBOOT_NOT_120).startsWith("Still needed: update 1.20's decrypted EBOOT.elf."))
-        assertTrue(FolderScan.stillNeeded("No game added yet.").startsWith("Still needed: the game."))
+        assertEquals("Ready to play.", FolderScan.stillNeeded("ok", FolderScan.Way.BY_HAND))
+        assertTrue(FolderScan.stillNeeded(Store.updateMissing("no PARAM.SFO"), FolderScan.Way.BY_HAND).startsWith("Still needed: update 1.20."))
+        assertTrue(FolderScan.stillNeeded(Store.EBOOT_MISSING, FolderScan.Way.BY_HAND).startsWith("Still needed: EBOOT.elf"))
+        assertTrue(FolderScan.stillNeeded(Store.EBOOT_NOT_120, FolderScan.Way.BY_HAND).startsWith("Still needed: update 1.20's decrypted EBOOT.elf."))
+        assertTrue(FolderScan.stillNeeded("No game added yet.", FolderScan.Way.BY_HAND).startsWith("Still needed: the game."))
         assertEquals("Game copied.\n\nA note.\n\nVersion line.\n\nReady to play.",
-            FolderScan.report(listOf("Game copied."), listOf("A note."), "Version line.", "ok"))
-        assertEquals("Ready to play.", FolderScan.report(emptyList(), emptyList(), null, "ok"))
+            FolderScan.report(listOf("Game copied."), listOf("A note."), "Version line.", "ok", FolderScan.Way.BY_HAND))
+        assertEquals("Ready to play.", FolderScan.report(emptyList(), emptyList(), null, "ok", FolderScan.Way.BY_HAND))
     }
 
     /** A PARAM.SFO with the given text fields, laid out as the PS3 writes it. */

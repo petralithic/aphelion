@@ -1291,6 +1291,11 @@ float4 main(PSInput input) : SV_TARGET {
     float3 e = exp2(float3(ext.x * fp_constants[10].x, ext.y * fp_constants[13].y, ext.z * fp_constants[11].x));
     float hw = rsqrt(abs(hgt));
     c += (hw * hw * hw) * fp_constants[15].xyz * (fp_constants[14].x - e);
+// @if DEEP_AIR
+#if DEEP_AIR
+    if (!sky) c = deep_air(c, fp_constants[9].xyz, normalize(ray), normalize(fp_constants[2].xyz), r);
+#endif
+// @endif
 #if SUN_SHAFTS || LENS_FLARE
     // Only while the sun faces the camera (a uniform test: every pixel takes the same branch,
     // so the quads below can share their reads through derivatives).

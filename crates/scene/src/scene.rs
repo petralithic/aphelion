@@ -1,5 +1,7 @@
 //! The renderer's view of a level: plain arrays, laid out to go to a GPU as they are.
 
+use std::collections::HashMap;
+
 use bytemuck::{Pod, Zeroable};
 
 /// "None" in every index field.
@@ -19,7 +21,9 @@ pub struct Vertex {
     /// Joint indices into the model's skeleton, and their weights (0 to 255).
     pub joints: [u8; 4],
     pub weights: [u8; 4],
-    /// Its place in an instance's baked light ([`Instance::colours`]).
+    /// Its place in an instance's baked light ([`Instance::colours`]). The top
+    /// byte is a static vertex's own: how much an overlay covers there (0 to 127) and its
+    /// bitangent's side (128). A foliage card's is how bright its class is, in 1/256.
     pub baked: u32,
 }
 
@@ -99,8 +103,10 @@ pub struct Instance {
     pub lightmaps: [u32; 2],
     /// A multiplier on its baked light (shrubs carry one; 1 otherwise).
     pub light: [f32; 3],
-    /// Terrain painted with a second surface: where it lies and its colour, in
-    /// [`Scene::textures`]. The mask's coordinates are in its vertices ([`Vertex::mask_uv`]).
+    /// The light a full lightmap and full vertex light stand for: each object has its own.
+    pub gains: [f32; 2],
+    /// Terrain painted with a second material: the mask of where it lies, in
+    /// [`Scene::textures`], and the material. The mask's coordinates are in its vertices ([`Vertex::mask_uv`]).
     pub layer: [u32; 2],
     /// The place of its zone in [`Scene::zones`].
     pub zone: u32,
@@ -116,6 +122,8 @@ pub enum Format {
     Bc2,
     /// DXT4 and 5.
     Bc3,
+    /// What rebuilt maps come in; none of the game's own do.
+    Bc7,
     /// Eight bits a channel, red first.
     Rgba8,
 }
@@ -127,7 +135,7 @@ impl Format {
         let blocks = (w.div_ceil(4) * h.div_ceil(4)) as usize;
         match self {
             Self::Bc1 => blocks * 8,
-            Self::Bc2 | Self::Bc3 => blocks * 16,
+            Self::Bc2 | Self::Bc3 | Self::Bc7 => blocks * 16,
             Self::Rgba8 => (w * h * 4) as usize,
         }
     }
@@ -196,16 +204,23 @@ pub enum Blend {
 pub struct Material {
     /// The artists' path for it.
     pub name: String,
-    /// Colour, normal, expensive (gloss, glow) and detail maps in [`Scene::textures`].
+    /// Colour, normal, extra (polish, height, glow) and detail maps in [`Scene::textures`].
     pub maps: [u32; 4],
+    /// The artists' paths for those maps.
+    pub map_names: [String; 4],
     pub flags: u32,
     pub tint: [f32; 3],
     pub specular: [f32; 3],
+    /// Whether the extra map's blue is glow. Elsewhere it holds something else.
+    pub glows: bool,
     /// The game's Blinn exponent.
     pub exponent: f32,
     pub detail_scale: f32,
     /// Height scale and bias for the game's parallax mapping.
     pub parallax: [f32; 2],
+    /// How deep a rebuilt surface goes, in lengths of its tile; the extra map's green is then its
+    /// whole height. Nothing for the game's own.
+    pub relief: f32,
     pub blend: Blend,
     pub surface: Surface,
 }
@@ -231,13 +246,19 @@ pub struct LightBox {
     pub centre: [f32; 3],
 }
 
-/// Distance fog.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+/// What distance does to a colour: a linear fog, then a grade.
+///
+/// The grade is a ramp of 512 colours over `range`, each (amount, red, green, blue) as bytes. A
+/// colour `s` (1 is white) under a ramp colour `l` becomes `s (s + 2 l (1 - s))`, by the amount.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Fog {
     pub colour: [f32; 3],
     pub start: f32,
     pub end: f32,
     pub most: f32,
+    pub range: f32,
+    /// Empty where the level has none.
+    pub ramp: Vec<[u8; 4]>,
 }
 
 /// A flat body of water.
@@ -301,6 +322,8 @@ pub struct Scene {
     pub vertices: Vec<Vertex>,
     pub indices: Vec<u32>,
     pub meshes: Vec<Mesh>,
+    /// What stands in for a mesh (by its place in `meshes`) close by, where one does.
+    pub near: HashMap<u32, Mesh>,
     pub models: Vec<Model>,
     pub instances: Vec<Instance>,
     /// The level's zones by the artists' names. Some hold what only part of the story shows.
@@ -397,18 +420,20 @@ pub fn oct(v: [f32; 3]) -> [i16; 2] {
     [side(x), side(y)]
 }
 
+/// The vector [`oct`] packed.
+#[must_use]
+pub fn unoct(p: [i16; 2]) -> [f32; 3] {
+    let [x, y] = p.map(|c| f32::from(c) / 32767.0);
+    let z = 1.0 - x.abs() - y.abs();
+    let t = (-z).max(0.0);
+    let v = [x - t.copysign(x), y - t.copysign(y), z];
+    let l = v.iter().map(|c| c * c).sum::<f32>().sqrt();
+    v.map(|c| c / l)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn unoct(p: [i16; 2]) -> [f32; 3] {
-        let [x, y] = p.map(|c| f32::from(c) / 32767.0);
-        let z = 1.0 - x.abs() - y.abs();
-        let t = (-z).max(0.0);
-        let v = [x - t.copysign(x), y - t.copysign(y), z];
-        let l = v.iter().map(|c| c * c).sum::<f32>().sqrt();
-        v.map(|c| c / l)
-    }
 
     #[test]
     fn octahedral_vectors_come_back() {

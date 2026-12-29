@@ -9,6 +9,8 @@
 
 use aphelion_engine::replay::{Job, Regs, ReplayMfc};
 
+#[cfg(all(test, lifted))]
+mod changed;
 #[cfg(lifted)]
 mod stub;
 
@@ -75,7 +77,42 @@ impl Lifted {
             Err("no lifted code".into())
         }
     }
+
+    /// [`Self::call`] for another function of `job`'s image, by its address: a Rust kernel for
+    /// a piece the recorder doesn't wrap can be compared with the lifted one on made-up input.
+    #[cfg(test)]
+    fn call_at(
+        &mut self,
+        job: Job,
+        at: u32,
+        regs: &mut Regs,
+        mfc: &mut ReplayMfc,
+    ) -> Result<(), String> {
+        #[cfg(lifted)]
+        {
+            self.run.ctx.gpr = *regs;
+            let r = self.run.call_at(job.id() as usize, at, mfc);
+            *regs = self.run.ctx.gpr;
+            r
+        }
+        #[cfg(not(lifted))]
+        {
+            let _ = (job, at, regs, mfc);
+            Err("no lifted code".into())
+        }
+    }
 }
+
+#[cfg(all(test, lifted))]
+mod broad;
+#[cfg(test)]
+mod here;
+#[cfg(test)]
+mod narrow;
+#[cfg(all(test, lifted))]
+mod particles;
+#[cfg(all(test, lifted))]
+mod shapes;
 
 #[cfg(all(test, lifted))]
 mod tests {

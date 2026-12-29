@@ -18,27 +18,40 @@ use std::io::Write as _;
 /// It asks for the key text the way the launcher does, and never writes it anywhere.
 #[test]
 #[ignore = "needs the player's own files and the network"]
-fn the_real_files() {
+fn the_real_update() {
     let keys = crate::keys::fetch(&mut |_| true).unwrap();
-    let var = |name| std::env::var(name).unwrap();
-    let d = scratch("real");
+    let d = scratch("real-update");
+    // As the player adds it.
+    let theirs = std::env::var("APH_PREP_PKG").unwrap();
+    let what = crate::download::UPDATE_120;
+    crate::download::given(&what, &mut File::open(theirs).unwrap(), &d).unwrap();
 
     let started = std::time::Instant::now();
-    update(
-        Path::new(&var("APH_PREP_PKG")),
-        &keys,
-        &d,
-        &mut |_, _, _| true,
-    )
-    .unwrap();
+    update(&d.join(what.name), &keys, &d, &mut |_, _, _| true).unwrap();
     for (name, hash) in expected::UPDATE_FILES {
         assert!(crate::is(&d.join(name), hash), "{name}");
         println!("{name} {hash}");
     }
     assert!(crate::is(&d.join("USRDIR/EBOOT.elf"), expected::PROGRAM));
     println!("USRDIR/EBOOT.elf {}", expected::PROGRAM);
+    // What it installs is enough too.
+    fs::remove_file(d.join("USRDIR/EBOOT.elf")).unwrap();
+    assert!(is_installed(&d));
+    installed(&d, &keys, &d.join("again"), &mut |_, _, _| true).unwrap();
+    assert!(crate::is(
+        &d.join("again/USRDIR/EBOOT.elf"),
+        expected::PROGRAM
+    ));
     println!("update: {:?}", started.elapsed());
+    fs::remove_dir_all(d).unwrap();
+}
 
+#[test]
+#[ignore = "needs the player's own files and the network"]
+fn the_real_library() {
+    let keys = crate::keys::fetch(&mut |_| true).unwrap();
+    let var = |name| std::env::var(name).unwrap();
+    let d = scratch("real-library");
     let started = std::time::Instant::now();
     let pup = PathBuf::from(var("APH_PREP_PUP"));
     let hashes = [var("APH_PREP_LOCKED"), var("APH_PREP_UNLOCKED")];
@@ -486,6 +499,22 @@ fn a_program_comes_back_whole() {
 }
 
 #[test]
+fn a_folder_that_isnt_the_update_is_not_opened() {
+    let d = scratch("installed");
+    let (from, into) = (d.join("BCUS98124"), d.join("into"));
+    let text = MadeUp::new().text();
+    let go = || installed(&from, &text, &into, &mut |_, _, _| true);
+    assert!(!is_installed(&from) && matches!(go(), Err(Error::Io(_))));
+    fs::create_dir_all(from.join("USRDIR")).unwrap();
+    for (name, _) in expected::UPDATE_FILES {
+        fs::write(from.join(name), b"another").unwrap();
+    }
+    assert!(!is_installed(&from) && matches!(go(), Err(Error::WrongFile)));
+    assert!(!into.exists());
+    fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
 fn the_library_is_written_only_when_it_is_the_right_one() {
     let made = MadeUp::new();
     let text = made.text();
@@ -512,6 +541,21 @@ fn the_library_is_written_only_when_it_is_the_right_one() {
         assert!(matches!(r, Err(Error::Cancelled)), "{stop}");
     }
     assert!(!into.exists(), "nothing is written before it is checked");
+
+    // The locked file alone, as it is in the PS3's own dev_flash.
+    let alone = d.join("libsre.sprx");
+    fs::write(&alone, &sprx).unwrap();
+    let other = library(&alone, &text, &into, &mut yes).unwrap_err();
+    assert!(other.to_string().contains("libsre.sprx"), "{other}");
+    let by_itself = d.join("by-itself");
+    let made_of = library_like(
+        &alone,
+        &text,
+        &by_itself,
+        &mut yes,
+        [&hashes[0], &hashes[1]],
+    );
+    assert_eq!(fs::read(made_of.unwrap()).unwrap(), plain_elf());
 
     let mut last = (0, 0);
     let to = go(&text, [&hashes[0], &hashes[1]], &mut |step, done, of| {
@@ -546,6 +590,18 @@ fn files_are_written_together_or_not_at_all() {
     assert!(write_all(&d, &[("a", vec![1]), ("b", vec![2])]).is_err());
     assert!(!d.join("a").exists() && d.join("b").is_dir());
     fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn a_half_copied_pup_is_named() {
+    let said = broken_pup(damaged()).to_string();
+    assert!(
+        said.contains("PS3UPDAT.PUP") && said.contains("PS3_UPDATE folder"),
+        "{said}"
+    );
+    // Any other trouble keeps its own words.
+    let other = no_keys().to_string();
+    assert_eq!(broken_pup(no_keys()).to_string(), other);
 }
 
 #[test]

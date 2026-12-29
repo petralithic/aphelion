@@ -24,77 +24,58 @@
 //! needs DMA (the 0xCBE0 path, rare), when the stack the span writes could reach what it
 //! decides on, or when the transform or gather leaf would leave its call to the lifted code.
 
-// The kernel runs on aarch64 (NEON); elsewhere [`mesh`] declines and the lifted code runs.
-#[cfg(target_arch = "aarch64")]
 use super::lanes::{inv_sqrt, ld, st};
-use super::spu_ops::Regs;
-#[cfg(target_arch = "aarch64")]
-use super::spu_ops::{W, ai, and, cwd, fill, rotqbyi, selb, shufb, zip};
-#[cfg(target_arch = "aarch64")]
+use super::simd;
+use super::spu_ops::{Loose, Regs, W, ai, and, cwd, fill, rotqbyi, selb, shufb, zip};
 use perihelion_runtime::spu::float::{self, Fpu};
 
 /// The vertex table (r91, ilhu 2 and iohl 0x27A0).
-#[cfg(target_arch = "aarch64")]
-const VERTS: u32 = 0x0002_27A0;
+pub(super) const VERTS: u32 = 0x0002_27A0;
 /// The squared length an axis must exceed to be normalized (about 1e-7).
-#[cfg(target_arch = "aarch64")]
 const TINY: u32 = 0x33D6_0000;
 /// Words 0 to 2 (fsmbi 0xFFF0) and word 3 (fsmbi 0x000F).
-#[cfg(target_arch = "aarch64")]
 const XYZ: W = [!0, !0, !0, 0];
-#[cfg(target_arch = "aarch64")]
 const W3: W = [0, 0, 0, !0];
-#[cfg(target_arch = "aarch64")]
 const LO16: W = [0xFFFF; 4];
 /// The module's shuffles: 0x10930 (words 1, 2, 0, 0), 0x10810 and 0x10820 (words 0, 1 and
 /// 2, 3 of two quadwords, interleaved).
-#[cfg(target_arch = "aarch64")]
 const YZXX: W = [0x0405_0607, 0x0809_0A0B, 0x0001_0203, 0x0001_0203];
-#[cfg(target_arch = "aarch64")]
 const ZIP_LO: W = [0x0001_0203, 0x1011_1213, 0x0405_0607, 0x1415_1617];
-#[cfg(target_arch = "aarch64")]
 const ZIP_HI: W = [0x0809_0A0B, 0x1819_1A1B, 0x0C0D_0E0F, 0x1C1D_1E1F];
 
-#[cfg(target_arch = "aarch64")]
 const fn link(a: u32) -> W {
     [a, 0, 0, 0]
 }
 
-#[cfg(target_arch = "aarch64")]
 fn add(a: W, b: W) -> W {
     zip(a, b, u32::wrapping_add)
 }
 
-#[cfg(target_arch = "aarch64")]
 fn sub(a: W, b: W) -> W {
     zip(a, b, u32::wrapping_sub)
 }
 
-#[cfg(target_arch = "aarch64")]
 fn splat(a: W, k: usize) -> W {
     [a[k]; 4]
 }
 
 /// Whether the byte ranges `[a, a + n)` and `[b, b + m)` of local store (masked) are apart.
-#[cfg(target_arch = "aarch64")]
 fn apart(a: u32, n: u32, b: u32, m: u32) -> bool {
     let (a, b) = (a & 0x3_FFF0, b & 0x3_FFF0);
     a + n <= b || b + m <= a
 }
 
-/// The four-lane float ops the frame and the matrix product run on: [`Fast`] on one NEON
+/// The four-lane float ops the frame and the matrix product run on: [`Fast`] on one vector
 /// block checked once at the end, or [`Exact`], each op the SPU's (`c - a*b` for fnms).
-#[cfg(target_arch = "aarch64")]
 macro_rules! ops {
     ($($op:ident $op4:ident ($($x:ident),+);)+) => {
         trait Ops {
             $(fn $op(&mut self, $($x: W),+) -> W;)+
         }
-        #[cfg(target_arch = "aarch64")]
         impl Ops for Fast {
             $(#[inline(always)]
             fn $op(&mut self, $($x: W),+) -> W {
-                float::neon::q(self.0.$op($(float::neon::v($x)),+))
+                simd::w(simd::flush(self.0.$op($(simd::v($x)),+)))
             })+
         }
         impl Ops for Exact {
@@ -104,36 +85,32 @@ macro_rules! ops {
         }
     };
 }
-#[cfg(target_arch = "aarch64")]
 ops! { fa fa4(a, b); fs fs4(a, b); fm fm4(a, b); fma fma4(a, b, c); fnms fnms4(a, b, c); }
 
 /// The host's ops under the SPU float mode, with a note of whether every result was one
 /// the SPU gives too (no lane past the largest single).
-#[cfg(target_arch = "aarch64")]
-struct Fast(float::neon::Block);
+struct Fast(Loose);
 
 /// Each op the SPU's ([`Fpu`]'s four-lane forms).
-#[cfg(target_arch = "aarch64")]
 struct Exact(Fpu);
 
 /// `$e` with `$o` the ops of one [`Fast`] block, or again with [`Exact`] ones (on `$f`) when
 /// a result left the range.
-#[cfg(target_arch = "aarch64")]
 macro_rules! fast_or_exact {
     ($f:expr, |$o:ident| $e:expr) => {{
-        let $o = &mut Fast(float::neon::Block::new());
-        let x = $e;
-        if $o.0.in_range() {
-            x
-        } else {
+        let fast = simd::wide(|| {
+            let $o = &mut Fast(Loose::new());
+            let x = $e;
+            $o.0.in_range().then_some(x)
+        });
+        fast.unwrap_or_else(|| {
             let $o = &mut Exact($f);
             $e
-        }
+        })
     }};
 }
 
 /// Which of the two mesh paths [`object`] runs.
-#[cfg(target_arch = "aarch64")]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum By {
     /// 0x9948 to 0x9BC0: a segment from r85 to r86.
@@ -144,24 +121,21 @@ enum By {
 
 /// 0x97C0's mesh path, 0x9948 up to the overlay call at 0x9BC0, from the registers at
 /// 0x9948. False when it isn't taken (the lifted code runs from 0x9948).
-#[cfg(target_arch = "aarch64")]
 pub fn mesh(ls: *mut u8, r: &mut Regs) -> bool {
-    object(ls, r, By::Segment)
+    simd::wide(|| object(ls, r, By::Segment))
 }
 
 /// 0xC6E0's mesh path, 0xC888 up to the overlay call after 0xCB10, from the registers at
 /// 0xC888: [`mesh`] with the sphere's radius in the transform's bounds, its values one or two
 /// registers further on. False when it isn't taken (the lifted code runs from 0xC888).
-#[cfg(target_arch = "aarch64")]
 pub fn sweep(ls: *mut u8, r: &mut Regs) -> bool {
-    object(ls, r, By::Sphere)
+    simd::wide(|| object(ls, r, By::Sphere))
 }
 
 /// [`mesh`] and [`sweep`]; the names are 0x9948's registers.
-#[cfg(target_arch = "aarch64")]
 fn object(ls: *mut u8, r: &mut Regs, by: By) -> bool {
     use super::narrow_mesh::{gather_takes, transform_takes};
-    if !float::host_truncates() {
+    if !simd::truncates() {
         return false;
     }
     let sp = r[1];
@@ -314,36 +288,16 @@ fn object(ls: *mut u8, r: &mut Regs, by: By) -> bool {
     true
 }
 
-/// Without NEON the lifted code runs.
-#[cfg(not(target_arch = "aarch64"))]
-pub fn mesh(_ls: *mut u8, _r: &mut Regs) -> bool {
-    false
-}
-
-/// Without NEON the lifted code runs.
-#[cfg(not(target_arch = "aarch64"))]
-pub fn sweep(_ls: *mut u8, _r: &mut Regs) -> bool {
-    false
-}
-
 /// csflt with scale 145: the signed word over 2^10. Under the SPU float mode the host's
 /// conversion truncates to 24 bits like the SPU, and the scale is exact.
-#[cfg(target_arch = "aarch64")]
-fn csflt145(x: W) -> W {
-    use core::arch::aarch64::{vcvtq_n_f32_s32, vld1q_s32, vreinterpretq_u32_f32, vst1q_u32};
-    let mut o = [0u32; 4];
-    // SAFETY: NEON is part of the aarch64 baseline; the loads and stores are of local arrays.
-    unsafe {
-        let v = vcvtq_n_f32_s32::<10>(vld1q_s32(x.as_ptr().cast()));
-        vst1q_u32(o.as_mut_ptr(), vreinterpretq_u32_f32(v));
-    }
-    o
+pub(super) fn csflt145(x: W) -> W {
+    let scale = simd::dup((1.0 / 1024f32).to_bits());
+    simd::w(simd::fmul(simd::from_i32(simd::v(x)), scale))
 }
 
 /// 0xCCE8's capacity: how many 48-byte triangles fit in the 0xE000 bytes from the vertex
 /// table, `used` of them taken (the SPU's multiply by 0xAAAAAAAB, high word, over 32).
-#[cfg(any(target_arch = "aarch64", test))]
-fn capacity(used: u32) -> u32 {
+pub(super) fn capacity(used: u32) -> u32 {
     let room = 0xE000u32.wrapping_sub(used);
     ((u64::from(room) * 0xAAAA_AAAB) >> 32) as u32 >> 5
 }
@@ -351,8 +305,7 @@ fn capacity(used: u32) -> u32 {
 /// The counts 0xCCE8 passes 0x380 for `n` triangles: the chunk (while more than the capacity
 /// is left) and the last call's; None for a chunk the count can't be split into (none, or
 /// more than is left), which the SPU code would run past.
-#[cfg(any(target_arch = "aarch64", test))]
-fn chunks(n: u32, cap: u32) -> Option<(u32, u32)> {
+pub(super) fn chunks(n: u32, cap: u32) -> Option<(u32, u32)> {
     let chunk = cap.wrapping_add(3) & !3;
     let mut left = n;
     while left > cap {
@@ -370,8 +323,12 @@ fn chunks(n: u32, cap: u32) -> Option<(u32, u32)> {
 /// 0xCCE8 whole (its saves, the chunked 0x380 calls, its return to `back`), with r3 to r10 its
 /// arguments: r3 the triangle output, r4 the packed triangles, r5 their count, r6 the vertex
 /// table and r7 to r10 passed through. Returns its r3, the triangles kept.
-#[cfg(target_arch = "aarch64")]
-fn gathers(ls: *mut u8, r: &mut Regs, back: u32, [a3, a4, a5, a6, a7, a8, a9, a10]: [W; 8]) -> W {
+pub(super) fn gathers(
+    ls: *mut u8,
+    r: &mut Regs,
+    back: u32,
+    [a3, a4, a5, a6, a7, a8, a9, a10]: [W; 8],
+) -> W {
     let sp = r[1];
     let at = |o: i32| sp[0].wrapping_add_signed(o);
     // The saves of r80 to r93, each at sp - 0x10 * (its number - 79).
@@ -421,11 +378,9 @@ fn gathers(ls: *mut u8, r: &mut Regs, back: u32, [a3, a4, a5, a6, a7, a8, a9, a1
 /// The module's constants 0x6EA0 reads: the default axis (0x10830), the two other helper
 /// axes (0x10870, 0x108A0), the frame's last row (0x10970) and its three shuffles (0x10930,
 /// 0x10810, 0x10820).
-#[cfg(target_arch = "aarch64")]
-type Consts = [W; 7];
+pub(super) type Consts = [W; 7];
 
-#[cfg(target_arch = "aarch64")]
-fn consts(ls: *mut u8) -> Consts {
+pub(super) fn consts(ls: *mut u8) -> Consts {
     [
         0x10830, 0x10870, 0x108A0, 0x10970, 0x10930, 0x10810, 0x10820,
     ]
@@ -436,7 +391,6 @@ fn consts(ls: *mut u8) -> Consts {
 /// `dflt` when that is not above [`TINY`]: frsqest, fi and one Newton step. The length's
 /// scalar ops are each the SPU's ([`Fpu`]).
 #[inline(always)]
-#[cfg(target_arch = "aarch64")]
 fn unit(o: &mut impl Ops, f: Fpu, x: W, dflt: W) -> W {
     let s = o.fm(x, x);
     let len = f.fa(f.fa(s[0], s[1]), s[2]);
@@ -451,7 +405,6 @@ fn unit(o: &mut impl Ops, f: Fpu, x: W, dflt: W) -> W {
 /// lifted code leaves the two blocks. The blocks are apart from each other and from the
 /// constants, so the words it reads back are the ones it stored.
 #[inline(always)]
-#[cfg(target_arch = "aarch64")]
 fn frame(o: &mut impl Ops, f: Fpu, a: W, b: W, k: &Consts) -> ([W; 4], [W; 4]) {
     let [dflt, ax2, ax3, last, yzx, lo, hi] = *k;
     let ab = o.fs(b, a);
@@ -509,7 +462,6 @@ fn frame(o: &mut impl Ops, f: Fpu, a: W, b: W, k: &Consts) -> ([W; 4], [W; 4]) {
 /// 0x9A18's matrix product: each of the object's rows `m` (r83 + 0x30 to 0x60) through the
 /// frame's transpose `c`, one row a word of `m`.
 #[inline(always)]
-#[cfg(target_arch = "aarch64")]
 fn product(o: &mut impl Ops, c: [W; 4], m: [W; 4]) -> [W; 4] {
     let mut rows = [[0; 4]; 4];
     for (row, m) in rows.iter_mut().zip(m) {
@@ -524,7 +476,6 @@ fn product(o: &mut impl Ops, c: [W; 4], m: [W; 4]) -> [W; 4] {
 
 /// 0xCEC0's origin: the mesh's offset `s` through the product's rows.
 #[inline(always)]
-#[cfg(target_arch = "aarch64")]
 fn origin(o: &mut impl Ops, [r25, r22, r21, r20]: [W; 4], s: W) -> W {
     let x = o.fm(r25, splat(s, 0));
     let x = o.fma(r22, splat(s, 1), x);
@@ -534,14 +485,12 @@ fn origin(o: &mut impl Ops, [r25, r22, r21, r20]: [W; 4], s: W) -> W {
 
 /// What 0x9948 and 0x6EA0 work out from the capsule `a` to `b` alone: its length (r93's
 /// word 2) and the frame's two blocks (`out1`, `out2`).
-#[cfg(target_arch = "aarch64")]
-type Capsule = (u32, ([W; 4], [W; 4]));
+pub(super) type Capsule = (u32, ([W; 4], [W; 4]));
 
 /// [`Capsule`] for `a`, `b` and the constants `k`. The objects of one narrow command share
 /// its capsule, so the last one's is kept per thread and reused when all three match; the
 /// values are a function of them alone (the float mode is checked before).
-#[cfg(target_arch = "aarch64")]
-fn capsule(f: Fpu, a: W, b: W, k: &Consts) -> Capsule {
+pub(super) fn capsule(f: Fpu, a: W, b: W, k: &Consts) -> Capsule {
     use std::cell::Cell;
     type Key = (W, W, Consts);
     thread_local! {
@@ -563,10 +512,14 @@ fn capsule(f: Fpu, a: W, b: W, k: &Consts) -> Capsule {
     c
 }
 
-/// [`product`] on one NEON block, or with each op exact when a result leaves the range.
-#[cfg(target_arch = "aarch64")]
-fn product_of(f: Fpu, c: [W; 4], m: [W; 4]) -> [W; 4] {
+/// [`product`] on one vector block, or with each op exact when a result leaves the range.
+pub(super) fn product_of(f: Fpu, c: [W; 4], m: [W; 4]) -> [W; 4] {
     fast_or_exact!(f, |o| product(o, c, m))
+}
+
+/// [`origin`] the same way.
+pub(super) fn origin_of(f: Fpu, rows: [W; 4], s: W) -> W {
+    fast_or_exact!(f, |o| origin(o, rows, s))
 }
 
 #[cfg(test)]

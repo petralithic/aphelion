@@ -86,16 +86,12 @@ internal fun LauncherActivity.openIso(uri: Uri): IsoImage = IsoImage.open(openSe
 /** The zip is read in place through its descriptor, never copied into the app first. */
 internal fun LauncherActivity.openZip(uri: Uri): GameZip = GameZip.open(openSeekable(uri, "zip"))
 
-/** A zip starts with a local file header ("PK\3\4"), or an end record when empty ("PK\5\6"). */
-internal fun LauncherActivity.isZip(uri: Uri): Boolean = try {
-    contentResolver.openInputStream(uri)?.use { s ->
-        val b = ByteArray(4)
-        var n = 0
-        while (n < 4) { val r = s.read(b, n, 4 - n); if (r < 0) break; n += r }
-        n == 4 && b[0] == 'P'.code.toByte() && b[1] == 'K'.code.toByte() &&
-            ((b[2].toInt() == 3 && b[3].toInt() == 4) || (b[2].toInt() == 5 && b[3].toInt() == 6))
-    } ?: false
-} catch (_: Exception) { false }
+/** What the picked file is by its first bytes ([FolderScan.kind]); a small zip is looked into for a disc key. */
+internal fun LauncherActivity.kindOf(uri: Uri): FolderScan.Kind? = try {
+    val kind = contentResolver.openInputStream(uri)?.use { FolderScan.kind(Store.readHead(it, 6)) }
+    val size = contentResolver.openFileDescriptor(uri, "r")?.use { it.statSize } ?: -1L
+    if (kind == FolderScan.Kind.ZIP && size in 0..65536 && keyInZip(uri) != null) FolderScan.Kind.KEY else kind
+} catch (_: Exception) { null }
 
 /** Checks a staged game (from an ISO or a zip) and swaps it in as the app's game. */
 internal fun LauncherActivity.commitStaged(staged: File, kind: String) {
@@ -117,10 +113,10 @@ internal fun LauncherActivity.commitStaged(staged: File, kind: String) {
  *  what is still needed, and the icons and art taken from it. */
 internal fun LauncherActivity.importedMessage(copied: Long, progress: CopyProgress): String {
     val levels = checkNewLevels(progress)
-    val status = store.gameStatus()
+    val status = playStatus()
     val version = FolderScan.versionLine(store.gameVersion(), store.updateInstalled())
     return "Imported " + Store.size(copied) + ".\n\n" + (if (version != null) version + "\n\n" else "") +
-        FolderScan.stillNeeded(status) + levels + "\n" + gameExtras()
+        FolderScan.stillNeeded(status, updateWay()) + levels + "\n" + gameExtras()
 }
 
 /** The new copy's level files against the disc's, while the player waits for the import anyway; Stop skips it
@@ -172,9 +168,10 @@ internal fun LauncherActivity.importZipNow(uri: Uri, progress: Importer.Progress
     update to copied
 }
 
-/** A .dkey's text (32 hex digits), at most 256 bytes. */
+/** A .dkey's text (32 hex digits), at most 256 bytes, also out of the .zip it came in. */
 internal fun LauncherActivity.readKey(uri: Uri): String =
-    (contentResolver.openInputStream(uri) ?: throw java.io.IOException("Could not read the selected .dkey."))
+    if (kindOf(uri).let { it == FolderScan.Kind.ZIP || it == FolderScan.Kind.KEY }) keyInZip(uri) ?: throw java.io.IOException("There is no .dkey in that .zip.")
+    else (contentResolver.openInputStream(uri) ?: throw java.io.IOException("Could not read the selected .dkey."))
         .use { String(Store.readAll(it, 256), Charsets.US_ASCII) }
 
 /** The .dkey inside a small zip (Redump's disc keys come zipped), or null. */
@@ -205,18 +202,15 @@ internal fun LauncherActivity.addEbootNow(uri: Uri): String? {
  * A part that is already there is left alone unless it is the one to [replace].
  */
 internal fun LauncherActivity.runFolderImport(tree: Uri, replace: Step? = null) {
-    if (busy) return
-    busy = true; cancel = false
-    val progress = CopyProgress(this, "Adding from your folder")
-    Thread {
+    copying("Adding from your folder") { progress ->
         val done = ArrayList<String>(); val notes = ArrayList<String>()
         val isoVersions = ArrayList<String>()
-        var gameAdded = false
+        var gameAdded = false; var given = false; var locked = false
         try {
             val im = Importer(this, tree)
             val found = im.scan(progress)
-            if (found.nothing()) notes.add("Nothing for the game was found in this folder or the folders in it: no PS3_GAME folder, " +
-                ".iso, .zip, update folder (PARAM.SFO and USRDIR) or EBOOT.elf.")
+            if (found.nothing() && found.packed.isEmpty()) notes.add("Nothing for the game was found in this folder or the folders in it: no PS3_GAME folder, " +
+                ".iso, .zip, .pkg, update folder (PARAM.SFO and USRDIR) or EBOOT.elf.")
             val gameZips = ArrayList<FolderScan.Entry>(); val updateZips = ArrayList<FolderScan.Entry>()
             val keys = ArrayList<Pair<FolderScan.Entry, String>>()
             for (k in found.dkeys) try { keys.add(k to readKey(im.uri(k))) } catch (e: Exception) { notes.add(k.path + " was not used: " + e.message) }
@@ -233,24 +227,59 @@ internal fun LauncherActivity.runFolderImport(tree: Uri, replace: Step? = null) 
                 if (replace != Step.UPDATE && store.adoptMergedUpdate()) done.add("Update 1.20 taken from your game copy, which already has it.")
                 else importUpdateFrom(im, found, updateZips, progress, done, notes)
             }
-            if (!cancel && !ebootReady()) {
+            /* The program is in it too. */
+            if (!cancel && (!store.updateInstalled() || !ebootReady())) given = givePackage(found.packages.map { it.path to im.uri(it) }, done, notes)
+            if (!cancel && !given && !ebootReady()) {
                 for (e in found.eboots) {
                     val why = try { addEbootNow(im.uri(e)) } catch (failure: Exception) { failure.message }
                     if (why == null) { done.add("EBOOT.elf added from " + e.path + "."); break }
                     notes.add(e.path + " " + why)
                 }
-                if (found.eboots.isEmpty() && found.encrypted.isNotEmpty())
-                    notes.add(found.encrypted[0].path + " is the encrypted program. Aphelion needs update 1.20's program decrypted, as EBOOT.elf.")
+                locked = GetUpdate.available && !ebootReady() && store.updateInstalled()
+                if (found.eboots.isEmpty() && found.encrypted.isNotEmpty() && !locked)
+                    notes.add(found.encrypted[0].path + " is encrypted, so it was not used. " + if (GetUpdate.available) "Get the update brings one that is ready."
+                        else "Aphelion needs update 1.20's program decrypted, as EBOOT.elf.")
             }
+            if (store.gameDataStatus() != "ok") for (p in found.packed.take(1)) notes.add(p.path + " was not used. " + FolderScan.unpackFirst(if (p.name.endsWith(".rar", ignoreCase = true)) FolderScan.Kind.RAR else FolderScan.Kind.SEVEN_ZIP))
         } catch (failure: Exception) {
             notes.add(if (cancel) "Stopped. What was added before that is still here." else "Stopped: " + failure.message)
         }
-        val status = store.gameStatus()
         val version = store.gameVersion() ?: isoVersions.firstOrNull()
-        var message = FolderScan.report(done, notes, FolderScan.versionLine(version, store.updateInstalled()), status)
+        var message = FolderScan.report(done, notes, FolderScan.versionLine(version, store.updateInstalled()), playStatus(), updateWay())
         if (gameAdded) message += "\n" + gameExtras() + if (cancel) "" else checkNewLevels(progress)
-        ui.post { busy = false; if (!gone()) afterImport(message) }
-    }.start()
+        then {
+            /* An installed update that is still locked is opened too. When it isn't whole it is downloaded, so that asks about
+             * mobile data. */
+            if (given || locked) GetUpdate.start(this, anyNetwork = given)
+            afterImport(message)
+        }
+    }
+}
+
+/** Sony's own package among [files], for the job to open. True when one was taken. */
+private fun LauncherActivity.givePackage(files: List<Pair<String, Uri>>, done: MutableList<String>, notes: MutableList<String>): Boolean {
+    if (!GetUpdate.available) return false
+    val wrong = ArrayList<String>()
+    for ((name, uri) in files) {
+        val why = GetUpdate.give(this, uri, name)
+        if (why == null) { done.add("Update 1.20 added from $name. Aphelion is opening it."); return true }
+        wrong.add(why)
+    }
+    notes.addAll(wrong)
+    return false
+}
+
+/** The update as Sony sends it, a .pkg, picked as a file: only its keys are fetched, so any connection will do. */
+internal fun LauncherActivity.runPackage(uri: Uri) {
+    if (!GetUpdate.available) { toast("This app can't open a .pkg", "Add the folder it installs into, BCUS98124, instead."); return }
+    copying("Adding the update") {
+        val why = GetUpdate.give(this, uri, "That .pkg")
+        then {
+            if (why == null) GetUpdate.start(this, anyNetwork = true)
+            showSetup()
+            if (why != null) toast("The update wasn't added", why)
+        }
+    }
 }
 
 /** The game from a folder import: its PS3_GAME folder, else a zip of it, else a .iso (with a
@@ -328,27 +357,24 @@ internal fun LauncherActivity.importUpdateFrom(im: Importer, found: FolderScan.F
 
 internal fun LauncherActivity.runIso(uri: Uri, discKey: Uri?) {
     if (busy) return
-    pendingIso = uri; busy = true; cancel = false
-    val progress = CopyProgress(this, "Copying the game")
-    Thread {
+    pendingIso = uri
+    copying("Copying the game") { progress ->
         try {
-            val key = discKey?.let { readKey(it) }
-            val message = importedMessage(importIsoNow(uri, key, progress), progress)
-            ui.post { busy = false; pendingIso = null; if (!gone()) afterImport(message) }
+            val message = importedMessage(importIsoNow(uri, discKey?.let { readKey(it) }, progress), progress)
+            then { pendingIso = null; afterImport(message) }
         } catch (_: GameFiles.KeyRequired) {
             val version = FolderScan.versionLine(isoVersion(uri), store.updateInstalled())
-            ui.post {
-                busy = false
-                if (gone()) return@post
+            then {
+                pendingIso = uri
                 showSetup()
-                dialog("This disc image is locked", "It needs its disc key, a small .dkey file made when the disc was copied. The key is used once and not kept." + (if (version != null) "\n\n" + version else ""), arrayOf("Choose the .dkey", "Cancel"),
+                dialog("This disc image is locked", "It needs its disc key, a small .dkey file made when the disc was copied. The .zip it came in works too. The key is used once and not kept." + (if (version != null) "\n\n" + version else ""), arrayOf("Choose the .dkey", "Cancel"),
                     arrayOf(Runnable { pickDiscKey() }, Runnable { pendingIso = null }))
             }
         } catch (failure: Exception) {
             val message = if (cancel) "Stopped. What you had before is still here." else "The disc image couldn't be added. " + failure.message
-            ui.post { busy = false; if (!gone()) afterImport(message) }
+            then { afterImport(message) }
         }
-    }.start()
+    }
 }
 
 /**
@@ -357,21 +383,17 @@ internal fun LauncherActivity.runIso(uri: Uri, discKey: Uri?) {
  * checked before it replaces anything.
  */
 internal fun LauncherActivity.runZip(uri: Uri) {
-    if (busy) return
-    busy = true; cancel = false
-    val progress = CopyProgress(this, "Copying from your .zip")
-    Thread {
+    copying("Copying from your .zip") { progress ->
         val message = try {
             val (update, copied) = importZipNow(uri, progress)
             if (update) {
-                val st = store.gameStatus()
-                "Update 1.20 imported (" + Store.size(copied) + ").\n\n" + if (st == "ok") "The game is ready." else FolderScan.stillNeeded(st)
+                "Update 1.20 imported (" + Store.size(copied) + ").\n\n" + FolderScan.stillNeeded(playStatus(), updateWay())
             } else importedMessage(copied, progress)
         } catch (failure: Exception) {
             if (cancel) "Stopped. What you had before is still here." else "The .zip couldn't be added. " + failure.message
         }
-        ui.post { busy = false; if (!gone()) afterImport(message) }
-    }.start()
+        then { afterImport(message) }
+    }
 }
 
 internal fun LauncherActivity.importEboot(uri: Uri) {
@@ -388,8 +410,9 @@ internal fun LauncherActivity.importEboot(uri: Uri) {
                 if (candidate.known()) installEboot(candidate)
                 else {
                     discardEboot()
-                    dialog("This isn't update 1.20's program", "It is a PS3 program, but not the one from update 1.20 of the USA disc. The disc's own is version 1.00 and doesn't work: " +
-                        "use the EBOOT.BIN from the update's USRDIR folder.", arrayOf("Choose another file", "Cancel"), arrayOf(Runnable { pickEboot() }, null))
+                    dialog("This isn't update 1.20's program", "It is a PS3 program, but not the one from update 1.20 of the USA disc. The disc's own is version 1.00 and doesn't work.",
+                        if (GetUpdate.available) arrayOf("Get the update", "Choose another file", "Cancel") else arrayOf("Choose another file", "Cancel"),
+                        if (GetUpdate.available) arrayOf(Runnable { getUpdate() }, Runnable { pickEboot() }, null) else arrayOf(Runnable { pickEboot() }, null))
                 }
             }
         } catch (e: Exception) {
@@ -403,7 +426,7 @@ internal fun LauncherActivity.installEboot(candidate: EbootFile.Candidate) {
     Thread {
         val message = try {
             candidate.install(store.privateEboot())
-            "The update's program is added. " + FolderScan.stillNeeded(store.gameStatus())
+            "The update's program is added. " + FolderScan.stillNeeded(playStatus(), updateWay())
         } catch (e: Exception) { "Could not install EBOOT.elf: " + e.message }
         finally { candidate.close() }
         ui.post { pendingEboot = null; busy = false; if (!gone()) afterImport(message) }
@@ -441,42 +464,83 @@ internal fun LauncherActivity.takeArt(): String {
 /** After an import: the checklist, with what happened; the next missing part is one button away. */
 internal fun LauncherActivity.afterImport(result: String?) {
     showSetup()
-    when (Store.nextStep(store.gameStatus())) {
+    val status = playStatus()
+    val step = Store.nextStep(status)
+    if (GetUpdate.available && (step == Store.NextStep.ADD_UPDATE || step == Store.NextStep.ADD_EBOOT)) {
+        if (updateWay() == FolderScan.Way.COMING) toast("Set up", result)
+        else dialog("Next: update 1.20", result, arrayOf("Get the update", "Later"), arrayOf(Runnable { getUpdate() }, null))
+        return
+    }
+    when (step) {
         Store.NextStep.ADD_UPDATE -> dialog("Next: update 1.20", result, arrayOf("Choose folder", "Later"), arrayOf(Runnable { pickTree(REQ_GAME_UPDATE) }, null))
         Store.NextStep.ADD_EBOOT -> dialog("Next: the update's program", result, arrayOf("Choose EBOOT.elf", "Later"), arrayOf(Runnable { pickEboot() }, null))
-        Store.NextStep.NONE -> if (store.gameStatus() == "ok") dialog("Ready to play", result, arrayOf("Play", "Later"), arrayOf(Runnable { showHome(); play() }, Runnable { showHome() }))
+        Store.NextStep.ADD_FILE -> dialog("Next: your game file", result, arrayOf("Choose file", "Later"), arrayOf(Runnable { pickGameFile() }, null))
+        Store.NextStep.NONE -> if (status == "ok") dialog("Ready to play", result, arrayOf("Play", "Later"), arrayOf(Runnable { showHome(); play() }, Runnable { showHome() }))
             else toast("Set up", result)
     }
 }
 
+/**
+ * Copies on a thread of its own, with the screen off too ([WorkService]). What [work] returns is run by the
+ * launcher there is at the end, or by the next one opened: this one may be closed meanwhile.
+ */
+private fun LauncherActivity.copying(what: String, work: (CopyProgress) -> (LauncherActivity.() -> Unit)) {
+    if (busy) return
+    busy = true; cancel = false
+    val progress = CopyProgress(what)
+    progress.show(this)
+    Works.begin(this, progress.work)
+    askToNotify()
+    Thread {
+        val then = work(progress)
+        ui.post { progress.end(); busy = false; LauncherActivity.report(then) }
+    }.start()
+}
+
+/** What a copy ends on, for [copying]. */
+private fun then(act: LauncherActivity.() -> Unit) = act
+
 /** A copy under way, over the whole screen: the ring closes by how much is copied, the sun says how
  *  much, and Stop is the only way out. It goes away with the next screen. */
-internal class CopyProgress(private val host: LauncherActivity, what: String) : Importer.Progress {
-    private val view = host.working(what)
+internal class CopyProgress(private val what: String) : Importer.Progress {
+    val work = Work(what) { cancel = true; LauncherActivity.now?.let { a -> a.ui.post { a.working?.say("Stopping") } } }
     private var t0 = System.currentTimeMillis()
     private var lastUi = 0L
     private var doing = ""
-    private var note = "Keep the app open. Nothing you had before is lost if you stop."
+    @Volatile private var note = "You can use other apps or turn the screen off meanwhile. Nothing you had before is lost if you stop."
+
+    /** On this launcher's screen: the one that began it, or one opened later. */
+    fun show(host: LauncherActivity) { current = this; host.working(what); if (work.part >= 0) draw(host) }
+    fun end() { current = null; Works.end(work) }
+
+    private fun draw(host: LauncherActivity) { host.working?.progress(work.part, work.line, note) }
 
     /** The work goes on with something else, counted from the start again. */
     fun next(doing: String, note: String) { this.doing = doing; this.note = note; t0 = System.currentTimeMillis(); lastUi = 0 }
 
     override fun update(what: String, done: Long, total: Long) {
         val now = System.currentTimeMillis()
-        if (now - lastUi < 250 && done < total) return
+        if (total <= 0 || now - lastUi < 250 && done < total) return
         lastUi = now
         val spent = now - t0
-        val left = if (total > 0 && done > 0 && spent > 4000 && done < total) ", about " + mins(((total - done) * spent.toDouble() / done).toLong()) + " left" else ""
-        host.ui.post { if (total > 0) view.progress(done.toFloat() / total, doing + Store.size(done) + " of " + Store.size(total) + left, note) }
+        val left = if (done > 0 && spent > 4000 && done < total) ", about " + mins(((total - done) * spent.toDouble() / done).toLong()) + " left" else ""
+        work.say(doing + Store.size(done) + " of " + Store.size(total) + left, done.toFloat() / total)
+        LauncherActivity.now?.let { a -> a.ui.post { if (current === this) draw(a) } }
     }
 
-    override fun cancelled() = host.cancel
+    override fun cancelled() = cancel
+
+    companion object {
+        /** The main thread's. */
+        var current: CopyProgress? = null
+            private set
+    }
 }
 
 /** The whole screen for one piece of work, with Stop when it [stops]. */
 internal fun LauncherActivity.working(what: String, line: String = "Looking at the files", stops: Boolean = true): StartingView {
     openScreen(what, null)
-    window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    if (!stops) window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)   /* a copy goes on without it */
     val v = StartingView(this, what, line, null, "Wait") { cancel = true; working?.say("Stopping") }.also { if (!stops) it.stopButton?.visibility = View.GONE }
     working = v
     show(v, false, false)
@@ -494,13 +558,13 @@ internal fun LauncherActivity.usePlace(tree: Uri) {
             val dataStatus = store.gameDataStatus()
             if (dataStatus != "ok") { store.putSetting("GAME", previous); throw Exception(dataStatus) }
             val st = store.gameStatus()
-            var r = if (st == "ok") "Using the game at\n$path" else st
+            var r = "Using the game at\n$path"
             if (st == "ok") {
                 r += try { "\n\n" + Glyphs.extract(store.gameRoot(), store.glyphs()) + " button icons taken from the game's font." }
                      catch (e: Exception) { "\n\nButton icons: " + e.message }
                 r += "\n" + takeArt()
             }
-            result = r
+            result = r + "\n\n" + FolderScan.stillNeeded(playStatus(), updateWay())
         } catch (e: Exception) { result = e.message }
         val r = result
         ui.post { afterImport(r) }
@@ -530,10 +594,8 @@ internal fun LauncherActivity.showCheck() {
 
 /** Copies from a complete copy only the files this one lacks (or has at another size). */
 internal fun LauncherActivity.runRepair(tree: Uri) {
-    cancel = false; busy = true
-    val pr = CopyProgress(this, "Copying the missing files")
     val gameRoot = store.gameRoot()
-    Thread {
+    copying("Copying the missing files") { pr ->
         val result = try {
             val n = Importer(this, tree).repairInto(gameRoot, pr)
             val c = GameCheck.run(this, gameRoot, store.eboot(), store.update())
@@ -543,7 +605,6 @@ internal fun LauncherActivity.runRepair(tree: Uri) {
             (if (n == 0L) "Nothing to copy: the folder you picked has no file this copy lacks."
              else "Copied " + Store.size(n) + " of missing files.") + "\n\n" + c.line()
         } catch (e: Exception) { if (cancel) "Stopped. The files copied so far are here." else "The files couldn't be copied. " + e.message }
-        busy = false
-        ui.post { showCheck(); toast("Game files", result) }
-    }.start()
+        then { showCheck(); toast("Game files", result) }
+    }
 }

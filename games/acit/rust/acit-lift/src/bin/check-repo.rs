@@ -6,7 +6,8 @@
 //! a crate added beside a pin bump merges without a conflict and then breaks every `--locked`
 //! build (twice on 2026-12-21). No file has a conflict marker left in it. Every runtime name
 //! the game's Rust and C ask each other for is defined on Android, Linux and Windows
-//! (acit_lift::symbols), which a compile without a link doesn't show. And no file is
+//! (acit_lift::symbols), which a compile without a link doesn't show; tools/perihelion must be
+//! at the pinned commit for that. And no file is
 //! in C, C++, Objective-C, Java, Python or shell, but for the few in `FOREIGN_KEPT`.
 //!
 //! (It also checked the ps3recomp patch's line endings until the runtime moved to
@@ -186,6 +187,26 @@ fn language_problems(root: &Path) -> Vec<String> {
         .collect()
 }
 
+/// The checkout in tools/perihelion when it isn't the pinned commit: the names below would be
+/// checked against another runtime. A copy without Git (a player's kit) is what it came with.
+fn copy_problem(perihelion: &Path, pin: &str) -> Option<String> {
+    if !perihelion.join(".git").exists() {
+        return None;
+    }
+    let out = Command::new("git")
+        .args(["rev-parse", "HEAD"])
+        .current_dir(perihelion)
+        .output()
+        .ok()
+        .filter(|o| o.status.success())?;
+    let head = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (head != pin).then(|| {
+        format!(
+            "tools/perihelion is at {head}, not {pin} (perihelion.rev): check that commit out first"
+        )
+    })
+}
+
 fn run() -> Result<Vec<String>, String> {
     let mut root = PathBuf::from(".");
     let mut args = std::env::args().skip(1);
@@ -201,7 +222,11 @@ fn run() -> Result<Vec<String>, String> {
     problems.extend(conflict_problems(&root));
     let perihelion = root.join("tools/perihelion");
     if perihelion.join("ps3recomp").is_dir() {
-        problems.extend(acit_lift::symbols::game_problems(&root, &perihelion)?);
+        // Another runtime's names, or files that moved, would only hide this.
+        match copy_problem(&perihelion, &acit_lift::host::runtime_pin(&root)?) {
+            Some(p) => problems.push(p),
+            None => problems.extend(acit_lift::symbols::game_problems(&root, &perihelion)?),
+        }
     }
     problems.extend(language_problems(&root));
     Ok(problems)
@@ -258,6 +283,37 @@ mod tests {
             assert!(!foreign(ok, b"//!"), "{ok}");
         }
         assert!(!foreign("src/main.rs", b"#!["));
+    }
+
+    #[test]
+    fn an_old_runtime_copy_is_a_problem() {
+        let d = std::env::temp_dir().join(format!("check-repo-copy-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        assert_eq!(copy_problem(&d, PIN), None, "a kit has no Git");
+        let git = |args: &[&str]| {
+            let id = [
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "core.hooksPath=/dev/null",
+            ];
+            let o = Command::new("git")
+                .args(id)
+                .args(args)
+                .current_dir(&d)
+                .output()
+                .unwrap();
+            assert!(o.status.success(), "{o:?}");
+            String::from_utf8(o.stdout).unwrap().trim().to_string()
+        };
+        git(&["init", "-q"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "a"]);
+        let head = git(&["rev-parse", "HEAD"]);
+        assert_eq!(copy_problem(&d, &head), None);
+        assert!(copy_problem(&d, PIN).is_some_and(|p| p.contains(&head)));
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

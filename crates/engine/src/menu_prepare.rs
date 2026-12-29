@@ -482,9 +482,38 @@ struct MovieEdit {
 
 /// The two rows at the end, in the order they're pushed: QUIT GAME first, RESTART GAME after it.
 const ROWS: [(&str, &str); 2] = [
-    ("AphQuitGame", "QUIT GAME"),
-    ("AphRestartGame", "RESTART GAME"),
+    ("AphQuitGame", "Quit game"),
+    ("AphRestartGame", "Restart game"),
 ];
+
+/// The two rows' words in the game's language, in capitals as the menus' own are.
+pub struct RowWords {
+    labels: [String; 2],
+    /// Ends the prepared archive's name, so each language has its own. Digits only, as
+    /// [`temporary_pid`] reads it.
+    suffix: String,
+}
+
+/// The prepared archive's version. "q7" has our pages in the game's Options and the two rows in
+/// the pause menu and the main menu ([`quit_row`]) on every platform, Android included; one made
+/// before them is made again. Another language than English adds its number.
+const VERSION: &str = "-q7";
+
+impl RowWords {
+    /// `language` is the game's number for it (`CELL_SYSUTIL_LANG_*`), 1 for English; what
+    /// `words` doesn't know stays English.
+    pub fn new(language: u32, words: Option<aphelion_settings::words::Lookup>) -> Self {
+        let label =
+            |(_, en): (&str, &'static str)| words.and_then(|w| w(en)).unwrap_or(en).to_uppercase();
+        Self {
+            labels: ROWS.map(label),
+            suffix: match (words, language) {
+                (Some(_), n) => format!("{VERSION}{n}"),
+                (None, _) => VERSION.into(),
+            },
+        }
+    }
+}
 
 static PAUSE_MENU: MovieEdit = MovieEdit {
     // PauseMenu.Init's pauseMenuArray is built bottom up as [label, command] pairs; the new
@@ -570,7 +599,7 @@ fn apply_edit(
 
 /// The pause or main menu movie with its Quit Game and Restart Game rows; any other movie,
 /// or one that isn't the fingerprinted original, as it is (`None`).
-pub fn quit_row(name: &str, movie: &[u8]) -> Result<Option<Vec<u8>>> {
+pub fn quit_row(name: &str, movie: &[u8], words: &RowWords) -> Result<Option<Vec<u8>>> {
     let Some(e) = [&PAUSE_MENU, &MAIN_MENU]
         .into_iter()
         .find(|e| e.name == name)
@@ -609,7 +638,7 @@ pub fn quit_row(name: &str, movie: &[u8]) -> Result<Option<Vec<u8>>> {
         b.push(0x42); // InitArray
         b
     };
-    let pairs = ROWS.map(pair).concat();
+    let pairs = [0, 1].map(|i| pair((ROWS[i].0, &words.labels[i]))).concat();
     let mut checks = Vec::new();
     for (command, _) in ROWS {
         if pause {
@@ -914,15 +943,13 @@ static TEMPORARIES: AtomicU32 = AtomicU32::new(0);
 
 /// The prepared archive for `original` in `cache`: found and reused, or made, checked and
 /// published. Returns the path the game opens instead of `original`.
-pub fn prepare(original: &Path, cache: &Path) -> Result<PathBuf> {
+pub fn prepare(original: &Path, cache: &Path, words: &RowWords) -> Result<PathBuf> {
     let meta = fs::metadata(original).map_err(|_| "can't read the original archive")?;
     let size = meta.len();
     let time = stamp(&meta).ok_or("can't read the original archive")? as u64;
     let actions_crc = crc32(ACTIONS) ^ crc32(OPTION_PAGES);
-    // "q7": the archive has our pages in the game's Options and the Quit Game and Restart Game
-    // rows in the pause menu and the main menu (quit_row) on every platform, Android included; one made before them is made again.
     let base = format!("global_cached-{size}-{time:x}-{actions_crc:08x}");
-    let name = format!("{base}-q7.psarc");
+    let name = format!("{base}{}.psarc", words.suffix);
     let destination = cache.join(&name);
     if trusted_archive(&destination, size) {
         remove_old_temporaries(cache);
@@ -944,7 +971,7 @@ pub fn prepare(original: &Path, cache: &Path) -> Result<PathBuf> {
     );
     let temporary = cache.join(format!(".{name}{unique}"));
     let source = File::open(original).map_err(|_| "can't open the original archive")?;
-    let made = make(source, &temporary);
+    let made = make(source, &temporary, words);
     let count = match made {
         Ok(count) => count,
         Err(e) => {
@@ -972,12 +999,14 @@ pub fn prepare(original: &Path, cache: &Path) -> Result<PathBuf> {
         "[menu-keycaps] prepared {count} menu movies in {}",
         destination.display()
     );
-    // The same archive made before these rows: this one replaces it.
-    for older in ["", "-q1", "-q2", "-q3", "-q4", "-q5", "-q6"] {
+    // The same archive made before these rows, or in another language: this one replaces it.
+    let before = std::iter::once(String::new()).chain((1..=6).map(|n| format!("-q{n}")));
+    let languages = std::iter::once(VERSION.into()).chain((2..=6).map(|n| format!("{VERSION}{n}")));
+    for older in before.chain(languages).filter(|o| *o != words.suffix) {
         let old = cache.join(format!("{base}{older}.psarc"));
         if fs::remove_file(&old).is_ok() {
             println!(
-                "[menu-keycaps] removed {}, made before the menus' newest rows",
+                "[menu-keycaps] removed {}, made with other rows",
                 old.file_name().unwrap_or_default().to_string_lossy()
             );
         }
@@ -1025,7 +1054,7 @@ pub const PLAIN_LETTERS: &str = "Eurostile";
 
 /// Writes the prepared archive from `source` to `temporary` and reads it back; returns how
 /// many movies it replaced.
-fn make(source: File, temporary: &Path) -> Result<usize> {
+fn make(source: File, temporary: &Path, words: &RowWords) -> Result<usize> {
     let mut archive = Archive::open(io::BufReader::new(source))?;
     let names = names(&mut archive)?;
     let mut replacements = BTreeMap::new();
@@ -1036,7 +1065,7 @@ fn make(source: File, temporary: &Path) -> Result<usize> {
         let index = i + 1;
         let original_movie = archive.read(index)?;
         let name = String::from_utf8_lossy(name);
-        let edited = quit_row(&name, &original_movie)?;
+        let edited = quit_row(&name, &original_movie, words)?;
         let movie = edited.as_deref().unwrap_or(&original_movie);
         let replacement = match movie_actions(movie)? {
             Some(r) => Some(r),
@@ -1235,7 +1264,7 @@ mod tests {
         let original = d.join("global_cached.psarc");
         sample(&original);
         let cache = d.join("menu-keycaps");
-        let prepared = prepare(&original, &cache).unwrap();
+        let prepared = prepare(&original, &cache, &english()).unwrap();
         assert_eq!(prepared.parent(), Some(cache.as_path()));
         let (before, after) = (members_of(&original), members_of(&prepared));
         assert_eq!(before[0], after[0], "manifest changed");
@@ -1255,7 +1284,7 @@ mod tests {
             fs::metadata(&original).unwrap().len()
         ));
         // A second start reuses it.
-        assert_eq!(prepare(&original, &cache).unwrap(), prepared);
+        assert_eq!(prepare(&original, &cache, &english()).unwrap(), prepared);
         fs::remove_dir_all(d).unwrap();
     }
 
@@ -1268,7 +1297,7 @@ mod tests {
     fn prepares_a_real_archive() {
         let spec = std::env::var("APH_MENU_PARITY").expect("APH_MENU_PARITY=<original>:<cache>");
         let (original, cache) = spec.split_once(':').unwrap();
-        let made = prepare(Path::new(original), Path::new(cache)).unwrap();
+        let made = prepare(Path::new(original), Path::new(cache), &english()).unwrap();
         println!("prepared: {}", made.display());
     }
 
@@ -1283,7 +1312,7 @@ mod tests {
         let d = scratch("script");
         let original = d.join("global_cached.psarc");
         sample(&original);
-        let prepared = prepare(&original, &d.join("menu-keycaps")).unwrap();
+        let prepared = prepare(&original, &d.join("menu-keycaps"), &english()).unwrap();
         assert_eq!(
             sha256_hex(&fs::read(&prepared).unwrap()),
             SCRIPT_SAMPLE_SHA,
@@ -1298,7 +1327,7 @@ mod tests {
         let original = d.join("global_cached.psarc");
         sample(&original);
         let cache = d.join("menu-keycaps");
-        let opened = prepare(&original, &cache).unwrap();
+        let opened = prepare(&original, &cache, &english()).unwrap();
         let marker = with_suffix(&opened, ".ok");
         let good = fs::read(&opened).unwrap();
         // A file the game didn't check (no marker): made again over it.
@@ -1307,14 +1336,14 @@ mod tests {
         junk.extend_from_slice(&[0; 28]);
         junk.extend(b"junk".repeat(100));
         fs::write(&opened, junk).unwrap();
-        assert_eq!(prepare(&original, &cache).unwrap(), opened);
+        assert_eq!(prepare(&original, &cache, &english()).unwrap(), opened);
         assert_eq!(fs::read(&opened).unwrap(), good);
         assert!(marker.exists());
         // Changed since its marker: made again too.
         let mut tampered = good.clone();
         *tampered.last_mut().unwrap() ^= 0xFF;
         fs::write(&opened, tampered).unwrap();
-        prepare(&original, &cache).unwrap();
+        prepare(&original, &cache, &english()).unwrap();
         assert_eq!(fs::read(&opened).unwrap(), good);
         let left: Vec<_> = fs::read_dir(&cache)
             .unwrap()
@@ -1331,13 +1360,13 @@ mod tests {
         let original = d.join("global_cached.psarc");
         sample(&original);
         let cache = d.join("menu-keycaps");
-        let opened = prepare(&original, &cache).unwrap();
+        let opened = prepare(&original, &cache, &english()).unwrap();
         let good = fs::read(&opened).unwrap();
         fs::remove_file(&opened).unwrap();
         fs::remove_file(with_suffix(&opened, ".ok")).unwrap();
         fs::create_dir(&opened).unwrap();
         fs::write(opened.join("not-an-archive"), b"x").unwrap();
-        let first = prepare(&original, &cache).unwrap();
+        let first = prepare(&original, &cache, &english()).unwrap();
         assert_ne!(first, opened);
         assert_eq!(first.parent(), opened.parent());
         assert!(first.to_string_lossy().ends_with(".tmp"));
@@ -1369,17 +1398,32 @@ mod tests {
         assert!(!process_alive(0));
     }
 
+    fn english() -> RowWords {
+        RowWords::new(1, None)
+    }
+
+    #[test]
+    fn the_rows_speak_the_games_language() {
+        let en = english();
+        assert_eq!(en.labels, ["QUIT GAME", "RESTART GAME"]);
+        assert_eq!(en.suffix, "-q7");
+        let fr = RowWords::new(2, aphelion_settings::words::lookup("fr"));
+        assert_eq!(fr.labels, ["QUITTER LE JEU", "REDÉMARRER LE JEU"]);
+        let name = format!(".global_cached-1-a-0000000f{}.psarc.42-0.tmp", fr.suffix);
+        assert_eq!(temporary_pid(&name), Some(42));
+    }
+
     #[test]
     fn edits_only_the_fingerprinted_movies() {
         // Any other bytes under a menu's name: left as they are.
         let movie = swf(true, false);
         assert!(
-            quit_row("/scaleform/pausemenu.swf", &movie)
+            quit_row("/scaleform/pausemenu.swf", &movie, &english())
                 .unwrap()
                 .is_none()
         );
         assert!(
-            quit_row("/scaleform/options.swf", &movie)
+            quit_row("/scaleform/options.swf", &movie, &english())
                 .unwrap()
                 .is_none()
         );

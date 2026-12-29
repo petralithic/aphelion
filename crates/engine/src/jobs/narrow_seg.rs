@@ -860,7 +860,7 @@ mod batch {
     }
 }
 
-#[cfg(all(test, target_arch = "aarch64"))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::jobs::spu_ops::{Loose, Rng, in_spu_float_mode};

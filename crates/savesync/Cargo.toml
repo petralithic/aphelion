@@ -10,12 +10,25 @@ description = "Save slots kept in step between devices (docs/save-sync.md)"
 sha2 = "0.11"
 # Device-to-device sync (`net`): meld items over iroh (src/peers.rs).
 meld = { git = "https://github.com/petralithic/meld", rev = "27606c821e36ee5ebc12ca1ef8d520d0cec8c596", optional = true }
+# Pairing on the local network (src/nearby.rs).
+iroh = { version = "1.6", optional = true }
+iroh-mdns-address-lookup = { version = "0.6", optional = true }
+n0-future = { version = "0.3", optional = true }
+serde = { version = "1", features = ["derive"], optional = true }
 postcard = { version = "1", default-features = false, features = ["use-std"], optional = true }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"], optional = true }
 
 [features]
 default = ["net"]
-net = ["dep:meld", "dep:postcard", "dep:tokio"]
+net = [
+    "dep:iroh",
+    "dep:iroh-mdns-address-lookup",
+    "dep:meld",
+    "dep:n0-future",
+    "dep:postcard",
+    "dep:serde",
+    "dep:tokio",
+]
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }

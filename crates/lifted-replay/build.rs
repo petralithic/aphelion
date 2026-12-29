@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 /// The recorded functions (aphelion_engine::replay::Job, in order): the lifted image and the
 /// function the recorder wraps.
-const JOBS: [(&str, u32); 12] = [
+const JOBS: [(&str, u32); 16] = [
     ("job_B89800", 0x168),
     ("job_B63680", 0x168),
     ("job_B9B580", 0x4B80),
@@ -26,13 +26,17 @@ const JOBS: [(&str, u32); 12] = [
     ("job_AFA200", 0x900),
     ("job_AFA200", 0x120),
     ("job_AFA200", 0x3D0),
+    ("job_BA8800", 0x760),
+    ("job_BA7C00", 0x818),
+    ("job_B61B00", 0x15A8),
+    ("job_B68E80", 0xD9C0),
 ];
 
 /// Code the recorded functions load into local store and call: the narrow job's (B8A980)
-/// callback overlays, by lifted name (its EBOOT address and the LS base it loads at). The stub
+/// callback overlays and the particle job's modules, by lifted name (its EBOOT address and the LS base it loads at). The stub
 /// finds which one is loaded by comparing local store with its bytes (`spu_jobs/<name>.bin`
 /// beside the `spu` folder).
-const OVERLAYS: [&str; 10] = [
+const OVERLAYS: [&str; 101] = [
     "sub_DB9580_10D00",
     "sub_DB9B00_11280",
     "sub_DBA980_10D00",
@@ -43,6 +47,99 @@ const OVERLAYS: [&str; 10] = [
     "sub_DBFC80_11580",
     "sub_DC1880_10D00",
     "sub_DC2800_11C80",
+    // The particle job's update modules (jobs::particles::update).
+    "sub_BB7500_25000",
+    "sub_BB7C80_25000",
+    "sub_BB8180_25000",
+    "sub_BB8C80_25000",
+    "sub_BB9880_25000",
+    "sub_BBA200_25000",
+    "sub_BBB000_25000",
+    "sub_BBBF80_25000",
+    "sub_BBC980_26C00",
+    "sub_BBDA80_26C00",
+    "sub_BBEC80_26C00",
+    "sub_BC0180_26C00",
+    "sub_BC1700_26C00",
+    "sub_BC3100_26C00",
+    "sub_BC4580_29C00",
+    "sub_BC7B80_28A00",
+    "sub_BC9480_28A00",
+    "sub_BCA600_28A00",
+    // The particle job's placement modules (jobs::particles::place).
+    "sub_BCD680_29C00",
+    "sub_BCDC00_29C00",
+    "sub_BCE180_29C00",
+    "sub_BCE780_29C00",
+    "sub_BCED80_29C00",
+    "sub_BCF400_29C00",
+    "sub_BCF980_29C00",
+    "sub_BCFF00_29C00",
+    "sub_BD0480_29C00",
+    "sub_BD0A00_29C00",
+    "sub_BC5480_26200",
+    "sub_BC5B00_26200",
+    "sub_BC6180_26200",
+    "sub_BC6780_28A00",
+    "sub_BC6D80_28A00",
+    "sub_BC7300_28A00",
+    "sub_BC8180_29C00",
+    "sub_BC8700_29C00",
+    "sub_BC8C80_28A00",
+    "sub_BCB480_28A00",
+    "sub_BCBD80_28A00",
+    "sub_BCCA80_29C00",
+    "sub_BD1080_29C00",
+    "sub_BD1300_29C00",
+    "sub_BD1600_29C00",
+    "sub_BD1900_29C00",
+    "sub_BD1C00_29C00",
+    "sub_BD2200_29C00",
+    "sub_BD2480_29C00",
+    "sub_BD2700_29C00",
+    "sub_BD2980_29C00",
+    "sub_BD2C80_29C00",
+    "sub_BD3200_29C00",
+    "sub_BD3580_29C00",
+    "sub_BD3900_29C00",
+    "sub_BD3D00_29C00",
+    "sub_BD4080_29C00",
+    "sub_BD4400_29C00",
+    "sub_BD4880_29C00",
+    "sub_BD4D00_29C00",
+    "sub_BD5100_29C00",
+    "sub_BD5500_29C00",
+    "sub_BD5880_29C00",
+    "sub_BD5C00_29C00",
+    "sub_BD5F80_29C00",
+    "sub_BD6300_29C00",
+    "sub_BD6680_29C00",
+    "sub_BD6A80_29C00",
+    "sub_BD6F00_29C00",
+    "sub_BD7380_29C00",
+    "sub_BD7780_29C00",
+    "sub_BD7B00_29C00",
+    "sub_BD7F80_29C00",
+    "sub_BD8400_29C00",
+    "sub_BD8980_29C00",
+    "sub_BD8E80_29C00",
+    "sub_BD9480_29C00",
+    "sub_BD9800_29C00",
+    "sub_BD9B00_29C00",
+    "sub_BD9E00_29C00",
+    "sub_BDA400_29C00",
+    "sub_BDA600_29C00",
+    "sub_BDA800_29C00",
+    "sub_BDAA00_29C00",
+    "sub_BDAC00_29C00",
+    "sub_BDAF00_29C00",
+    "sub_BDB180_29C00",
+    "sub_BDB400_29C00",
+    "sub_BDB700_29C00",
+    "sub_BDB980_29C00",
+    "sub_BDBC00_29C00",
+    "sub_BDBE80_29C00",
+    "sub_BDC180_29C00",
 ];
 
 fn env_path(var: &str, default: PathBuf) -> PathBuf {
@@ -77,7 +174,7 @@ fn aph_names(src: &str, into: &mut BTreeSet<String>) {
 
 /// The Rust loop kernels the lifted code calls (games/acit/rust/acit-lift, `NATIVE_LOOPS`):
 /// these run the engine's kernels, so the replay checks them against the recordings.
-const FORWARDED: [&str; 18] = [
+const FORWARDED: [&str; 19] = [
     "aph_tie_list",
     "aph_tie_filter",
     "aph_tie_cull",
@@ -93,6 +190,7 @@ const FORWARDED: [&str; 18] = [
     "aph_narrow_rays",
     "aph_narrow_sphere",
     "aph_narrow_box",
+    "aph_narrow_obb",
     "aph_narrow_path",
     "aph_vtx_xform",
     "aph_vtx_cull",
@@ -145,7 +243,7 @@ const RUNTIME: [&str; 20] = [
 ];
 
 fn main() {
-    println!("cargo:rustc-check-cfg=cfg(lifted)");
+    println!("cargo:rustc-check-cfg=cfg(lifted, lifted_x86)");
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let spu = env_path(
         "APH_LIFTED_SPU",
@@ -268,6 +366,15 @@ fn main() {
     }
     if apple_arm {
         b.define("SPU_LS_IN_CONTEXT", "1");
+    }
+    // On x86-64 as the game's AVX2 build has them (Windows and Linux only take the fast float path,
+    // so a Mac's build says it is Linux: these sources include nothing that asks).
+    if std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("x86_64") {
+        for f in ["-mavx2", "-mfma", "-mbmi2", "-ffp-contract=off"] {
+            b.flag(f);
+        }
+        b.define("__linux__", "1");
+        println!("cargo:rustc-cfg=lifted_x86");
     }
     for n in &words {
         b.define(n, format!("lh_{n}").as_str());

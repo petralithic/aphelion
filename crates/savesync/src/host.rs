@@ -317,6 +317,106 @@ pub fn pair_with(settings: &str, ticket: &str) -> String {
     r
 }
 
+/// Pairing on this network, between [`nearby_start`] and [`nearby_stop`].
+#[cfg(feature = "net")]
+static NEARBY: Mutex<Option<crate::nearby::Nearby>> = Mutex::new(None);
+
+/// Shows this device to the others on the network and starts looking for them. Needs
+/// `APH_SAVESYNC_HOME`; the game's store stays closed until [`nearby_stop`].
+///
+/// # Errors
+/// No sync home, `APH_SAVESYNC_RELAYS=off`, or the network can't be opened.
+#[cfg(feature = "net")]
+pub fn nearby_start(settings: &str) -> Result<(), String> {
+    let home = lookup(settings, "APH_SAVESYNC_HOME").ok_or("no sync home")?;
+    // A paired device is found by its id, through the lookup this turns off.
+    if lookup(settings, "APH_SAVESYNC_RELAYS").as_deref() == Some("off") {
+        return Err("Pairing here needs APH_SAVESYNC_RELAYS, which is off. Use a code.".into());
+    }
+    let device = lookup(settings, "APH_SAVESYNC_DEVICE")
+        .filter(|d| !d.is_empty())
+        .unwrap_or_else(crate::host_name);
+    // An older one goes first: two endpoints must not share the key.
+    nearby_stop();
+    hold_store(true);
+    match crate::nearby::Nearby::start(Path::new(&home), &device) {
+        Ok(n) => {
+            *locked(&NEARBY) = Some(n);
+            Ok(())
+        }
+        Err(e) => {
+            hold_store(false);
+            Err(e.to_string())
+        }
+    }
+}
+
+/// A device id as the menu carries it.
+#[cfg(feature = "net")]
+fn hex(id: &[u8; 32]) -> String {
+    use std::fmt::Write;
+    id.iter().fold(String::new(), |mut s, b| {
+        let _ = write!(s, "{b:02x}");
+        s
+    })
+}
+
+/// Where pairing on this network stands, then one line per device, with tabs between the fields
+/// (`CNearby` in Perihelion's `saves_page.rs`). Empty when it isn't on.
+#[cfg(feature = "net")]
+#[must_use]
+pub fn nearby_look() -> String {
+    use crate::nearby::Step;
+    use std::fmt::Write;
+    let Some((devices, step)) = locked(&NEARBY).as_ref().map(crate::nearby::Nearby::look) else {
+        return String::new();
+    };
+    let mut s = match step {
+        Step::Looking => "looking".to_owned(),
+        Step::Calling(name) => format!("calling\t{name}"),
+        Step::Asking {
+            name,
+            words,
+            agreed,
+        } => format!("asking\t{name}\t{words}\t{}", u8::from(agreed)),
+        Step::Paired(name) => format!("paired\t{name}"),
+        Step::Failed(why) => format!("failed\t{}", why.replace(char::is_control, " ")),
+    };
+    for d in devices {
+        let _ = write!(s, "\ndevice\t{}\t{}", hex(&d.id), d.name);
+    }
+    s
+}
+
+/// Asks the device `id` (as [`nearby_look`] wrote it) to pair.
+#[cfg(feature = "net")]
+pub fn nearby_pick(id: &str) {
+    if let Some(n) = locked(&NEARBY).as_ref() {
+        let want = n.look().0.into_iter().find(|d| hex(&d.id) == id);
+        if let Some(d) = want {
+            n.pick(d.id);
+        }
+    }
+}
+
+/// The player's answer: whether `words`, the ones they were shown, match.
+#[cfg(feature = "net")]
+pub fn nearby_answer(yes: bool, words: &str) {
+    if let Some(n) = locked(&NEARBY).as_ref() {
+        n.answer(yes, words);
+    }
+}
+
+/// Stops being seen, ends a pairing that isn't done, and lets the game's store open again.
+#[cfg(feature = "net")]
+pub fn nearby_stop() {
+    let n = locked(&NEARBY).take();
+    if n.is_some() {
+        drop(n);
+        hold_store(false);
+    }
+}
+
 /// Whether this device is paired with another.
 #[must_use]
 pub fn paired(settings: &str) -> bool {
@@ -542,6 +642,71 @@ pub mod menu {
                 0
             }
         }
+    }
+
+    /// `rsx_nearby_api` (`CNearby` in Perihelion's `saves_page.rs`): pairing on the same network.
+    #[repr(C)]
+    pub struct CNearby {
+        pub start: unsafe extern "C" fn(*mut c_char, c_int) -> c_int,
+        pub look: unsafe extern "C" fn(*mut c_char, c_int) -> c_int,
+        pub pick: unsafe extern "C" fn(*const c_char),
+        pub answer: unsafe extern "C" fn(c_int, *const c_char),
+        pub stop: unsafe extern "C" fn(),
+    }
+
+    unsafe extern "C" fn c_nearby_start(out: *mut c_char, n: c_int) -> c_int {
+        let start = || {
+            let settings = settings().ok_or("Save sync isn't set up for this game.")?;
+            super::nearby_start(&settings)
+        };
+        match guard(start, Err("Pairing failed.".to_owned())) {
+            Ok(()) => 1,
+            Err(e) => {
+                // SAFETY: the table's contract (Perihelion calls with its buffer).
+                unsafe { put(&e, out, n) };
+                0
+            }
+        }
+    }
+
+    unsafe extern "C" fn c_nearby_look(out: *mut c_char, n: c_int) -> c_int {
+        let s = guard(super::nearby_look, String::new());
+        // SAFETY: as above.
+        unsafe { put(&s, out, n) };
+        1
+    }
+
+    unsafe extern "C" fn c_nearby_pick(id: *const c_char) {
+        if !id.is_null() {
+            // SAFETY: Perihelion passes a NUL-terminated id.
+            let id = unsafe { CStr::from_ptr(id) }.to_string_lossy();
+            guard(|| super::nearby_pick(&id), ());
+        }
+    }
+
+    unsafe extern "C" fn c_nearby_answer(yes: c_int, words: *const c_char) {
+        if !words.is_null() {
+            // SAFETY: Perihelion passes NUL-terminated words.
+            let words = unsafe { CStr::from_ptr(words) }.to_string_lossy();
+            guard(|| super::nearby_answer(yes != 0, &words), ());
+        }
+    }
+
+    unsafe extern "C" fn c_nearby_stop() {
+        guard(super::nearby_stop, ());
+    }
+
+    /// The table to register with Perihelion's `rsx_host_ui_set_nearby`.
+    #[must_use]
+    pub const fn nearby_api() -> &'static CNearby {
+        static API: CNearby = CNearby {
+            start: c_nearby_start,
+            look: c_nearby_look,
+            pick: c_nearby_pick,
+            answer: c_nearby_answer,
+            stop: c_nearby_stop,
+        };
+        &API
     }
 
     /// The table to register with Perihelion's `rsx_host_ui_set_sync`.

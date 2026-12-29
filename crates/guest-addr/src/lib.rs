@@ -102,12 +102,12 @@ impl Map {
 
     /// The number of addresses in the table.
     #[must_use]
-    pub fn len(&self) -> usize {
+    pub const fn len(&self) -> usize {
         self.table.len()
     }
 
     #[must_use]
-    pub fn is_empty(&self) -> bool {
+    pub const fn is_empty(&self) -> bool {
         self.table.is_empty()
     }
 

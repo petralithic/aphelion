@@ -200,6 +200,9 @@ impl Win {
         let (Some(w), Some(surface)) = (self.window.as_ref(), self.surface.as_mut()) else {
             return;
         };
+        // Also when nothing can be drawn: a minimised window on Windows is 0 x 0, and asking again at
+        // once kept a core busy for as long as the game ran. Its return is a resize, which draws.
+        self.dirty = false;
         let size = w.inner_size();
         let (Some(pw), Some(ph)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height))
         else {
@@ -225,7 +228,6 @@ impl Win {
             }
             let _ = buf.present();
         }
-        self.dirty = false;
         if !self.drawn {
             self.drawn = true;
             if std::env::var_os("APH_LAUNCHER_TIMES").is_some() {
@@ -461,6 +463,40 @@ impl ApplicationHandler<accesskit_winit::Event> for Win {
     }
 }
 
+/// What winit loads for X11, which a Wayland-only system may not have.
+#[cfg(target_os = "linux")]
+const X11_LIBRARIES: [&std::ffi::CStr; 5] = [
+    c"libX11.so.6",
+    c"libX11-xcb.so.1",
+    c"libXcursor.so.1",
+    c"libXi.so.6",
+    c"libxkbcommon-x11.so.0",
+];
+
+/// The X11 libraries this system does not have.
+#[cfg(target_os = "linux")]
+fn x11_missing() -> Vec<String> {
+    X11_LIBRARIES
+        .iter()
+        // SAFETY: a NUL-terminated name; the library stays loaded for winit.
+        .filter(|l| unsafe { libc::dlopen(l.as_ptr(), libc::RTLD_LAZY) }.is_null())
+        .map(|l| l.to_string_lossy().into_owned())
+        .collect()
+}
+
+/// What a window that ended with `error` says. Without X11 the launcher ran on Wayland, where the
+/// error can be the desktop's own ("Broken pipe" when the compositor of WSL dies): X11 avoids it.
+#[cfg(any(target_os = "linux", test))]
+fn window_ended(error: &str, missing: &[String]) -> String {
+    if missing.is_empty() {
+        return error.to_owned();
+    }
+    format!(
+        "The launcher window closed: {error}\n\nThe connection to the Wayland desktop may have broken. The launcher can use X11 instead when this is installed: {}\nOn Debian and Ubuntu: sudo apt install libx11-6 libx11-xcb1 libxcursor1 libxi6 libxkbcommon-x11-0",
+        missing.join(", ")
+    )
+}
+
 /// Linux: X11 (`XWayland` on a Wayland desktop) can be used. It is preferred because winit's
 /// Wayland windows take no dropped files and can't come back by themselves when the game ends.
 /// Checked first, as winit makes only one event loop per process and can't try again.
@@ -473,17 +509,7 @@ fn x11_answers() -> bool {
     else {
         return false;
     };
-    // What winit loads for X11, which a Wayland-only system may not have.
-    [
-        c"libX11.so.6",
-        c"libX11-xcb.so.1",
-        c"libXcursor.so.1",
-        c"libXi.so.6",
-        c"libxkbcommon-x11.so.0",
-    ]
-    .iter()
-    // SAFETY: a NUL-terminated name; the library stays loaded for winit.
-    .all(|l| !unsafe { libc::dlopen(l.as_ptr(), libc::RTLD_LAZY) }.is_null())
+    x11_missing().is_empty()
         && std::os::unix::net::UnixStream::connect(format!("/tmp/.X11-unix/X{n}")).is_ok()
 }
 
@@ -532,9 +558,26 @@ pub fn run(app: App) -> Result<bool, String> {
         drawn: false,
         frames: 0,
     };
+    #[cfg(target_os = "linux")]
+    el.run_app(&mut w)
+        .map_err(|e| window_ended(&e.to_string(), &x11_missing()))?;
+    #[cfg(not(target_os = "linux"))]
     el.run_app(&mut w).map_err(|e| e.to_string())?;
     if std::env::var_os("APH_LAUNCHER_TIMES").is_some() {
         eprintln!("frames drawn: {}", w.frames);
     }
     Ok(w.app.up.restart)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::window_ended;
+
+    #[test]
+    fn a_broken_wayland_window_names_what_x11_needs() {
+        let e = "Exit Failure: 1";
+        assert_eq!(window_ended(e, &[]), e);
+        let m = window_ended(e, &["libxkbcommon-x11.so.0".to_owned()]);
+        assert!(m.contains(e) && m.contains("libxkbcommon-x11.so.0"));
+    }
 }

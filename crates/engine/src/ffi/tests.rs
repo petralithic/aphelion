@@ -9,6 +9,15 @@ impl Mfc for Nop {
     fn wait_all(&mut self, _: u32) {}
 }
 
+impl LockMfc for Nop {
+    fn clock(&mut self) -> u32 {
+        0
+    }
+    fn atomic_stat(&mut self) -> u32 {
+        1
+    }
+}
+
 static PROBE: Kernel = Kernel::new("probe", "APH_TEST_PROBE", KEPT, |ls, gpr, mfc| {
     let [ea, size, c, _] = gpr[3];
     mfc.dma(ls, 0, ea, size, 0, c);

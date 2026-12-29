@@ -689,7 +689,7 @@ pub fn path(ls: *mut u8, r: &mut Regs, delta: u32) -> bool {
     true
 }
 
-#[cfg(all(test, target_arch = "aarch64"))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::jobs::spu_ops::{Loose, Rng, in_spu_float_mode};

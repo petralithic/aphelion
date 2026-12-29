@@ -25,6 +25,7 @@ class RecompActivity : SDLActivity() {
     private var companion: dev.aphelion.acit.Companion? = null
     private var resumed = false
     private var safe: IntArray? = null
+    private var cutouts = arrayOf(Rect(), Rect())
     private var previousDisplayModeId: Int? = null
 
     /** The game's program from the player's game file; null when it is inside this app. */
@@ -61,6 +62,7 @@ class RecompActivity : SDLActivity() {
         val decor = window.decorView
         decor.setOnApplyWindowInsetsListener { v, ins ->
             safe = SafeArea.of(ins, 0.35f, 0.35f)
+            cutouts = SafeArea.sides(ins)
             pushSafeInset(v)
             v.onApplyWindowInsets(ins)
         }
@@ -127,6 +129,12 @@ class RecompActivity : SDLActivity() {
         if (w <= 0 || h <= 0) return   /* before the first layout: the layout listener sends it */
         try {
             NativeBridge.setSafeInset(s[0].toFloat() / w, s[1].toFloat() / h)
+            /* The touch controls move clear of a camera at the side. Turned the other way up, the
+             * phone has it at the other side, and the insets change with it. */
+            val (l, r) = cutouts
+            NativeBridge.setCutouts(
+                if (l.isEmpty) 0f else l.right.toFloat() / w, l.top.toFloat() / h, l.bottom.toFloat() / h,
+                if (r.isEmpty) 0f else (w - r.left).toFloat() / w, r.top.toFloat() / h, r.bottom.toFloat() / h)
         } catch (_: UnsatisfiedLinkError) { /* libmain not loaded: the counter stays at the corner */ }
     }
 

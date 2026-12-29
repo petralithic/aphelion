@@ -299,48 +299,6 @@ pub fn sheds(key: &str, display_hz: i32, variable_refresh: bool) -> bool {
     SHED.iter().take(n).any(|k| *k == key)
 }
 
-/// Whether this device starts in Automatic when the frame rate is unset: Android, and Macs
-/// without a fan.
-#[must_use]
-pub fn auto_by_default() -> bool {
-    cfg!(target_os = "android") || fanless_mac()
-}
-
-/// A Mac without a fan, by its model id: the Apple silicon MacBook Airs.
-#[must_use]
-pub fn fanless_model(model: &str) -> bool {
-    model.starts_with("MacBookAir10,")
-        || [
-            "Mac14,2", "Mac14,15", "Mac15,12", "Mac15,13", "Mac16,12", "Mac16,13",
-        ]
-        .contains(&model)
-}
-
-#[cfg(target_os = "macos")]
-fn fanless_mac() -> bool {
-    static F: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *F.get_or_init(|| {
-        let mut buf = [0u8; 64];
-        let mut n = buf.len();
-        // SAFETY: a sysctl read into a buffer of `n` bytes, which it updates.
-        let r = unsafe {
-            libc::sysctlbyname(
-                c"hw.model".as_ptr(),
-                buf.as_mut_ptr().cast(),
-                &raw mut n,
-                std::ptr::null_mut(),
-                0,
-            )
-        };
-        r == 0 && fanless_model(std::str::from_utf8(&buf[..n.saturating_sub(1)]).unwrap_or(""))
-    })
-}
-
-#[cfg(not(target_os = "macos"))]
-const fn fanless_mac() -> bool {
-    false
-}
-
 /// The system's state now: `APH_THERMAL_FORCE` when set, else the platform's (low-power mode
 /// counts as at least fair on a Mac). Nominal where neither says.
 fn read_state() -> Thermal {
@@ -591,14 +549,6 @@ mod tests {
         assert_eq!(Thermal::from_android(5), Thermal::Critical);
         assert_eq!(Thermal::parse(" Critical "), Some(Thermal::Critical));
         assert_eq!(Thermal::parse("warm"), None);
-    }
-
-    #[test]
-    fn fanless_models() {
-        assert!(fanless_model("MacBookAir10,1"));
-        assert!(fanless_model("Mac14,2"));
-        assert!(!fanless_model("Mac14,7"), "a 13-inch MacBook Pro has a fan");
-        assert!(!fanless_model("MacBookAir7,2"), "Intel Airs have one");
     }
 
     #[test]

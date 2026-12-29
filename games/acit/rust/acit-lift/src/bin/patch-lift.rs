@@ -2690,10 +2690,10 @@ fn run() -> Result<()> {
         }
         // The last step of a lift, on its own: nothing can match the lifter's text after it.
         Some("--locals") => {
-            let [_, recomp] = args.as_slice() else {
-                return Err("usage: patch-lift --locals RECOMP_DIR".into());
+            let [_, recomp, profile] = args.as_slice() else {
+                return Err("usage: patch-lift --locals RECOMP_DIR PROFILE_ID".into());
             };
-            return acit_lift::reg_locals::apply(Path::new(recomp), &root);
+            return acit_lift::reg_locals::apply(Path::new(recomp), &root, profile);
         }
         Some("--apply-update-hooks") => {
             if args.len() != 3 {

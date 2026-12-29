@@ -30,7 +30,7 @@ pub fn home(a: &mut App) {
     let set = get_ui::steps(a);
     let (done, of) = set.count();
     let next = home_next(a, &set, done, of);
-    let playing = a.game.is_some();
+    let playing = a.playing();
     let ready = set.ready();
     let shaders = ready && super::screens::shaders_offer(a);
     let update = a.up.ready && !playing;
@@ -117,6 +117,14 @@ fn home_next(a: &App, set: &Setup, done: usize, of: usize) -> Next {
             act: |_| {},
         };
     }
+    if a.playing() {
+        return Next {
+            word: "Playing".into(),
+            title: name,
+            lines: vec!["The game is open.".into()],
+            act: |_| {},
+        };
+    }
     if let Some(t) = &a.trouble {
         return Next {
             word: "Try\nagain".into(),
@@ -200,7 +208,7 @@ fn home_next(a: &App, set: &Setup, done: usize, of: usize) -> Next {
 
 const FIRST_PLAY: &str = "The first start prepares the game's graphics at the title screen. Give it a few minutes; later starts are quick.";
 
-const BUILD_IS: &str = "The build turns your files into a program for this computer. It happens once: about 10 minutes on a fast computer, maybe an hour or more on an older one, with about 7 GB of free space. You can stop it and carry on later.";
+const BUILD_IS: &str = "The build turns your files into a program for this computer. It happens once: a few minutes on a fast computer, maybe half an hour on an older one, with about 6 GB of free space. You can stop it and carry on later.";
 
 fn last_saved(s: &Store) -> Option<String> {
     s.save_slots()
@@ -257,9 +265,15 @@ const fn about(s: Step) -> &'static str {
         Step::Game => {
             "Your own copy of the USA disc: a disc image (.iso) with its key file, a .zip, or the folder you dumped."
         }
-        Step::Update => "The folder BCUS98124, which the update installs into.",
-        Step::Program => "EBOOT.elf, made from the update's EBOOT.BIN with RPCS3.",
-        Step::Library => "libsre.prx, from the PS3's system software.",
+        Step::Update => {
+            "The update as Sony sends it, a .pkg file. The folder it installs into, BCUS98124, works too."
+        }
+        Step::Program => {
+            "It is in the update's .pkg. Or add EBOOT.elf, if you have decrypted it already."
+        }
+        Step::Library => {
+            "Part of the PS3's system software: PS3UPDAT.PUP, from the PS3_UPDATE folder of your disc."
+        }
         // It says more than one thing (get_ui.rs).
         Step::Files => "",
         Step::SystemTools if cfg!(target_os = "macos") => {
@@ -470,7 +484,16 @@ fn step_buttons(
             v
         }
         Step::Update => vec![
-            pill(if done { "Replace" } else { "Choose the folder" }, |a| {
+            pill(if done { "Replace" } else { "Choose a file" }, |a| {
+                if let Some(p) = pick_open_file(
+                    "Choose the update's .pkg, or a .zip of its folder",
+                    "Update 1.20",
+                    &["pkg", "zip"],
+                ) {
+                    add_files(a, vec![p]);
+                }
+            }),
+            pill("Choose a folder", |a| {
                 if let Some(p) = pick_folder("Choose the update's folder, BCUS98124") {
                     add_files(a, vec![p]);
                 }
@@ -478,19 +501,24 @@ fn step_buttons(
             how(),
         ],
         Step::Program => vec![
-            pill(if done { "Replace" } else { "Choose EBOOT.elf" }, |a| {
-                if let Some(p) = pick_open_file("Choose EBOOT.elf", "PS3 program", &["elf", "bin"])
-                {
+            pill(if done { "Replace" } else { "Choose a file" }, |a| {
+                if let Some(p) = pick_open_file(
+                    "Choose the update's .pkg, or its EBOOT.elf",
+                    "Update 1.20",
+                    &["pkg", "elf", "bin"],
+                ) {
                     add_files(a, vec![p]);
                 }
             }),
             how(),
         ],
         Step::Library => vec![
-            pill(if done { "Replace" } else { "Choose libsre.prx" }, |a| {
-                if let Some(p) =
-                    pick_open_file("Choose libsre.prx", "PS3 system file", &["prx", "sprx"])
-                {
+            pill(if done { "Replace" } else { "Choose a file" }, |a| {
+                if let Some(p) = pick_open_file(
+                    "Choose PS3UPDAT.PUP from your disc, or libsre",
+                    "PS3 system software",
+                    &["pup", "prx", "sprx"],
+                ) {
                     add_files(a, vec![p]);
                 }
             }),
@@ -532,19 +560,18 @@ fn how_to(a: &mut App, step: Step) {
         ],
         Step::Update => &[
             "Update 1.20 is the last one the game got. Your PS3 downloads it the first time you start the game online.",
-            "With RPCS3: File > Install Packages, and choose the update's .pkg. RPCS3 puts it in dev_hdd0/game/BCUS98124, inside its own folder.",
-            "From a PS3: copy the same folder, dev_hdd0/game/BCUS98124.",
-            "Add that BCUS98124 folder here. It is copied, so you can delete it afterwards.",
+            "Add it as it comes from Sony: one .pkg file of 14.6 MB, whose name ends in A0120-V0101-PE.pkg. Aphelion opens it here, with keys it reads from the public source code of RPCS3, the PS3 emulator, on GitHub. So it still needs a connection for a moment.",
+            "The folder it installs into works too: dev_hdd0/game/BCUS98124, from a PS3 or from RPCS3.",
+            "Either is copied, so you can delete yours afterwards.",
         ],
         Step::Program => &[
-            "The update's program is EBOOT.BIN, in the USRDIR folder of BCUS98124. It is encrypted, and RPCS3 can decrypt it.",
-            "In RPCS3: Utilities > Decrypt PS3 Binaries, and choose that EBOOT.BIN. RPCS3 writes EBOOT.elf beside it.",
-            "Add that EBOOT.elf here. The disc has an EBOOT.BIN too, and that one doesn't work: it has to be the update's.",
+            "The update's program is in the update itself. Add the update's .pkg, or the BCUS98124 folder with everything in it, and Aphelion opens the program too.",
+            "If you have decrypted it already, as EBOOT.elf, add that. The disc has a program of its own, and that one doesn't work: it has to be the update's.",
         ],
         Step::Library => &[
-            "libsre is part of the PS3's system software, which RPCS3 installs: File > Install Firmware, with the file PlayStation offers on its support pages.",
-            "In RPCS3: Utilities > Decrypt PS3 Binaries, and choose dev_flash/sys/external/libsre.sprx in RPCS3's folder. It writes libsre.prx beside it.",
-            "Add that libsre.prx here.",
+            "It is in the PS3's system software, and your disc has the right version of that, 3.01: the file PS3UPDAT.PUP in the disc's PS3_UPDATE folder. Add that file, or the whole disc's .iso, and Aphelion takes out what it needs.",
+            "The newer one PlayStation offers on its support pages doesn't work.",
+            "If you have libsre.prx already, decrypted, add that.",
         ],
         Step::Files | Step::SystemTools | Step::Build => &[],
     };
@@ -573,7 +600,7 @@ fn pick_files(a: &mut App) {
 /// Everything a drop or a dialog brought: looked through, then put where it belongs. The big
 /// copy (a disc image or a .zip) comes last, on the Working screen.
 pub fn add_files(a: &mut App, files: Vec<PathBuf>) {
-    if a.game.is_some() {
+    if a.playing() {
         a.message("Add files", "Close the game first.");
         return;
     }
@@ -607,6 +634,18 @@ pub fn add_files(a: &mut App, files: Vec<PathBuf>) {
                 });
             }
             get_ui::files_added(a, found.system.clone());
+            // Sony's own files need nothing more from the player: they are opened now, or once the game
+            // is there. A disc's software waits for its button unless this is the by-hand list, which has
+            // none.
+            let by_hand = a.get.by_hand && found.system.is_some();
+            let opens = (found.package.is_some() || found.update.is_some() || found.update_zip.is_some())
+                && get_ui::can_open(a);
+            if opens || by_hand {
+                a.get.by_hand = false;
+                let said = std::mem::take(&mut a.added);
+                get_ui::start(a);
+                a.added = said;
+            }
             if found.is_empty() && a.added.is_empty() {
                 a.added
                     .push("There was nothing in there that set up needs.".into());
@@ -685,6 +724,9 @@ fn put_in_place(s: &mut Store, f: &Found, p: &Progress) -> Vec<Said> {
     if let Some(l) = &f.library {
         note("the PS3 system file", build_step::add_libsre(s, l));
     }
+    if let Some(pkg) = f.package.as_ref().filter(|_| !s.update_ready()) {
+        note("Sony's update file", get_ui::give(s, pkg));
+    }
     let mut said = Vec::new();
     if let Some((last, first)) = good.split_last() {
         said.push(
@@ -703,7 +745,7 @@ fn put_in_place(s: &mut Store, f: &Found, p: &Progress) -> Vec<Said> {
 /// Copies the game in from `source` (a disc image or a .zip), or carries on a stopped copy.
 /// An encrypted image tries every key added so far.
 pub fn import_game(a: &mut App, source: PathBuf) {
-    if a.game.is_some() {
+    if a.playing() {
         a.message("Copying the game", "Close the game first.");
         return;
     }
@@ -782,6 +824,57 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         a.added.iter().map(|s| s.text.as_str()).collect()
+    }
+
+    /// A launcher opened while a game runs that another one started: Stop the game ends it, and
+    /// Play comes back by itself.
+    #[cfg(unix)]
+    #[test]
+    fn a_reopened_launcher_stops_the_game_and_sees_it_end() {
+        let _one = crate::playing::ONE_GAME.lock();
+        let t = std::env::temp_dir().join(format!("aph-elsewhere-{}", std::process::id()));
+        let mut a = app(&t);
+        let dir = a.s().builds_dir().join("v200-u120");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(a.s().data()).unwrap();
+        // This test's own program stands in for the game, asked for a test that only sleeps.
+        let exe = dir.join("acit");
+        std::fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
+        let mut c = std::process::Command::new(&exe);
+        c.args(["--exact", "app::setup_ui::tests::sleeps", "--ignored"])
+            .stdout(std::process::Stdio::null());
+        let held = crate::playing::hold(&a.s().playing_lock(), &mut c)
+            .unwrap()
+            .expect("nobody plays");
+        let mut game = c.spawn().unwrap();
+        drop(held);
+
+        let settle = |a: &mut App| {
+            std::thread::sleep(std::time::Duration::from_millis(1100));
+            a.tick();
+        };
+        a.go(home);
+        settle(&mut a);
+        assert!(a.playing() && a.scr.items.iter().any(|i| i.label == "Playing"));
+        a.stop_game();
+        let yes = a.ov.on_yes.take().expect("asks first");
+        yes(&mut a);
+        assert!(!game.wait().unwrap().success(), "it was ended");
+        settle(&mut a);
+        assert!(!a.playing());
+        assert!(
+            a.scr
+                .items
+                .iter()
+                .all(|i| i.label != "Playing" && i.label != "Stop the game")
+        );
+        std::fs::remove_dir_all(&t).unwrap();
+    }
+
+    #[test]
+    #[ignore = "stands in for the game"]
+    fn sleeps() {
+        std::thread::sleep(std::time::Duration::from_secs(60));
     }
 
     #[test]

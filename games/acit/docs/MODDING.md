@@ -75,12 +75,12 @@ host.hook(0x0050_A83C, my_hook, &ORIGINAL)?;
 - `find_function(addr)` returns the game's own code for a function. You can call it from inside a hook to run another guest function on the hook's registers. It changes those registers, so save the ones you need first.
 - Panics never reach the game. A mod whose `init` panics is taken out, and a frame or level callback that panics skips that frame's remaining callbacks. A hook is called straight from game code, so a panic there stops the game: don't panic in hooks.
 
-**Calls that skip a hook.** The compiler folds some small functions into their callers, and the calls it folded don't pass through the function's entry. On arm64 a hook on any function not on the list below is refused, since its callers may leave old values in registers it does not read. To make a function fully hookable, add it to [`game/mod_hookable.txt`](../game/mod_hookable.txt). The next build then never folds that function, so every call is seen. Functions already on that list:
+**Calls that skip a hook.** The compiler folds some small functions into their callers, and the calls it folded don't pass through the function's entry. On arm64 a hook on any function not on the list below is refused, since its callers may leave old values in registers it does not read. To make a function fully hookable, add it to the list of the game's version, [`versions/BCUS98124-1.20-mod-hookable.txt`](../versions/BCUS98124-1.20-mod-hookable.txt) for update 1.20. The next build then never folds that function, so every call is seen. Functions already on that list:
 
-| Address | What it is |
-|---|---|
-| `0x0050A83C` | `luaD_throw`: a Lua error is raised |
-| `0x0029A4F4` | Stores the current level id |
+| Update 1.20 | USA disc | What it is |
+|---|---|---|
+| `0x0050B0DC` | `0x0050A83C` | `luaD_throw`: a Lua error is raised |
+| `0x0029A57C` | `0x0029A4F4` | Stores the current level id |
 
 ### Memory
 

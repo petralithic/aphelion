@@ -255,10 +255,17 @@ pub(super) const MAX_PARTS: u32 = 256;
 /// The box test from its entry: r3 as the lifted function returns it, the rest of the
 /// registers untouched. False: not taken (too many sub-parts); the lifted function runs.
 pub fn test(ls: &Ls, r: &mut Regs, f: Fpu) -> bool {
-    let (p3, p4, p5, p6, list, n) = (r[3][0], r[4][0], r[5][0], r[6][0], r[7][0], r[8][0]);
-    if n > MAX_PARTS {
+    if r[8][0] > MAX_PARTS {
         return false;
     }
+    let whole = [r[5][0], r[6][0]];
+    r[3] = parts(ls, f, r[3][0], r[4][0], whole, r[7][0], r[8][0]);
+    true
+}
+
+/// The box test: the planes at `p3`, the matrix at `p4`, the whole instance's box (its centre and
+/// half extents, or none at 0) and the `n` sub-parts' at `list`. What the function leaves in r3.
+pub fn parts(ls: &Ls, f: Fpu, p3: u32, p4: u32, [p5, p6]: [u32; 2], list: u32, n: u32) -> W {
     let q = |a: u32| ls.q(a).0;
     let rows = |a: u32| std::array::from_fn(|i| q(a.wrapping_add(0x10 * i as u32)));
     let c = Frame {
@@ -271,13 +278,11 @@ pub fn test(ls: &Ls, r: &mut Regs, f: Fpu) -> bool {
     let fast = false;
     if p5 != 0 {
         if !pass(f, fast, &c, q(p5), q(p6)) {
-            r[3] = [0; 4];
-            return true;
+            return [0; 4];
         }
         if list == 0 {
             // 0x534: andi 255, rotqmbyi -4.
-            r[3] = [0, 1, 0, 0];
-            return true;
+            return [0, 1, 0, 0];
         }
     }
     // 0x548: the sub-parts, a bit each. What a part ors in at bit 64 + i depends only on
@@ -298,8 +303,7 @@ pub fn test(ls: &Ls, r: &mut Regs, f: Fpu) -> bool {
         let r56 = shlqbi(shlqbybi(r59, r58), r58);
         r38 = std::array::from_fn(|k| r38[k] | r56[k]);
     }
-    r[3] = r38;
-    true
+    r38
 }
 
 /// [`test`] with the calling thread's float mode, for the FFI layer.

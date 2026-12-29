@@ -599,7 +599,7 @@ fn confirm_android(a: &mut App) {
     };
     a.confirm(
         "Make the game file for Android?",
-        "This makes one file for Aphelion on your phone (64-bit phones) from your own copy of the game. The first time it downloads Google's Android compiler. It takes from ten minutes to a few hours.",
+        "This makes one file for Aphelion on your phone (64-bit phones) from your own copy of the game. The first time it downloads Google's Android compiler. It takes from a few minutes to an hour.",
         "Make it",
         move |a| {
             let aph = aph.clone();
@@ -619,7 +619,7 @@ fn confirm_android(a: &mut App) {
 
 /// The checks every build starts with; the aphelion command when they pass.
 fn ready(a: &mut App, title: &str) -> Option<PathBuf> {
-    if a.game.is_some() {
+    if a.playing() {
         a.message(title, "Close the game first.");
         return None;
     }

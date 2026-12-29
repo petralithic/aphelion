@@ -63,6 +63,31 @@ pub fn stage(source: &mut dyn Read, directory: &Path) -> Result<(PathBuf, String
     result
 }
 
+/// `name` is a pending file of [`stage`]: a copy that was cut short, once nothing is staging.
+pub(crate) fn is_staged(name: &std::ffi::OsStr) -> bool {
+    let name = name.to_string_lossy();
+    name.starts_with(".eboot-") && name.ends_with(".pending")
+}
+
+/// `path` is update 1.20's decrypted program, byte for byte.
+#[must_use]
+pub fn is_known(path: &Path) -> bool {
+    is(path, KNOWN_SHA256)
+}
+
+/// `path` is the program with this SHA-256 (lowercase hex).
+#[must_use]
+pub fn is(path: &Path, sha256: &str) -> bool {
+    let right_size = fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() <= MAX_BYTES);
+    right_size
+        && fs::read(path).is_ok_and(|bytes| {
+            let hash = Sha256::digest(&bytes);
+            hash.iter()
+                .zip(sha256.as_bytes().as_chunks::<2>().0)
+                .all(|(b, hex)| format!("{b:02x}").as_bytes() == hex)
+        })
+}
+
 pub fn validate(path: &Path) -> Result<()> {
     let data = fs::read(path)?;
     validate_bytes(&data)

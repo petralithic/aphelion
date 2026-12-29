@@ -482,8 +482,10 @@ fn lift(
     println!("== 1/5 Loader");
     let loaded = perihelion_compiler::tools::ppu_loader::run(elf, &l.out)?;
     println!(
-        "   {} functions, {} firmware imports",
-        loaded.functions, loaded.imports
+        "   {} functions, {} firmware imports, {} KB of data after the code left out",
+        loaded.functions,
+        loaded.imports,
+        loaded.data_after_code / 1024
     );
     let base = elf
         .file_stem()
@@ -599,7 +601,7 @@ fn lift(
     }
     run(&mut patch())?;
     // Last: the hook recipes match the lifter's own text.
-    run(tool("patch-lift").arg("--locals").arg(&ppu))?;
+    run(tool("patch-lift").arg("--locals").arg(&ppu).arg(profile))?;
 
     // Prune obsolete compiler inputs, then publish the patched sources without touching files
     // CMake can reuse. Each published folder against its own staging folder.

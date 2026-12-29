@@ -1,5 +1,6 @@
 package dev.aphelion.acit
 
+import android.graphics.Rect
 import android.os.Build
 import android.view.RoundedCorner
 import android.view.WindowInsets
@@ -30,5 +31,11 @@ internal object SafeArea {
             l = max(l, s); r = max(r, s); t = max(t, e); b = max(b, e)
         }
         return intArrayOf(l, t, r, b)
+    }
+
+    /** The cutout at the left and at the right side, in pixels of the window; empty where there is none. */
+    fun sides(ins: WindowInsets): Array<Rect> {
+        val c = ins.displayCutout ?: return arrayOf(Rect(), Rect())
+        return arrayOf(c.boundingRectLeft, c.boundingRectRight)
     }
 }

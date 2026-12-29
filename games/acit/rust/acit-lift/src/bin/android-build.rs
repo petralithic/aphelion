@@ -39,7 +39,8 @@
 //!   --update DIR      the player's update 1.20 (PARAM.SFO and EBOOT.ELF): both go into the APK,
 //!                     so the phone needs no import of it. Such an APK is for its owner only and
 //!                     says so in its name. An APK to upload or share is made without this.
-//!   --files-lib FILE  a prebuilt libaphelion_files.so (a release kit's) instead of cargo
+//!   --files-lib FILE  a prebuilt libaphelion_files.so (a release kit's) instead of cargo, with
+//!                     libaphelion_update.so beside it when the kit has one
 //!   --sdk DIR         Android SDK (default: ANDROID_HOME, else the usual per-OS place)
 //!   --ndk DIR         Android NDK (default: ANDROID_NDK_HOME, else the newest under SDK/ndk)
 //!   --state DIR       native objects and Gradle state (default: ROOT/build-android)
@@ -72,6 +73,9 @@ use std::process::{Command, ExitCode};
 type Result<T> = std::result::Result<T, String>;
 
 const RUNTIME_REPO: &str = "petralithic/perihelion";
+/// The launcher's own libraries in the APK.
+const FILES_LIB: &str = "libaphelion_files.so";
+const UPDATE_LIB: &str = "libaphelion_update.so";
 /// The runtime's folder in the Perihelion checkout; the Android patch's paths are relative to it.
 const RUNTIME_SUBDIR: &str = "ps3recomp";
 const ANDROID_PATCH: &str = "patches/ps3recomp-android.patch";
@@ -1110,46 +1114,60 @@ fn build(o: &Opts) -> Result<()> {
         let cxx = llvm.join("sysroot/usr/lib/aarch64-linux-android/libc++_shared.so");
         fs::copy(&cxx, jni.join("libc++_shared.so"))
             .map_err(|e| format!("{}: {e}", cxx.display()))?;
-        // The launcher's game-file formats (crates/game-files) as libaphelion_files.so, over JNI:
-        // linked by the NDK's clang for API 29, with 16 KB pages like the rest of the APK.
+        // The launcher's own libraries, over JNI: the game-file formats (crates/game-files) and
+        // the download of update 1.20 (crates/get-update). Linked by the NDK's clang for API 29,
+        // with 16 KB pages like the rest of the APK.
         let repo = root.join("../..");
         let clang = llvm.join("bin").join(if cfg!(windows) {
             "aarch64-linux-android29-clang.cmd"
         } else {
             "aarch64-linux-android29-clang"
         });
-        let files_lib = if let Some(f) = &o.files_lib {
-            f.clone()
+        let libs = if let Some(f) = &o.files_lib {
+            // A kit made before the second one has no such file: the app then asks for the
+            // update's files, as it did.
+            vec![f.clone(), f.with_file_name(UPDATE_LIB)]
         } else {
-            run(Command::new("cargo")
-                .current_dir(&repo)
-                .args([
-                    "build",
-                    "--release",
-                    "-p",
-                    "aphelion-game-files",
-                    "--features",
-                    "android-jni",
-                    "--target",
-                    "aarch64-linux-android",
-                ])
-                .env("CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER", &clang)
-                // Save sync's iroh (TLS through ring) compiles C for the target.
-                .env("CC_aarch64_linux_android", &clang)
-                .env("AR_aarch64_linux_android", llvm.join("bin").join("llvm-ar"))
-                .env(
-                    "CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS",
-                    "-C link-arg=-Wl,-z,max-page-size=16384",
-                ))?;
-            env::var_os("CARGO_TARGET_DIR")
-                .map_or_else(|| repo.join("target"), PathBuf::from)
-                .join("aarch64-linux-android/release/libaphelion_files.so")
+            let mut made = Vec::new();
+            for (package, lib) in [
+                ("aphelion-game-files", FILES_LIB),
+                ("aphelion-get-update", UPDATE_LIB),
+            ] {
+                run(Command::new("cargo")
+                    .current_dir(&repo)
+                    .args(["build", "--release", "-p", package])
+                    .args(["--features", "android-jni"])
+                    .args(["--target", "aarch64-linux-android"])
+                    .env("CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER", &clang)
+                    // Both have TLS through ring, which compiles C for the target.
+                    .env("CC_aarch64_linux_android", &clang)
+                    .env("AR_aarch64_linux_android", llvm.join("bin").join("llvm-ar"))
+                    .env(
+                        "CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS",
+                        "-C link-arg=-Wl,-z,max-page-size=16384",
+                    ))?;
+                made.push(
+                    env::var_os("CARGO_TARGET_DIR")
+                        .map_or_else(|| repo.join("target"), PathBuf::from)
+                        .join("aarch64-linux-android/release")
+                        .join(lib),
+                );
+            }
+            made
         };
-        run(Command::new(&strip)
-            .arg("--strip-unneeded")
-            .arg(&files_lib)
-            .arg("-o")
-            .arg(jni.join("libaphelion_files.so")))?;
+        for (from, to) in libs.iter().zip([FILES_LIB, UPDATE_LIB]) {
+            let to_apk = jni.join(to);
+            if to == UPDATE_LIB && !from.is_file() {
+                println!("No {UPDATE_LIB}: this app asks for update 1.20's files.");
+                let _ = fs::remove_file(&to_apk);
+                continue;
+            }
+            run(Command::new(&strip)
+                .arg("--strip-unneeded")
+                .arg(from)
+                .arg("-o")
+                .arg(&to_apk))?;
+        }
         // Debug symbols kept beside the APK, for crash addresses and profiles from a device.
         let symbols = artifacts.join("symbols").join(&version_name);
         fs::create_dir_all(&symbols).map_err(|e| format!("{}: {e}", symbols.display()))?;

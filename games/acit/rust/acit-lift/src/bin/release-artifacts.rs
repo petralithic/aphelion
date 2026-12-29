@@ -8,8 +8,9 @@
 //!    (fetched, depth 1) and the Windows build's pinned sources and prebuilt SDL DLLs, cloned
 //!    (APFS `cp -c`) from a tools/ that acit-lift's `setup` (Windows) already filled.
 //! 2. `package-macos --android-ndk NDK`: the macOS app and kit, with the iOS engine and the
-//!    Android kit. `android-build build --public-app`: the Android app, which holds nothing of the
-//!    game. `package-pc --target windows`, cross-built here. `package-pc --target linux`
+//!    Android kit. `aphelion build --android --without-update` from --game-data, once per phone
+//!    type: the Android apps, with the game's program built in and none of the disc's or the
+//!    update's files. `package-pc --target windows`, cross-built here. `package-pc --target linux`
 //!    in the OrbStack x86_64 Linux machine (the Linux launcher links the system's libudev). Both
 //!    take the Android kit from the macOS release in --out. Each
 //!    build is an agentq job where agentq is installed. Rust paths are remapped (`--remap-path-prefix`), so binaries name
@@ -34,6 +35,8 @@
 //!   --patterns FILE    personal-detail regexes, one per line (default APH_RELEASE_PATTERNS)
 //!   --android-keystore FILE  the key the Android app is signed with (default the release key
 //!                      under ~/Library/Application Support/Aphelion/android)
+//!   --game-data DIR    the disc's files and update 1.20, as the launcher's set-up takes them: the
+//!                      Android apps' program is made from it
 //!   --no-queue         run the builds directly (when already inside an agentq job)
 //!   --check-only       skip steps 1-2: checksums and checks on the archives already in --out
 //!   --dry-run          print the steps without running them
@@ -46,12 +49,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use acit_lift::Result;
-use acit_lift::package::{launcher_version, output, run, walk};
+use acit_lift::package::{launcher_version, output, players_own, run, walk};
 use regex::bytes::{Regex, RegexBuilder};
 use sha2::{Digest, Sha256};
 
 const USAGE: &str = "usage: release-artifacts COMMIT [--out DIR] [--only macos,android,windows,linux] \
-[--tools-from DIR] [--ndk DIR] [--vm NAME] [--linux-root DIR] [--keys FILE] [--patterns FILE] [--android-keystore FILE] [--no-queue] \
+[--tools-from DIR] [--ndk DIR] [--vm NAME] [--linux-root DIR] [--keys FILE] [--patterns FILE] [--android-keystore FILE] [--game-data DIR] [--no-queue] \
 [--check-only] [--dry-run]";
 
 /// PS3 binaries, packages, keys, disc images and the game's media, by extension.
@@ -108,6 +111,7 @@ struct Opts {
     keys: Option<PathBuf>,
     patterns: Option<PathBuf>,
     keystore: Option<PathBuf>,
+    game_data: Option<PathBuf>,
     queue: bool,
     check_only: bool,
     dry: bool,
@@ -130,6 +134,7 @@ fn parse() -> Result<Opts> {
         keys: None,
         patterns: env::var_os("APH_RELEASE_PATTERNS").map(PathBuf::from),
         keystore: None,
+        game_data: None,
         queue: true,
         check_only: false,
         dry: false,
@@ -149,6 +154,7 @@ fn parse() -> Result<Opts> {
             "--keys" => o.keys = Some(val()?.into()),
             "--patterns" => o.patterns = Some(val()?.into()),
             "--android-keystore" => o.keystore = Some(val()?.into()),
+            "--game-data" => o.game_data = Some(val()?.into()),
             "--only" => {
                 o.only = val()?
                     .split(',')
@@ -372,6 +378,109 @@ fn s(p: &Path) -> String {
 }
 
 /// The packaging steps for each platform in `--only`.
+/// The Android apps: one for every phone and two for newer chips, by the `APH_MARCH` each is
+/// compiled for. An app for a chip the phone doesn't have closes at once.
+const ANDROID_APPS: &[(&str, Option<&str>)] = &[
+    ("generic", None),
+    ("snapdragon", Some("armv8.6-a+fp16")),
+    ("mali-armv9", Some("armv9-a+fp16+i8mm+bf16")),
+];
+
+/// The launcher makes each app from `data` in a home of its own, without the update: the program
+/// is built in, and the player's own disc and update 1.20 are asked for on the phone.
+#[allow(clippy::too_many_arguments)]
+fn android(
+    o: &Opts,
+    label: &str,
+    repo: &Path,
+    wt: &Path,
+    out: &Path,
+    version: &str,
+    home: &str,
+    key: &Path,
+    data: &Path,
+) -> Result<()> {
+    let state = wt.join("target/android-home");
+    let apks = state.join("android");
+    if !o.dry {
+        fs::create_dir_all(&apks).map_err(|e| format!("{}: {e}", apks.display()))?;
+        // A link, so the key isn't copied into a build folder.
+        let link = apks.join("aphelion.keystore");
+        if fs::symlink_metadata(&link).is_ok() {
+            fs::remove_file(&link).map_err(|e| format!("{}: {e}", link.display()))?;
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(key, &link).map_err(|e| format!("{}: {e}", link.display()))?;
+        #[cfg(not(unix))]
+        fs::copy(key, &link).map_err(|e| format!("{}: {e}", link.display()))?;
+    }
+    let launcher = |march: Option<&str>, args: &[&str]| -> Vec<String> {
+        let mut a: Vec<String> = ["env", "-u", "APH_MARCH"].map(String::from).to_vec();
+        a.push(format!("RUSTFLAGS=--remap-path-prefix={home}=~"));
+        a.push(format!("CFLAGS=-ffile-prefix-map={home}=~"));
+        a.push(format!("CXXFLAGS=-ffile-prefix-map={home}=~"));
+        a.push(format!("CARGO_TARGET_DIR={}", s(&wt.join("target"))));
+        a.push(format!("APHELION_HOME={}", s(&state)));
+        a.extend(march.map(|m| format!("APH_MARCH={m}")));
+        a.extend(["cargo", "run", "--release", "--manifest-path"].map(String::from));
+        a.push(s(&wt.join("Cargo.toml")));
+        a.extend(["-p", "aphelion-launcher", "--bin", "aphelion", "--"].map(String::from));
+        a.extend(args.iter().map(ToString::to_string));
+        a
+    };
+    build(
+        o,
+        label,
+        repo,
+        &launcher(None, &["setup", "--game-data", &s(data)]),
+    )?;
+    for &(name, march) in ANDROID_APPS {
+        // CMake reads APH_MARCH only when it configures, and the last app is not this one.
+        let native = state.join("work/BCUS98124-1.20/android");
+        if !o.dry {
+            if native.exists() {
+                fs::remove_dir_all(&native).map_err(|e| format!("{}: {e}", native.display()))?;
+            }
+            for old in apks_in(&apks)? {
+                fs::remove_file(&old).map_err(|e| format!("{}: {e}", old.display()))?;
+            }
+        }
+        build(
+            o,
+            &format!("{label}-{name}"),
+            repo,
+            &launcher(
+                march,
+                &[
+                    "build",
+                    "--android",
+                    "--without-update",
+                    "--accept-android-sdk-license",
+                    "--kit",
+                    &s(wt),
+                ],
+            ),
+        )?;
+        if !o.dry {
+            let made = apks_in(&apks)?
+                .pop()
+                .ok_or_else(|| format!("the {name} build left no APK in {}", apks.display()))?;
+            let to = out.join(format!("Aphelion-{version}-android-{name}.apk"));
+            fs::copy(&made, &to).map_err(|e| format!("{}: {e}", to.display()))?;
+        }
+    }
+    Ok(())
+}
+
+fn apks_in(dir: &Path) -> Result<Vec<PathBuf>> {
+    Ok(fs::read_dir(dir)
+        .map_err(|e| format!("{}: {e}", dir.display()))?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "apk"))
+        .collect())
+}
+
 fn package(o: &Opts, repo: &Path, wt: &Path, out: &Path) -> Result<()> {
     let home = s(&home()?);
     let acit = wt.join("games/acit");
@@ -430,59 +539,20 @@ fn package(o: &Opts, repo: &Path, wt: &Path, out: &Path) -> Result<()> {
                 build(o, &label, repo, &a)?;
             }
             Platform::Android => {
-                let ndk = o
-                    .ndk
-                    .clone()
-                    .or_else(default_ndk)
-                    .ok_or("no Android NDK: pass --ndk or set ANDROID_NDK_HOME")?;
-                let key = o.keystore.clone().map_or_else(
-                    || {
-                        Ok::<_, String>(PathBuf::from(&home).join(
-                            "Library/Application Support/Aphelion/android/aphelion-release.keystore",
-                        ))
-                    },
-                    Ok,
-                )?;
-                // android-build would make a missing key, and the app's next version could then
-                // not install over this one.
+                let key = o.keystore.clone().unwrap_or_else(|| {
+                    PathBuf::from(&home).join(
+                        "Library/Application Support/Aphelion/android/aphelion-release.keystore",
+                    )
+                });
+                // The launcher would make a missing key, and the app's next version could then not
+                // install over this one.
                 if !o.dry && !key.is_file() {
                     return Err(format!("no signing key at {}", key.display()));
                 }
-                let state = wt.join("target/public-app");
-                let mut a = vec![
-                    "env".into(),
-                    remap.clone(),
-                    format!("CARGO_TARGET_DIR={}", s(&wt.join("target"))),
-                ];
-                a.extend(cargo_run("android-build"));
-                // Its pinned sources, when the macOS build of this run didn't fetch them.
-                let mut setup = a.clone();
-                setup.extend(["setup".into(), "--root".into(), s(&acit)]);
-                build(o, &label, repo, &setup)?;
-                a.extend([
-                    "build".into(),
-                    "--public-app".into(),
-                    "--root".into(),
-                    s(&acit),
-                ]);
-                a.extend(["--ndk".into(), s(&ndk), "--state".into(), s(&state)]);
-                a.extend(["--keystore".into(), s(&key)]);
-                // A few seconds of C: without the compiler cache, whose server can hang when another
-                // build stops it.
-                for lang in ["C", "CXX"] {
-                    a.extend(["-D".into(), format!("CMAKE_{lang}_COMPILER_LAUNCHER=")]);
-                }
-                build(o, &label, repo, &a)?;
-                if !o.dry {
-                    let made = fs::read_dir(state.join("artifacts"))
-                        .map_err(|e| e.to_string())?
-                        .flatten()
-                        .map(|e| e.path())
-                        .find(|p| p.extension().is_some_and(|x| x == "apk"))
-                        .ok_or("android-build left no APK")?;
-                    let to = out.join(format!("Aphelion-{version}-android.apk"));
-                    fs::copy(&made, &to).map_err(|e| format!("{}: {e}", to.display()))?;
-                }
+                let data = o.game_data.as_deref().ok_or(
+                    "the Android app has the game's program built in: pass --game-data with the disc's files and update 1.20",
+                )?;
+                android(o, &label, repo, wt, out, &version, &home, &key, data)?;
             }
             Platform::Windows => {
                 // zig's cargo-zigbuild and the compiler cache don't mix (win-kit runs).
@@ -685,6 +755,11 @@ impl Checks {
         if ext.is_some_and(|e| PS3_EXTENSIONS.contains(&e)) {
             bad.push(format!("{rel}: a PS3 file type"));
         }
+        if players_own(Path::new(rel), data) {
+            bad.push(format!(
+                "{rel}: a file of update 1.20, or a player's own iPhone app"
+            ));
+        }
         // A player's APK holds their game, and theirs only.
         if ext == Some("apk") || format!("/{lower}").contains("/assets/update/") {
             bad.push(format!("{rel}: a player's own Android build"));
@@ -764,23 +839,26 @@ fn check_archive(c: &Checks, archive: &Path, dir: &Path) -> Result<Vec<String>> 
     }
     let mut bad = check_tree(c, dir)?;
     if apk {
-        bad.extend(game_in_apk(dir));
+        bad.extend(android_app_problems(dir));
     }
     fs::remove_dir_all(dir).map_err(|e| e.to_string())?;
     Ok(bad)
 }
 
-/// What an unpacked Android app holds of the game: its program or the update.
-fn game_in_apk(dir: &Path) -> Vec<String> {
-    ["lib/arm64-v8a/libmain.so", "assets/update"]
-        .iter()
-        .filter(|p| dir.join(p).exists())
-        .map(|p| format!("{p}: part of the game, which a public app must not hold"))
-        .chain(
-            (!dir.join("assets/game-file.txt").is_file())
-                .then(|| "assets/game-file.txt is missing: not the public app".to_string()),
-        )
-        .collect()
+/// What is wrong with an unpacked Android app: it has the game's program built in, and nothing of
+/// the update or the disc, which are the player's own (AGENTS.md, owner, 2026-12-26).
+fn android_app_problems(dir: &Path) -> Vec<String> {
+    let mut bad = Vec::new();
+    if !dir.join("lib/arm64-v8a/libmain.so").is_file() {
+        bad.push("lib/arm64-v8a/libmain.so is missing: the game's program isn't built in".into());
+    }
+    if dir.join("assets/update").exists() {
+        bad.push("assets/update: the update's own files, which never ship".into());
+    }
+    if !dir.join("assets/LICENSE-MIT.txt").is_file() {
+        bad.push("assets/LICENSE-MIT.txt is missing: the MIT notices go with the app".into());
+    }
+    bad
 }
 
 /// The problems with every file and link under `dir`.
@@ -948,7 +1026,10 @@ mod tests {
         assert_eq!(c.file("x/a.bin", b"SCE\0....").len(), 1);
         assert!(c.file("kit/source/menu_keycaps.bin", be_elf).is_empty());
         assert_eq!(c.file("x/libsre.PRX", b"text").len(), 1);
-        assert_eq!(c.file("x/EBOOT.elf", le_elf).len(), 1);
+        // By its type and as the update's.
+        assert_eq!(c.file("x/EBOOT.elf", le_elf).len(), 2);
+        assert_eq!(c.file("x/ICON0.PNG", b"x").len(), 1);
+        assert_eq!(c.file("Aphelion.ipa", b"PK").len(), 1);
         assert_eq!(c.file("Aphelion-1.0-arm64.apk", b"PK").len(), 1);
         assert_eq!(c.file("kit/assets/update/other.bin", b"x").len(), 1);
     }
@@ -984,15 +1065,17 @@ mod tests {
     }
 
     #[test]
-    fn an_android_app_with_the_game_in_it_is_refused() {
-        let d = env::temp_dir().join(format!("public-apk-{}", std::process::id()));
+    fn an_android_app_has_the_program_and_not_the_update() {
+        let d = env::temp_dir().join(format!("android-app-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(d.join("assets")).unwrap();
-        assert_eq!(game_in_apk(&d).len(), 1);
-        fs::write(d.join("assets/game-file.txt"), "x").unwrap();
-        assert!(game_in_apk(&d).is_empty());
+        assert_eq!(android_app_problems(&d).len(), 2, "no program, no notices");
         fs::create_dir_all(d.join("lib/arm64-v8a")).unwrap();
         fs::write(d.join("lib/arm64-v8a/libmain.so"), "x").unwrap();
-        assert_eq!(game_in_apk(&d).len(), 1);
+        fs::write(d.join("assets/LICENSE-MIT.txt"), "x").unwrap();
+        assert!(android_app_problems(&d).is_empty());
+        fs::create_dir_all(d.join("assets/update")).unwrap();
+        assert_eq!(android_app_problems(&d).len(), 1);
         fs::remove_dir_all(&d).unwrap();
     }
 

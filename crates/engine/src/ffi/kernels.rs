@@ -1,5 +1,11 @@
 use super::*;
 
+use std::cell::UnsafeCell;
+
+use crate::jobs::broad_cmd::Contacts;
+use crate::jobs::contact_here::{self, Guest, Here};
+use crate::jobs::narrow_cmd::Ran;
+
 /// A recorded PUT: where it went and the bytes it wrote.
 pub(super) type Put = (u32, Vec<u8>);
 
@@ -56,39 +62,46 @@ impl Mfc for CtxMfc {
     }
 }
 
+impl LockMfc for CtxMfc {
+    fn atomic_stat(&mut self) -> u32 {
+        // SAFETY: as above.
+        unsafe { aph_spu_rdch(self.0, 27) }
+    }
+    fn clock(&mut self) -> u32 {
+        // SAFETY: as above.
+        unsafe { aph_spu_rdch(self.0, 8) }
+    }
+}
+
 /// The MFC with PUTs held back and recorded: the check mode's first run.
 ///
 /// Guest memory doesn't see the held-back PUTs, so a later GET of the same
 /// bytes in the same run (a group whose sphere an earlier group just put)
-/// would read stale data. Each GET is noted and, once its wait completes, the
-/// recorded PUTs issued before it that it overlaps are laid over what arrived,
-/// oldest first.
+/// would read stale data: the PUTs recorded so far that it overlaps are laid
+/// over what arrived, oldest first. The runtime moves data as a command is
+/// given, so this happens then too, and not at the wait for its tag: by then
+/// the job may have changed what it read.
 pub(super) struct Recording<'a> {
     inner: CtxMfc,
     puts: &'a mut Vec<Put>,
-    /// GETs not yet overlaid, as (lsa, ea, size, tag, PUTs issued before it) pieces.
-    gets: Vec<(u32, u32, u32, u32, usize)>,
     ls: *mut u8,
+    /// What the last lock-line command gave.
+    stat: u32,
+    /// Which of `puts` are lock lines.
+    lines: Vec<usize>,
 }
 
 impl Recording<'_> {
-    /// Overlays the GETs whose tag is in `mask` (the ones a wait just completed).
-    pub(super) fn overlay(&mut self, mask: u32) {
-        let (done, rest) = self
-            .gets
-            .drain(..)
-            .partition(|g| mask & (1 << (g.3 & 31)) != 0);
-        self.gets = rest;
-        for (lsa, ea, size, _, before) in done {
-            let end = ea.wrapping_add(size);
-            for (pea, bytes) in &self.puts[..before] {
-                let pend = pea.wrapping_add(bytes.len() as u32);
-                let (from, to) = (ea.max(*pea), end.min(pend));
-                for a in from..to {
-                    let at = (lsa.wrapping_add(a - ea) as usize) & (LS_SIZE - 1);
-                    // SAFETY: inside the context's local store (masked), on its own thread.
-                    unsafe { *self.ls.add(at) = bytes[(a - pea) as usize] };
-                }
+    /// Lays the PUTs so far over a GET of `size` bytes from `ea` to `lsa`.
+    pub(super) fn lay_over(&mut self, lsa: u32, ea: u32, size: u32) {
+        let end = ea.wrapping_add(size);
+        for (pea, bytes) in &*self.puts {
+            let pend = pea.wrapping_add(bytes.len() as u32);
+            let (from, to) = (ea.max(*pea), end.min(pend));
+            for a in from..to {
+                let at = (lsa.wrapping_add(a - ea) as usize) & (LS_SIZE - 1);
+                // SAFETY: inside the context's local store (masked), on its own thread.
+                unsafe { *self.ls.add(at) = bytes[(a - pea) as usize] };
             }
         }
     }
@@ -137,8 +150,25 @@ pub(crate) fn list_pieces(
 
 impl Mfc for Recording<'_> {
     fn dma(&mut self, ls: &Ls, lsa: u32, eal: u32, size: u32, tag: u32, c: u32) {
-        // GET and PUT in all their forms (barrier, fence, list); atomic and sync commands
-        // (bit 7) go through as they are.
+        match c {
+            // A line is there at once, with what this run wrote to it.
+            GETLLAR => {
+                self.inner.dma(ls, lsa, eal, size, tag, c);
+                self.stat = self.inner.atomic_stat();
+                self.lay_over(lsa, eal, 128);
+                return;
+            }
+            // Held back too, as if nobody else wanted the line: the lifted run writes it.
+            PUTLLC => {
+                self.lines.push(self.puts.len());
+                self.puts.push((eal, ls.bytes_at(lsa, 128)));
+                self.stat = 0;
+                return;
+            }
+            _ => {}
+        }
+        // GET and PUT in all their forms (barrier, fence, list); other atomic and sync
+        // commands (bit 7) go through as they are.
         let (get, put) = (c & 0xC0 == 0x40, c & 0xE0 == 0x20);
         let pieces = || match c & 4 {
             0 => vec![(lsa, eal, size)],
@@ -150,16 +180,24 @@ impl Mfc for Recording<'_> {
             }
             return;
         }
-        if get {
-            for (at, ea, n) in pieces() {
-                self.gets.push((at, ea, n, tag, self.puts.len()));
-            }
-        }
+        // A list can land on itself: its pieces are taken before anything moves.
+        let brought = if get { pieces() } else { Vec::new() };
         self.inner.dma(ls, lsa, eal, size, tag, c);
+        for (at, ea, n) in brought {
+            self.lay_over(at, ea, n);
+        }
     }
     fn wait_all(&mut self, mask: u32) {
         self.inner.wait_all(mask);
-        self.overlay(mask);
+    }
+}
+
+impl LockMfc for Recording<'_> {
+    fn clock(&mut self) -> u32 {
+        self.inner.clock()
+    }
+    fn atomic_stat(&mut self) -> u32 {
+        self.stat
     }
 }
 
@@ -185,11 +223,21 @@ pub(super) struct Kernel {
     /// The registers the caller relies on after the call, one bit each: what check mode
     /// compares.
     kept: u128,
+    /// The part of local store the kernel leaves as it was, for the entry registers: check mode
+    /// doesn't compare it.
+    dead: fn(&Regs) -> std::ops::Range<u32>,
+    /// A word that says how long the run took: its local store address, and where it is in the
+    /// last PUT. Check mode takes the lifted run's.
+    time: Option<(u32, usize)>,
+    /// Whether that word is in every PUT of a line instead: a job that times each thing it does.
+    each_timed: bool,
     // Statistics only: nothing else is ordered by them, so they're Relaxed, and a log line
     // may pair counts read a moment apart.
     checked: AtomicU64,
     different: AtomicU64,
-    run: fn(&mut Ls, &mut Regs, &mut dyn Mfc),
+    /// Check mode's runs that differ but can't be compared: another SPU changed a lock line.
+    raced: AtomicU64,
+    run: fn(&mut Ls, &mut Regs, &mut dyn LockMfc),
     /// The DMA guard windows this job's lanes last had, for the inline runner.
     pub(super) guard: GuardSlot,
 }
@@ -265,17 +313,21 @@ impl Kernel {
         name: &'static str,
         var: &'static str,
         kept: u128,
-        run: fn(&mut Ls, &mut Regs, &mut dyn Mfc),
+        run: fn(&mut Ls, &mut Regs, &mut dyn LockMfc),
     ) -> Self {
         Self {
             name,
             var,
             kept,
+            dead: |_| 0..0,
+            time: None,
+            each_timed: false,
             default: Mode::Native,
             lifted_when: || false,
             mode: OnceLock::new(),
             checked: AtomicU64::new(0),
             different: AtomicU64::new(0),
+            raced: AtomicU64::new(0),
             run,
             guard: GuardSlot::new(),
         }
@@ -283,10 +335,38 @@ impl Kernel {
 
     /// A kernel that runs only when its switch is `1` or `check`: one whose A/B hasn't
     /// settled yet.
-    #[allow(dead_code)] // none off by default now; kept for the next kernel under A/B
     pub(super) const fn off_by_default(mut self) -> Self {
         self.default = Mode::Lifted;
         self
+    }
+
+    /// For now, a kernel that is off by default on x86-64: there [`Fpu`] has no host form yet and
+    /// works its floats out with integers, which made the lifted code much quicker. To go once
+    /// [`Fpu`] has one and the kernel beats the lifted code there too.
+    pub(super) const fn lifted_on_x86(self) -> Self {
+        if cfg!(target_arch = "x86_64") {
+            self.off_by_default()
+        } else {
+            self
+        }
+    }
+
+    /// A kernel that doesn't write the lifted function's own stack frame.
+    pub(super) const fn without(mut self, dead: fn(&Regs) -> std::ops::Range<u32>) -> Self {
+        self.dead = dead;
+        self
+    }
+
+    /// A kernel that writes how long it took ([`Kernel::time`]).
+    pub(super) const fn timing(mut self, at: u32, in_last_put: usize) -> Self {
+        self.time = Some((at, in_last_put));
+        self
+    }
+
+    /// A kernel that writes how long each of its lines took, at `in_line` in the PUT.
+    pub(super) const fn timing_lines(mut self, at: u32, in_line: usize) -> Self {
+        self.each_timed = true;
+        self.timing(at, in_line)
     }
 
     /// A kernel that runs lifted whenever `when` returns true, read once with its switch.
@@ -313,7 +393,8 @@ impl Kernel {
 pub(super) static BOUNDS: Kernel =
     Kernel::new("aph-bounds", "APH_NATIVE_BOUNDS", KEPT, |ls, gpr, mfc| {
         moby_bounds::batch(ls, gpr, mfc, Fpu::current())
-    });
+    })
+    .lifted_on_x86();
 // The transform job also leaves its last tag status in r2. With `APH_INLINE_XFORM=check` the
 // queued job always runs the lifted code, so that check compares the Rust kernel (inline) with
 // the lifted SPU code rather than with itself.
@@ -329,7 +410,8 @@ pub(super) static XFORM: Kernel = Kernel::new(
 pub(super) static COLLIDE: Kernel =
     Kernel::new("aph-collide", "APH_NATIVE_COLLIDE", KEPT, |ls, gpr, mfc| {
         broad_static::query(ls, gpr, mfc, Fpu::current())
-    });
+    })
+    .lifted_on_x86();
 
 // The render-matrix job, like the transform job, leaves its last tag status in r2. On by
 // default since 2026-12-04: the main thread waits for moby prerender and then this job (a
@@ -341,16 +423,88 @@ pub(super) static MATS: Kernel = Kernel::new(
     "APH_NATIVE_MATS",
     KEPT | 0b100,
     |ls, gpr, mfc| render_mats::run(ls, gpr, mfc, Fpu::current()),
-);
+)
+.lifted_on_x86();
+
+/// Tie render, whole. `APH_NATIVE_TIE=0` runs it lifted, its hot loops included.
+pub(super) static TIE: Kernel = Kernel::new("aph-tie", "APH_NATIVE_TIE", KEPT, |ls, gpr, mfc| {
+    tie_render::run(ls, gpr, mfc, Fpu::current());
+})
+.without(|r| tie_render::dead(r[1][0]))
+.lifted_on_x86();
+
+/// Moby prerender, whole.
+pub(super) static PRERENDER: Kernel = Kernel::new(
+    "aph-prerender",
+    "APH_NATIVE_PRERENDER",
+    KEPT,
+    |ls, gpr, mfc| moby_prerender::run(ls, gpr, mfc, Fpu::current()),
+)
+.without(|r| moby_prerender::dead(r[1][0]))
+.lifted_on_x86();
+
+/// Vertex transform, whole.
+pub(super) static VTX: Kernel = Kernel::new("aph-vtx", "APH_NATIVE_VTX", KEPT, |ls, gpr, mfc| {
+    vtx_job::run(ls, gpr, mfc, Fpu::current());
+})
+.without(|r| vtx_job::dead(r[1][0]))
+.timing(vtx_job::TIME, 0x24);
+
+/// The record sort, whole.
+pub(super) static SORT: Kernel = Kernel::new(
+    "aph-record-sort",
+    "APH_NATIVE_SORT",
+    KEPT,
+    |ls, gpr, mfc| {
+        record_sort::run(ls, gpr, mfc);
+    },
+)
+.without(|r| record_sort::dead(r[1][0]));
+
+/// Water caustics, whole.
+pub(super) static CAUSTICS: Kernel = Kernel::new(
+    "aph-caustics",
+    "APH_NATIVE_CAUSTICS",
+    KEPT,
+    |ls, gpr, mfc| {
+        caustics::run(ls, gpr, mfc, Fpu::current());
+    },
+)
+.without(|r| caustics::dead(r[1][0]));
+
+/// Wavy meshes, whole.
+pub(super) static WAVY: Kernel =
+    Kernel::new("aph-wavy-mesh", "APH_NATIVE_WAVY", KEPT, |ls, gpr, mfc| {
+        wavy_mesh::run(ls, gpr, mfc, Fpu::current());
+    })
+    .without(|r| wavy_mesh::dead(r[1][0]));
+
+/// Particles, whole. `APH_NATIVE_PARTICLES=0` runs it lifted, its modules included.
+pub(super) static PARTICLES: Kernel = Kernel::new(
+    "aph-particles",
+    "APH_NATIVE_PARTICLES",
+    // The job returns nothing: the lifted code leaves its last tags' mask in r3.
+    KEPT & !0b1000,
+    |ls, gpr, mfc| {
+        jobs::particles::whole::run(ls, gpr, mfc, Fpu::current());
+    },
+)
+.without(|r| jobs::particles::whole::dead(r[1][0]))
+.timing_lines(jobs::particles::whole::TIME, 0x28);
 
 /// Every job kernel, for comparing their lanes' guard windows.
-pub(super) static KERNELS: [&Kernel; 4] = [&BOUNDS, &XFORM, &COLLIDE, &MATS];
+pub(super) static KERNELS: [&Kernel; 11] = [
+    &BOUNDS, &XFORM, &COLLIDE, &MATS, &TIE, &PRERENDER, &VTX, &SORT, &CAUSTICS, &WAVY, &PARTICLES,
+];
 
 /// What a native run left, for the comparison after the lifted run.
 pub(super) struct Pending {
+    /// Which of `puts` are lock lines.
+    lines: Vec<usize>,
     ls: Box<[u8; LS_SIZE]>,
     gpr: Regs,
     puts: Vec<Put>,
+    dead: std::ops::Range<u32>,
 }
 
 thread_local! {
@@ -361,13 +515,15 @@ thread_local! {
 /// each GET or PUT the SPU code stops unless the transfer is clear of a window in local store
 /// ([`jobs::window_clear`]). List gathers (GETL) aren't guarded. A trip unwinds out of the
 /// kernel with [`jobs::Stop`], as a kernel's own [`jobs::stop`] does, to [`enter`].
-pub(super) struct Guarded<'a>(pub(super) &'a mut dyn Mfc);
+pub(super) struct Guarded<'a, M: ?Sized>(pub(super) &'a mut M);
 
-impl Mfc for Guarded<'_> {
+impl<M: Mfc + ?Sized> Mfc for Guarded<'_, M> {
     fn dma(&mut self, ls: &Ls, lsa: u32, eal: u32, size: u32, tag: u32, c: u32) {
+        /// A PUT with a fence, which the broad-phase command ends with.
+        const PUTF: u32 = 0x22;
         let window = match c {
             cmd::GET => Some(GUARD),
-            cmd::PUT => Some(GUARD + 8),
+            cmd::PUT | PUTF => Some(GUARD + 8),
             _ => None,
         };
         if let Some(w) = window
@@ -382,8 +538,17 @@ impl Mfc for Guarded<'_> {
     }
 }
 
+impl<M: LockMfc + ?Sized> LockMfc for Guarded<'_, M> {
+    fn atomic_stat(&mut self) -> u32 {
+        self.0.atomic_stat()
+    }
+    fn clock(&mut self) -> u32 {
+        self.0.clock()
+    }
+}
+
 /// Runs a kernel behind the jobs' DMA guard: false when the guard tripped.
-pub(super) fn run_guarded(k: &Kernel, ls: &mut Ls, regs: &mut Regs, mfc: &mut dyn Mfc) -> bool {
+pub(super) fn run_guarded(k: &Kernel, ls: &mut Ls, regs: &mut Regs, mfc: &mut dyn LockMfc) -> bool {
     let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         (k.run)(ls, regs, &mut Guarded(mfc))
     }));
@@ -452,13 +617,15 @@ pub(super) unsafe fn enter(
             // A stop (guard trip or failed check) stops the SPU where the lifted code would have.
             return if done { 1 } else { 3 };
         }
+        let dead = (k.dead)(regs);
         let before_ls = lsv.snapshot();
         let mut puts = Vec::new();
         let mut rec = Recording {
             inner: CtxMfc(ctx),
             puts: &mut puts,
-            gets: Vec::new(),
             ls: lsv.as_ptr() as *mut u8,
+            stat: 0,
+            lines: Vec::new(),
         };
         if !run_guarded(k, &mut lsv, regs, &mut rec) {
             // The native run would stop the SPU: let the lifted code run alone and stop it.
@@ -471,10 +638,13 @@ pub(super) unsafe fn enter(
             );
             return 0;
         }
+        let lines = rec.lines;
         let after = Pending {
+            lines,
             ls: lsv.snapshot(),
             gpr: *regs,
             puts,
+            dead,
         };
         // Put the local store back for the lifted run (the registers were never touched).
         // SAFETY: the caller's contract.
@@ -497,7 +667,7 @@ pub(super) unsafe fn check(k: &Kernel, ls: *const u8, gpr: *const [u32; 4]) {
         let lifted_puts = LIFTED_PUTS
             .with(|l| l.borrow_mut().take())
             .unwrap_or_default();
-        let Some(n) = PENDING.with(|p| p.borrow_mut().take()) else {
+        let Some(mut n) = PENDING.with(|p| p.borrow_mut().take()) else {
             return;
         };
         // SAFETY: the caller's contract.
@@ -507,9 +677,28 @@ pub(super) unsafe fn check(k: &Kernel, ls: *const u8, gpr: *const [u32; 4]) {
                 &*(gpr as *const Regs),
             )
         };
+        if let Some((at, put)) = k.time {
+            let word = at as usize..at as usize + 4;
+            n.ls[word.clone()].copy_from_slice(&ls[word]);
+            let timed = |l: &Put, nat: &mut Put| {
+                if l.1.len() == nat.1.len() && (!k.each_timed || l.1.len() == 128) {
+                    nat.1[put..put + 4].copy_from_slice(&l.1[put..put + 4]);
+                }
+            };
+            if k.each_timed {
+                // Lock lines aren't among the lifted ones.
+                let mine = (0..).zip(&mut n.puts).filter(|(i, _)| !n.lines.contains(i));
+                for (l, (_, nat)) in lifted_puts.iter().zip(mine) {
+                    timed(l, nat);
+                }
+            } else if let (Some(l), Some(nat)) = (lifted_puts.last(), n.puts.last_mut()) {
+                timed(l, nat);
+            }
+        }
         let mut why = String::new();
-        if let Some(a) = (0..LS_SIZE).find(|&i| ls[i] != n.ls[i]) {
-            let diff = (a..LS_SIZE).filter(|&i| ls[i] != n.ls[i]).count();
+        let differs = |i: &usize| ls[*i] != n.ls[*i] && !n.dead.contains(&(*i as u32));
+        if let Some(a) = (0..LS_SIZE).find(differs) {
+            let diff = (a..LS_SIZE).filter(differs).count();
             why += &format!(
                 " ls@{a:05X} lifted {:02X} native {:02X} ({diff} bytes);",
                 ls[a], n.ls[a]
@@ -523,9 +712,14 @@ pub(super) unsafe fn check(k: &Kernel, ls: *const u8, gpr: *const [u32; 4]) {
         }
         // The same PUTs in the same order: address, size and bytes. A zero-size PUT moves
         // nothing and the runtime doesn't report it to the hook (the transform job opens with
-        // one to EA 0), so those don't count on either side.
+        // one to EA 0), so those don't count on either side. Nor does it report lock lines: what
+        // the native run put in one is in its local store too, compared above.
         let lifted_puts: Vec<&Put> = lifted_puts.iter().filter(|p| !p.1.is_empty()).collect();
-        let native_puts: Vec<&Put> = n.puts.iter().filter(|p| !p.1.is_empty()).collect();
+        let native_puts: Vec<&Put> = (0..)
+            .zip(&n.puts)
+            .filter(|(i, p)| !p.1.is_empty() && !n.lines.contains(i))
+            .map(|(_, p)| p)
+            .collect();
         if lifted_puts.len() != native_puts.len() {
             why += &format!(
                 " puts: lifted {} native {};",
@@ -546,14 +740,75 @@ pub(super) unsafe fn check(k: &Kernel, ls: *const u8, gpr: *const [u32; 4]) {
                 nat.0,
                 nat.1.len()
             );
+            why += &where_apart(&l.1, &nat.1);
         }
-        tally(k.name, &k.checked, &k.different, 20, &why);
+        // The native run came first, so another SPU can have changed a lock line (taken from the
+        // heap they share) before the lifted run read it: then the two had different inputs, and
+        // what follows from the line differs. Main memory tells: with nobody else in between,
+        // the lifted run left there what the native run would have. A run where it didn't can't
+        // be compared, and is counted by itself. A mistake in what this kernel writes to a line
+        // would show as a race in every run, not in some.
+        let raced = !why.is_empty() && !lines_as_left(&n);
+        if raced {
+            k.raced.fetch_add(1, Ordering::Relaxed);
+            why.clear();
+        }
+        let raced = k.raced.load(Ordering::Relaxed);
+        tally(k.name, &k.checked, &k.different, raced, 20, &why);
+    })
+}
+
+/// The words where two PUTs of a size differ: how many, and the first few.
+fn where_apart(lifted: &[u8], native: &[u8]) -> String {
+    if lifted.len() != native.len() {
+        return String::new();
+    }
+    let apart = || {
+        (0..)
+            .step_by(4)
+            .zip(lifted.chunks(4).zip(native.chunks(4)))
+            .filter(|(_, (l, n))| l != n)
+    };
+    let few: Vec<String> = apart()
+        .take(8)
+        .map(|(at, (l, n))| format!("+{at:X} {l:02X?} {n:02X?}"))
+        .collect();
+    format!(" {} words apart: {};", apart().count(), few.join(", "))
+}
+
+/// Whether main memory holds, in each lock line the native run wrote, what it last wrote there.
+fn lines_as_left(n: &Pending) -> bool {
+    unsafe extern "C" {
+        /// The guest space's host address, set by the port before guest code runs.
+        static vm_base: *mut u8;
+    }
+    // SAFETY: a pointer the port writes once before any guest code runs.
+    let base = unsafe { std::ptr::read_volatile(&raw const vm_base) }.cast_const();
+    let last = |i: &usize| {
+        let later = |l: &usize| l > i && n.puts[*l].0 == n.puts[*i].0;
+        !n.lines.iter().any(later)
+    };
+    n.lines.iter().filter(|i| last(i)).all(|&i| {
+        let (ea, bytes) = &n.puts[i];
+        (0..).zip(bytes).all(|(j, b)| {
+            // SAFETY: the lifted run just wrote this line of the guest space; a racing store only
+            // gives a newer byte, which is what this looks for.
+            *b == unsafe { std::ptr::read_volatile(base.add(*ea as usize + j)) }
+        })
     })
 }
 
 /// A check-mode run's count: `why` (empty when the run matched) on stderr for the first
-/// `shown` that differ, and the totals at each power of two and every 10000 runs.
-fn tally(name: &str, checked: &AtomicU64, different: &AtomicU64, shown: u64, why: &str) {
+/// `shown` that differ, and the totals at each power of two and every 10000 runs. `raced` of
+/// them couldn't be compared.
+fn tally(
+    name: &str,
+    checked: &AtomicU64,
+    different: &AtomicU64,
+    raced: u64,
+    shown: u64,
+    why: &str,
+) {
     let checked = checked.fetch_add(1, Ordering::Relaxed) + 1;
     let mut diff = different.load(Ordering::Relaxed);
     if !why.is_empty() {
@@ -565,7 +820,7 @@ fn tally(name: &str, checked: &AtomicU64, different: &AtomicU64, shown: u64, why
     if checked.is_power_of_two() || checked.is_multiple_of(10_000) {
         let _ = writeln!(
             std::io::stderr(),
-            "[{name}] check: {checked} runs, {diff} different"
+            "[{name}] check: {checked} runs, {diff} different, {raced} raced"
         );
     }
 }
@@ -617,23 +872,259 @@ entry!(
     COLLIDE,
     |r| { broad_static::supported(r[1][0], r[7][0]) }
 );
+// The broad-phase collision job's whole command (lifted job_B9B580 function 0x1128), with both its
+// queries. `APH_NATIVE_BROAD=0` runs it lifted; so do the recorder, the trace and a static query
+// that is off or compared, which all need the lifted code around it. It talks to the narrow lane
+// as it goes, so it can't run twice: the replay (crates/lifted-replay `broad`) is its check.
+
+impl broad_cmd::Lane for CtxMfc {
+    fn atomic_status(&mut self) -> u32 {
+        // SAFETY: the context the lifted code was called with, on its own thread.
+        unsafe { aph_spu_rdch(self.0, RD_ATOMIC_STAT) }
+    }
+    fn wait_for_line(&mut self) {
+        const LINE_CHANGED: u32 = 0x400;
+        // SAFETY: as above.
+        unsafe {
+            aph_spu_rdch(self.0, RD_EVENT_STAT);
+            aph_spu_wrch(self.0, WR_EVENT_ACK, LINE_CHANGED);
+        }
+    }
+}
+
+/// [`CtxMfc`] behind the job's DMA guard, as [`Guarded`].
+struct GuardedLane(CtxMfc);
+
+impl Mfc for GuardedLane {
+    fn dma(&mut self, ls: &Ls, lsa: u32, eal: u32, size: u32, tag: u32, c: u32) {
+        Guarded(&mut self.0).dma(ls, lsa, eal, size, tag, c);
+    }
+    fn wait_all(&mut self, mask: u32) {
+        self.0.wait_all(mask);
+    }
+}
+
+impl broad_cmd::Lane for GuardedLane {
+    fn atomic_status(&mut self) -> u32 {
+        self.0.atomic_status()
+    }
+    fn wait_for_line(&mut self) {
+        self.0.wait_for_line();
+    }
+}
+
+/// Main memory, as the PPU has it.
+struct Memory;
+
+impl Guest for Memory {
+    fn read(&self, ea: u32, to: &mut [u8]) {
+        // SAFETY: the job's own transfers, which the runtime makes with the same copy.
+        unsafe { aph_vm_read(ea, to.as_mut_ptr(), to.len() as u32) }
+    }
+}
+
+thread_local! {
+    /// The narrow job, on the broad lane's thread. It stays here while a command runs: a DMA can
+    /// leave with a longjmp (see [`enter`]), which must not pass a frame that owns it.
+    static HERE: UnsafeCell<Option<Box<Here<Memory>>>> = const { UnsafeCell::new(None) };
+}
+
+/// The narrow job for the broad lane to run itself, once there is a copy of it.
+fn here(ls: &mut Ls) -> Option<*mut Here<Memory>> {
+    if !contact_here::on() || !contact_on() {
+        return None;
+    }
+    let start = contact_here::started(ls);
+    let line = ls.w(broad_cmd::LINE_EA);
+    HERE.with(|kept| {
+        // SAFETY: this thread's own, and no command is running on it: they don't nest.
+        let kept = unsafe { &mut *kept.get() };
+        if !kept.as_ref().is_some_and(|h| h.is_of(line, start)) {
+            *kept = Here::of(line, start, Memory).map(Box::new);
+        }
+        kept.as_deref_mut().map(std::ptr::from_mut)
+    })
+}
+
+fn broad_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var("APH_NATIVE_BROAD").as_deref() != Ok("0") && COLLIDE.mode() == Mode::Native
+    })
+}
+
+/// # Safety
+/// See [`enter`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aph_collide_command_batch(
+    ctx: *mut c_void,
+    ls: *mut u8,
+    gpr: *mut [u32; 4],
+    int_enable: u32,
+) -> i32 {
+    // SAFETY: the caller's contract: 128 registers behind `gpr`, copied here.
+    let [r1, ea, mode] = [1, 3, 4].map(|r| unsafe { (*gpr.add(r))[0] });
+    let recorded = crate::record::g_aph_record.load(Ordering::Relaxed) != 0;
+    if int_enable != 0 || recorded || !broad_on() || !broad_cmd::supported(r1) {
+        return 0;
+    }
+    guarded(&COLLIDE, || {
+        // SAFETY: the caller's contract.
+        let mut ls = unsafe { Ls::from_ptr(ls) };
+        let mut lane = GuardedLane(CtxMfc(ctx));
+        let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let two = contact_here::which() == contact_here::Which::Alone
+                && broad_cmd::crowded(&mut ls, &mut lane);
+            let contacts = match here(&mut ls).filter(|_| !two) {
+                // SAFETY: in this thread's `HERE`, which only the next command looks at.
+                Some(here) => Contacts::Here(unsafe { &mut *here }),
+                None if jobs::bp_pipe::on() => Contacts::LaneAfter,
+                None => Contacts::Lane,
+            };
+            let f = Fpu::current();
+            broad_cmd::run(&mut ls, &mut lane, r1, ea, mode, contacts, f)
+        }));
+        match run {
+            Ok(ran) => i32::from(ran),
+            Err(p) if p.is::<jobs::Stop>() => 3,
+            Err(p) => std::panic::resume_unwind(p),
+        }
+    })
+}
+
+/// Never called: [`aph_collide_command_batch`] doesn't ask for a comparison.
+#[unsafe(no_mangle)]
+pub const extern "C" fn aph_collide_command_check(
+    _ctx: *mut c_void,
+    _ls: *const u8,
+    _gpr: *const [u32; 4],
+) {
+}
+
+// The narrow-phase collision job's whole command (lifted job_B8A980 function 0xF830), with its
+// contact tests. For one that no recording reaches the lifted code takes over, from that step on.
+// `APH_NATIVE_CONTACT=0` runs the command lifted; so do the recorder and `APH_NATIVE_NARROW` at
+// `0` or `check`. As the broad command it can't run twice: the replay (crates/lifted-replay
+// `narrow`) is its check.
+
+fn contact_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var("APH_NATIVE_CONTACT").as_deref() != Ok("0") && narrow_on() && !mesh_check()
+    })
+}
+
+/// Besides [`enter`]'s answers: the address in the job where the lifted code goes on with the
+/// command, its registers and frame set up for that.
+///
+/// # Safety
+/// See [`enter`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aph_contact_command_batch(
+    ctx: *mut c_void,
+    ls: *mut u8,
+    gpr: *mut [u32; 4],
+    int_enable: u32,
+) -> i32 {
+    let recorded = crate::record::g_aph_record.load(Ordering::Relaxed) != 0;
+    if int_enable != 0 || recorded || !contact_on() {
+        return 0;
+    }
+    // SAFETY: the caller's contract: 128 registers behind `gpr`, copied here.
+    let [r1, item] = [1, 3].map(|r| unsafe { (*gpr.add(r))[0] });
+    let mut lane = GuardedLane(CtxMfc(ctx));
+    guarded(&COLLIDE, || {
+        // SAFETY: the caller's contract.
+        let mut ls = unsafe { Ls::from_ptr(ls) };
+        let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            match narrow_cmd::run(&mut ls, &mut lane, r1, item) {
+                Ran::Done => {
+                    contact_here::compare(&ls);
+                    if contact_here::on() {
+                        contact_here::offer(&ls, r1);
+                    }
+                    1
+                }
+                Ran::Not => 0,
+                Ran::Partly(left) => {
+                    // SAFETY: the caller's contract; no transfer is made while this is borrowed.
+                    left.enter(&mut ls, unsafe { &mut *gpr.cast::<Regs>() });
+                    left.at as i32
+                }
+            }
+        }));
+        match run {
+            Ok(end) => end,
+            Err(p) if p.is::<jobs::Stop>() => 3,
+            Err(p) => std::panic::resume_unwind(p),
+        }
+    })
+}
+
+/// Never called: [`aph_contact_command_batch`] doesn't ask for a comparison.
+#[unsafe(no_mangle)]
+pub const extern "C" fn aph_contact_command_check(
+    _ctx: *mut c_void,
+    _ls: *const u8,
+    _gpr: *const [u32; 4],
+) {
+}
+
 // The render-matrix job (lifted job_B5D900 function 0x168). Calls with a stack pointer that
 // isn't 16-aligned run lifted.
 entry!(aph_render_mats_batch, aph_render_mats_check, MATS, |r| {
     render_mats::supported(r[1][0])
 });
 
+// Tie render (lifted job_B5A280 function 0x818), the whole job.
+entry!(aph_tie_render_batch, aph_tie_render_check, TIE, |r| {
+    tie_render::supported(r[1][0])
+});
+
+// Moby prerender (lifted job_B5FC80 function 0x14A0), the whole job.
+entry!(
+    aph_moby_prerender_batch,
+    aph_moby_prerender_check,
+    PRERENDER,
+    |r| { moby_prerender::supported(r[1][0]) }
+);
+
+// Vertex transform (lifted job_AFA200 function 0x900), the whole job.
+entry!(aph_vtx_job_batch, aph_vtx_job_check, VTX, |r| {
+    vtx_job::supported(r[1][0])
+});
+
+// The record sort (lifted job_BA8800 function 0x760), the whole job.
+entry!(aph_record_sort_batch, aph_record_sort_check, SORT, |r| {
+    record_sort::supported(r[1][0])
+});
+
+// Water caustics (lifted job_BA7C00 function 0x818), the whole job.
+entry!(aph_caustics_batch, aph_caustics_check, CAUSTICS, |r| {
+    caustics::supported(r[1][0])
+});
+
+// Wavy meshes (lifted job_B61B00 function 0x15A8), the whole job.
+entry!(aph_wavy_mesh_batch, aph_wavy_mesh_check, WAVY, |r| {
+    wavy_mesh::supported(r[1][0])
+});
+
+// Particles (lifted job_B68E80 function 0xD9C0), the whole job.
+entry!(aph_particles_batch, aph_particles_check, PARTICLES, |r| {
+    jobs::particles::whole::supported(r[1][0])
+});
+
 // ---- Tie render's hot loops ------------------------------------------------------------------
 //
 // `APH_NATIVE_TIE` picks how tie render's (42F58202, job_B5A280) list, filter and cull loops
-// run: in Rust (jobs::tie_loops, jobs::tie_cull) unless it is `0`, then as the lifted SPU code.
+// run: in Rust (jobs::tie_loops, jobs::tie_cull), or as the lifted SPU code with `0` and, for
+// now, by default on x86-64 ([`Kernel::lifted_on_x86`]).
 // The lift calls the list and filter kernels at each loop's preheader and the cull kernel at
 // the top of every trip; 1 means the loop ran and the lifted code goes on after it, 0 that it
 // runs the lifted loop (switch off, SPU interrupts on, or the kernel's preconditions unmet). The replay benchmark checks them on recorded runs of the whole job.
 
 pub(super) fn tie_loops_on() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var("APH_NATIVE_TIE").as_deref() != Ok("0"))
+    TIE.mode() != Mode::Lifted
 }
 
 /// # Safety
@@ -685,10 +1176,10 @@ tie! {
 // ---- The narrow-phase collision job's mesh leaves --------------------------------------------
 //
 // `APH_NATIVE_NARROW` picks how the narrow-phase collision job's (job_B8A980) vertex transform
-// (0x120) and triangle gather (0x380) run: in Rust (jobs::narrow_mesh) unless it is `0`. On
-// x86-64 only with `1` or `check`: without NEON each step is the exact scalar form, and the
-// lifted SSE code with the same results is quicker. The lift enters each at its wrapper; 1 means the function ran (the lifted code returns), 0 that the
-// lifted function runs (switch off, SPU interrupts on, or the kernel declined).
+// (0x120), triangle gather (0x380) and the module's other leaves run: in Rust (jobs::narrow_*)
+// unless it is `0`. The lift enters each at its wrapper; 1 means the function ran (the lifted
+// code returns), 0 that the lifted function runs (switch off, SPU interrupts on, or the kernel
+// declined).
 
 use jobs::narrow_seg as seg;
 
@@ -699,7 +1190,10 @@ fn narrow_on() -> bool {
 
 /// `APH_NATIVE_NARROW`'s answer: its default is the quicker one on this processor.
 fn narrow_from(v: Option<&str>) -> bool {
-    v.map_or(cfg!(target_arch = "aarch64"), |v| v != "0")
+    v.map_or(
+        cfg!(any(target_arch = "aarch64", target_arch = "x86_64")),
+        |v| v != "0",
+    )
 }
 
 /// # Safety
@@ -716,6 +1210,69 @@ unsafe fn narrow_leaf(
     // SAFETY: the caller's contract.
     let gpr = unsafe { &mut *gpr.cast::<jobs::spu_ops::Regs>() };
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(ls, gpr))).map_or(0, i32::from)
+}
+
+/// `APH_NATIVE_PARTICLES=list`: each module says so on stderr the first time it runs, whether
+/// here or lifted, and if it isn't the one the game's number for it means.
+fn list_module(module: u32, here: bool, placing: u32) {
+    static LIST: OnceLock<bool> = OnceLock::new();
+    static SEEN: Mutex<Vec<(u32, bool)>> = Mutex::new(Vec::new());
+    if !*LIST.get_or_init(|| std::env::var("APH_NATIVE_PARTICLES").as_deref() == Ok("list")) {
+        return;
+    }
+    let mut seen = SEEN.lock().unwrap_or_else(PoisonError::into_inner);
+    if !seen.contains(&(module, here)) {
+        seen.push((module, here));
+        let how = if here { "in Rust" } else { "lifted" };
+        // A placing module that isn't where its number says would place the wrong shape.
+        let numbered = &jobs::particles::place::NUMBERED;
+        let wrong = if numbered.contains(&module) && numbered.get(placing as usize) != Some(&module)
+        {
+            format!(", BAD number {placing}")
+        } else {
+            String::new()
+        };
+        let _ = writeln!(
+            std::io::stderr(),
+            "[aph-particles] {module:06X} {how}{wrong}"
+        );
+    }
+}
+
+/// `APH_NATIVE_PARTICLES=0`: the particle job's modules run lifted. With `check` they do too: only
+/// the lifted job comes here then, and it's what the Rust one is compared with.
+fn particles_on() -> bool {
+    PARTICLES.mode() == Mode::Native
+}
+
+/// The particle job's module that is at `module` in the executable, whole
+/// ([`jobs::particles::place`], [`jobs::particles::draw`], [`jobs::particles::update`] and
+/// [`jobs::particles::live`]). 1 means it ran, 0 that the lifted code runs.
+///
+/// # Safety
+/// See [`tie_loop`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aph_particle_module_batch(
+    ctx: *mut c_void,
+    ls: *mut u8,
+    gpr: *mut [u32; 4],
+    module: u32,
+) -> i32 {
+    if !particles_on() {
+        return 0;
+    }
+    // SAFETY: the caller's contract.
+    let (ls, gpr) = unsafe { (&mut Ls::from_ptr(ls), &*gpr.cast::<jobs::spu_ops::Regs>()) };
+    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let fpu = Fpu::current();
+        jobs::particles::place::call(ls, gpr, fpu, module)
+            || jobs::particles::draw::call(ls, &mut CtxMfc(ctx), gpr, fpu, module)
+            || jobs::particles::update::call(ls, &mut CtxMfc(ctx), gpr, fpu, module)
+            || jobs::particles::live::call(ls, &mut CtxMfc(ctx), gpr, fpu, module)
+    }))
+    .unwrap_or(false);
+    list_module(module, ran, ls.w(jobs::particles::place::LOADED));
+    i32::from(ran)
 }
 
 /// The narrow-phase collision job's vertex transform (lifted job_B8A980 function 0x120), whole
@@ -853,7 +1410,7 @@ pub unsafe extern "C" fn aph_narrow_mesh_check(ls: *mut u8, gpr: *mut [u32; 4], 
     if !quads.is_empty() || !kept.is_empty() {
         why = format!(" quadwords {quads:X?} registers {kept:?}");
     }
-    tally("aph-narrow-mesh", &RUNS, &DIFFERENT, 8, &why);
+    tally("aph-narrow-mesh", &RUNS, &DIFFERENT, 0, 8, &why);
     0
 }
 
@@ -948,6 +1505,22 @@ pub unsafe extern "C" fn aph_narrow_box(ls: *mut u8, gpr: *mut [u32; 4], delta: 
     }
 }
 
+/// The narrow-phase collision job's capsule-against-box test (sub_DBFC80_11580, function 0x12B00
+/// with its tails and its call), whole ([`jobs::narrow_obb::capsule_box`]). `delta` is the
+/// module's frame; 1 means the function returned, 0 that the lifted code runs.
+///
+/// # Safety
+/// See [`tie_loop`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aph_narrow_obb(ls: *mut u8, gpr: *mut [u32; 4], delta: u32) -> i32 {
+    // SAFETY: the caller's contract.
+    unsafe {
+        narrow_leaf(ls, gpr, true, |ls, r| {
+            jobs::narrow_obb::capsule_box(ls, r, delta)
+        })
+    }
+}
+
 /// The narrow-phase collision job's moving-sphere-against-triangles loop (its overlay module
 /// sub_DBA980_10D00, function 0x10D30 with its tails and calls), whole
 /// ([`jobs::narrow_path::path`]). `delta` is the module's frame; 1 means the function returned, 0
@@ -1012,11 +1585,49 @@ pub unsafe extern "C" fn aph_vtx_cull(ls: *mut u8, gpr: *mut [u32; 4], int_enabl
 
 #[cfg(test)]
 mod tests {
-    use super::narrow_from;
+    use super::{CtxMfc, KERNELS, LS_SIZE, Mode, Recording, narrow_from};
+
+    /// A read gets what the run wrote there before it: the newest of two writes, the part that
+    /// overlaps, and round the end of local store.
+    #[test]
+    fn a_read_sees_the_runs_own_writes() {
+        let mut ls = vec![0_u8; LS_SIZE];
+        let mut puts = vec![(0x1000, vec![1; 8]), (0x1004, vec![2; 8])];
+        let mut rec = Recording {
+            inner: CtxMfc(std::ptr::null_mut()),
+            puts: &mut puts,
+            ls: ls.as_mut_ptr(),
+            stat: 0,
+            lines: Vec::new(),
+        };
+        rec.lay_over(LS_SIZE as u32 - 4, 0x0FFE, 12);
+        assert_eq!(ls[LS_SIZE - 4..], [0, 0, 1, 1]);
+        assert_eq!(ls[..9], [1, 1, 2, 2, 2, 2, 2, 2, 0]);
+    }
+
+    #[test]
+    fn some_kernels_run_lifted_on_x86_for_now() {
+        let lifted = KERNELS.iter().filter(|k| k.default == Mode::Lifted);
+        let names: Vec<_> = lifted.map(|k| k.name).collect();
+        let on_x86 = [
+            "aph-bounds",
+            "aph-collide",
+            "aph-mats",
+            "aph-tie",
+            "aph-prerender",
+        ];
+        let expected: &[&str] = if cfg!(target_arch = "x86_64") {
+            &on_x86
+        } else {
+            &[]
+        };
+        assert_eq!(names, expected);
+    }
 
     #[test]
     fn narrow_kernels_run_where_they_are_quicker() {
-        assert_eq!(narrow_from(None), cfg!(target_arch = "aarch64"));
+        let vectors = cfg!(any(target_arch = "aarch64", target_arch = "x86_64"));
+        assert_eq!(narrow_from(None), vectors);
         assert!(!narrow_from(Some("0")));
         assert!(narrow_from(Some("1")) && narrow_from(Some("check")));
     }

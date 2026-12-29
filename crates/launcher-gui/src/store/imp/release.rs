@@ -102,6 +102,21 @@ fn looks_like_program(p: &Path) -> bool {
     looks_like_program_head(&read_bytes(p, 4))
 }
 
+/// `[text](address)` as `text`: the update window can't open links.
+fn drop_link_targets(l: &mut String) {
+    let mut from = 0;
+    while let Some(mid) = l[from..].find("](").map(|k| from + k) {
+        let (open, close) = (l[from..mid].rfind('['), l[mid..].find(')'));
+        if let (Some(open), Some(close)) = (open, close) {
+            l.replace_range(mid..=mid + close, "");
+            l.remove(from + open);
+            from = mid - 1;
+        } else {
+            from = mid + 2;
+        }
+    }
+}
+
 /// The release's text as plain text: no Markdown marks, not too long for the screen (the rest
 /// is on the release's page).
 pub fn plain_notes(md: &str) -> String {
@@ -116,6 +131,7 @@ pub fn plain_notes(md: &str) -> String {
         if hashes > 0 {
             l = trim(&l[hashes..]).to_string();
         }
+        drop_link_targets(&mut l);
         for mark in ["**", "__", "`"] {
             while let Some(k) = l.find(mark) {
                 l.replace_range(k..k + mark.len(), "");
@@ -923,5 +939,9 @@ mod tests {
         let n = plain_notes(&long);
         assert!(n.ends_with(" ...") && n.len() <= 905);
         assert_eq!(plain_notes(""), "");
+        assert_eq!(
+            plain_notes("The [install guide](https://a.b/c.md) and [**é**](x) f(a)[0] [x]("),
+            "The install guide and é f(a)[0] [x]("
+        );
     }
 }

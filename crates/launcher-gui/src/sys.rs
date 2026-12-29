@@ -283,6 +283,24 @@ pub fn free_space(dir: &Path) -> u64 {
 
 /// A running program whose file is somewhere under `dir`.
 pub fn process_running_under(dir: &Path) -> bool {
+    !processes_under(dir).is_empty()
+}
+
+/// Ends every program whose file is somewhere under `dir`, at once.
+pub fn stop_programs_under(dir: &Path) {
+    let me = std::process::id();
+    for pid in processes_under(dir).into_iter().filter(|p| *p != me) {
+        #[cfg(unix)]
+        if let Ok(pid) = i32::try_from(pid) {
+            // SAFETY: signals one process by its id, just listed.
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
+        #[cfg(windows)]
+        win::stop(pid);
+    }
+}
+
+fn processes_under(dir: &Path) -> Vec<u32> {
     let base = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
     let mut base = base.to_string_lossy().to_ascii_lowercase();
     let sep = if cfg!(windows) { '\\' } else { '/' };
@@ -293,12 +311,15 @@ pub fn process_running_under(dir: &Path) -> bool {
         base.push(sep);
     }
     running_programs()
-        .iter()
-        .any(|p| p.to_ascii_lowercase().starts_with(&base))
+        .into_iter()
+        .filter(|(_, p)| p.to_ascii_lowercase().starts_with(&base))
+        .map(|(pid, _)| pid)
+        .collect()
 }
 
+/// Every running program this user can see: its process id and its file.
 #[cfg(target_os = "macos")]
-fn running_programs() -> Vec<String> {
+fn running_programs() -> Vec<(u32, String)> {
     let mut pids = vec![0i32; 4096];
     let size = i32::try_from(pids.len() * size_of::<i32>()).unwrap_or(i32::MAX);
     // SAFETY: proc_listpids writes at most `size` bytes of pids into the buffer.
@@ -315,31 +336,31 @@ fn running_programs() -> Vec<String> {
         if let Ok(n) = usize::try_from(n)
             && n > 0
         {
-            out.push(String::from_utf8_lossy(&buf[..n]).into_owned());
+            out.push((
+                pid.cast_unsigned(),
+                String::from_utf8_lossy(&buf[..n]).into_owned(),
+            ));
         }
     }
     out
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
-fn running_programs() -> Vec<String> {
+fn running_programs() -> Vec<(u32, String)> {
     let Ok(rd) = std::fs::read_dir("/proc") else {
         return Vec::new();
     };
     rd.flatten()
-        .filter(|e| {
-            e.file_name()
-                .to_string_lossy()
-                .bytes()
-                .all(|b| b.is_ascii_digit())
+        .filter_map(|e| {
+            let pid = e.file_name().to_str()?.parse().ok()?;
+            let exe = std::fs::read_link(e.path().join("exe")).ok()?;
+            Some((pid, exe.to_string_lossy().into_owned()))
         })
-        .filter_map(|e| std::fs::read_link(e.path().join("exe")).ok())
-        .map(|p| p.to_string_lossy().into_owned())
         .collect()
 }
 
 #[cfg(windows)]
-fn running_programs() -> Vec<String> {
+fn running_programs() -> Vec<(u32, String)> {
     win::running_programs()
 }
 
@@ -489,7 +510,8 @@ pub mod win {
         TH32CS_SNAPPROCESS,
     };
     use windows_sys::Win32::System::Threading::{
-        OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+        OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
+        QueryFullProcessImageNameW, TerminateProcess,
     };
 
     pub fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
@@ -518,7 +540,18 @@ pub mod win {
         if ok != 0 { free } else { 0 }
     }
 
-    pub fn running_programs() -> Vec<String> {
+    pub fn stop(pid: u32) {
+        // SAFETY: the handle is checked, used once and closed.
+        unsafe {
+            let h = OpenProcess(PROCESS_TERMINATE, 0, pid);
+            if !h.is_null() {
+                TerminateProcess(h, 1);
+                CloseHandle(h);
+            }
+        }
+    }
+
+    pub fn running_programs() -> Vec<(u32, String)> {
         let mut out = Vec::new();
         // SAFETY: the snapshot handle is closed below; PROCESSENTRY32W is plain data with its
         // size set as the API requires; each process handle is closed after its query.
@@ -536,7 +569,7 @@ pub mod win {
                     let mut buf = [0u16; 1024];
                     let mut n = buf.len() as u32;
                     if QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &raw mut n) != 0 {
-                        out.push(from_wide(&buf[..n as usize]));
+                        out.push((pe.th32ProcessID, from_wide(&buf[..n as usize])));
                     }
                     CloseHandle(h);
                 }

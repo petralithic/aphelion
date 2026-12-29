@@ -9,6 +9,7 @@ pub mod keys;
 pub mod prepare;
 pub mod system;
 pub mod text;
+pub mod words;
 
 use sha2::{Digest, Sha256};
 use std::fmt::{self, Write as _};

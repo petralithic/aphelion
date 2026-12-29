@@ -111,7 +111,9 @@ impl<R: Read + Seek> GameZip<R> {
                     "The zip has a symbolic link ({name}); game zips hold plain files only."
                 )));
             }
-            if entry.is_dir() || parts.is_empty() || parts[0] == "__MACOSX" {
+            // A Mac adds hidden files of its own (`._NAME`, `.DS_Store`); the disc has none.
+            let hidden = parts.last().is_none_or(|p| p.starts_with('.'));
+            if entry.is_dir() || hidden || parts[0] == "__MACOSX" {
                 continue;
             }
             if entry.encrypted() {
@@ -491,6 +493,7 @@ mod tests {
         );
         // Only PS3_GAME is imported, as from an ISO; no staging left behind.
         assert!(!base.join("PS3_DISC.SFB").exists());
+        assert!(!base.join("PS3_GAME/USRDIR/._EBOOT.BIN").exists());
         let left: Vec<_> = fs::read_dir(base)
             .unwrap()
             .map(|e| e.unwrap().file_name())
@@ -528,6 +531,10 @@ mod tests {
     fn finds_the_game_in_a_nested_folder() {
         let mut files = game("Games/PS3/BCUS98124/");
         files.push(("__MACOSX/Games/._x".into(), b"junk".to_vec()));
+        files.push((
+            "Games/PS3/BCUS98124/PS3_GAME/USRDIR/._EBOOT.BIN".into(),
+            b"junk".to_vec(),
+        ));
         files.push(("Games/readme.txt".into(), b"hi".to_vec()));
         check(&import(&files, "nested").unwrap());
     }

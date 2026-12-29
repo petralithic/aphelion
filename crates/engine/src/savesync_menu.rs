@@ -1,5 +1,5 @@
 //! Save sync in the game process, and the in-game menu's Saves page (Perihelion
-//! `saves_page.rs`): status, Sync now, and pairing by a one-time code without leaving the game.
+//! `saves_page.rs`): status, Sync now, and pairing, on one network or by a one-time code, without leaving the game.
 //!
 //! The game calls [`aph_savesync_register`] once at start (the frame clock). The process that runs the
 //! game owns sync while it runs, so the menu and the autosave pushes share one store:
@@ -24,6 +24,14 @@ fn register(api: *const c_void) {
     // SAFETY: `api` is aphelion-savesync's `host::menu::CApi`, laid out as `rsx_sync_api`
     // (non-null function pointers, the same order), static for the life of the process.
     unsafe { perihelion_runtime::saves_page::ffi::rsx_host_ui_set_sync(api.cast::<Api>()) };
+}
+
+/// Registers `api` (an `rsx_nearby_api` with every function set): pairing on the same network.
+fn register_nearby(api: *const c_void) {
+    type Nearby = perihelion_runtime::saves_page::ffi::CNearby;
+    // SAFETY: `api` is aphelion-savesync's `host::menu::CNearby`, laid out as `rsx_nearby_api`
+    // (non-null function pointers, the same order), static for the life of the process.
+    unsafe { perihelion_runtime::saves_page::ffi::rsx_host_ui_set_nearby(api.cast::<Nearby>()) };
 }
 
 #[cfg(not(any(target_os = "android", target_family = "wasm")))]
@@ -68,12 +76,13 @@ mod desktop {
             eprintln!("[savesync] no watcher thread: {e}");
         }
         super::register(std::ptr::from_ref(host::menu::c_api()).cast());
+        super::register_nearby(std::ptr::from_ref(host::menu::nearby_api()).cast());
     }
 }
 
 #[cfg(target_os = "android")]
 mod android {
-    use std::ffi::{c_char, c_int, c_void};
+    use std::ffi::{CStr, c_char, c_int, c_void};
 
     unsafe extern "C" {
         fn dlopen(name: *const c_char, flags: c_int) -> *mut c_void;
@@ -91,17 +100,23 @@ mod android {
             eprintln!("[savesync] no libaphelion_files.so: the Saves page has no sync");
             return;
         }
-        // SAFETY: a lookup by name in that library.
-        let f = unsafe { dlsym(lib, c"aph_savesync_menu_api".as_ptr()) };
-        if f.is_null() {
-            return;
-        }
-        // SAFETY: `const rsx_sync_api* aph_savesync_menu_api(void)` (game-files savesync_jni.rs).
-        let get =
-            unsafe { std::mem::transmute::<*mut c_void, extern "C" fn() -> *const c_void>(f) };
-        let api = get();
-        if !api.is_null() {
+        let table = |name: &CStr| -> Option<*const c_void> {
+            // SAFETY: a lookup by name in that library.
+            let f = unsafe { dlsym(lib, name.as_ptr()) };
+            if f.is_null() {
+                return None;
+            }
+            // SAFETY: `const T* name(void)` for both names below (game-files savesync_jni.rs).
+            let get =
+                unsafe { std::mem::transmute::<*mut c_void, extern "C" fn() -> *const c_void>(f) };
+            Some(get()).filter(|api| !api.is_null())
+        };
+        if let Some(api) = table(c"aph_savesync_menu_api") {
             super::register(api);
+        }
+        // Absent from an older launcher's library: codes only.
+        if let Some(api) = table(c"aph_savesync_nearby_api") {
+            super::register_nearby(api);
         }
     }
 }
@@ -280,5 +295,29 @@ mod tests {
         );
         host::watch_stop();
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The menu's table for this network, as the page calls it: it reports nothing before it is
+    /// started, takes a pick of a device that isn't there, and stops.
+    #[test]
+    fn the_nearby_table_fits_the_page() {
+        use perihelion_runtime::saves_page::ffi::CNearby;
+        let api: *const CNearby = std::ptr::from_ref(host::menu::nearby_api()).cast();
+        assert_eq!(
+            size_of::<CNearby>(),
+            size_of::<host::menu::CNearby>(),
+            "one layout"
+        );
+        // SAFETY: the same table and layout aph_savesync_register registers.
+        let api = unsafe { *api };
+        let mut buf = [1 as std::ffi::c_char; 64];
+        // SAFETY: a writable buffer of the size given, and a NUL-terminated id.
+        unsafe {
+            assert_eq!(api.look.unwrap()(buf.as_mut_ptr(), 64), 1);
+            api.pick.unwrap()(c"00".as_ptr());
+            api.answer.unwrap()(1, c"acorn river tiger".as_ptr());
+            api.stop.unwrap()();
+        }
+        assert_eq!(buf[0], 0, "nothing to show");
     }
 }

@@ -44,14 +44,15 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 const USAGE: &str = "\
-aphelion build [--android [--game-file] [--usb] [--without-update] [--accept-android-sdk-license]] [--progress-json] [--jobs N]
+aphelion build [--android [--game-file] [--usb] [--without-update] [--accept-android-sdk-license]]
+               [--ios [--without-update]] [--progress-json] [--jobs N]
                [--libsre FILE] [--kit DIR] [--relift] [--no-install]
   Lifts and compiles A Crack in Time (update 1.20) from your game data and installs it as the
   latest build. The first build fetches CMake and Ninja (and zig on Linux and Windows) into
-  the data home and takes about an hour; later ones redo only what changed.
+  the data home and takes from a few minutes to half an hour; later ones redo only what changed.
   --progress-json   one JSON object per line on stdout (stage, progress, log, done, error)
   --jobs N          compile with N processes (default: one per core, at most one per
-                    3 GiB of memory past the first 2)
+                    1.5 GiB of memory past the first 3)
   --libsre FILE     the decrypted libsre.prx from your console's firmware
                     (default: GAME_DATA/libsre.prx)
   --kit DIR         the build kit (default: the one beside aphelion, or this checkout)
@@ -62,9 +63,9 @@ aphelion build [--android [--game-file] [--usb] [--without-update] [--accept-and
   --game-file       with --android: make the game file for the public Android app instead of
                     an APK of your own. It holds the game's program: only for your own phone
   --usb             with --android: also install it on the phone connected over USB
-  --without-update  with --android: leave your update 1.20 files out of the APK. Without this
-                    the APK holds them, so it is only for your own phone; use it for any APK
-                    you upload or give to someone
+  --without-update  with --android or --ios: leave your update 1.20 files out of the app.
+                    Without this the app holds them, so it is only for your own phone; use it
+                    for any APK you upload or give to someone
   --accept-android-sdk-license
                     accept the Android SDK License (developer.android.com/studio/terms),
                     which the Android build's Google downloads come under
@@ -190,9 +191,9 @@ fn parse(args: &[OsString]) -> Result<Option<Options>> {
             "--usb installs an Android build: pass it with --android",
         ));
     }
-    if o.without_update && o.target != Target::Android {
+    if o.without_update && matches!(o.target, Target::Desktop | Target::Web) {
         return Err(Error::msg(
-            "--without-update is about the Android APK: pass it with --android",
+            "--without-update is about the phone app: pass it with --android or --ios",
         ));
     }
     if o.game_file && (o.target != Target::Android || o.usb) {
@@ -354,6 +355,7 @@ fn run(o: &Options, progress: &mut Progress) -> Result<()> {
         Target::Desktop | Target::Android | Target::Web => None,
     };
     if let Some(target) = ios_target {
+        let update = home.game_data.join("update");
         // The phone can't run the smoke check or be installed to from here: the app goes to
         // DATA_HOME/ios, and the last log line says how to sign and install it.
         let app = ios::run(
@@ -365,6 +367,7 @@ fn run(o: &Options, progress: &mut Progress) -> Result<()> {
                 signing: &o.signing,
                 jobs: o.jobs,
                 out: &home.root.join("ios"),
+                update: (!o.without_update).then_some(&*update),
             },
             progress,
         )?;
@@ -374,7 +377,8 @@ fn run(o: &Options, progress: &mut Progress) -> Result<()> {
         }
         progress.built(
             &app.display().to_string(),
-            "install it as docs/INSTALL.md (iPhone and iPad) says.",
+            "install it (docs/INSTALL.md, iPhone and iPad), then open Aphelion there: it asks for \
+             your copy of the game, gets update 1.20 itself if it isn't in the app, and plays.",
         );
         return Ok(());
     }
@@ -533,6 +537,10 @@ mod tests {
             .unwrap();
         assert!(shared.without_update);
         assert!(!parse(&os(&["--android"])).unwrap().unwrap().without_update);
+        for ios in ["--ios", "--ios-simulator"] {
+            let o = parse(&os(&[ios, "--without-update"])).unwrap().unwrap();
+            assert!(o.without_update);
+        }
         assert!(parse(&os(&["--without-update"])).is_err());
         if aphelion_settings::HIDE_UNFINISHED {
             let e = parse(&os(&["--web"])).unwrap_err();

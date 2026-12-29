@@ -66,8 +66,8 @@ impl Stage {
         match self {
             Self::Check | Self::Verify | Self::Install => 1.0,
             Self::Toolchain => 2.0,
-            Self::Lift => 25.0,
-            Self::Compile => 70.0,
+            Self::Lift => 7.0,
+            Self::Compile => 88.0,
         }
     }
 
@@ -309,7 +309,7 @@ mod tests {
         let start = p.overall(0.0);
         let end = p.overall(100.0);
         assert!((start - 3.0).abs() < 1e-9, "{start}");
-        assert!((end - 28.0).abs() < 1e-9, "{end}");
+        assert!((end - 10.0).abs() < 1e-9, "{end}");
         p.stage = Stage::Install;
         assert!((p.overall(100.0) - 100.0).abs() < 1e-9);
     }

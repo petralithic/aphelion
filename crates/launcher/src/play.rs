@@ -188,11 +188,6 @@ fn parse(args: &[OsString]) -> io::Result<Option<Options>> {
 
 /// `APH_*` options saved in a profile's settings.txt, in order, minus the ones the
 /// launcher owns.
-/// The frame-rate cap the launcher sets when settings.txt has none: play builds run unlocked,
-/// as fast as frames are ready (game time still follows the wall clock; the vblank rate
-/// follows the cap). A cap the
-/// player picked in Settings > Game > Frame rate is in `options` and wins; the release keeps
-/// the game's own 60.
 /// When shaders compile: `--compile-shaders`, else the saved `APH_COMPILE_SHADERS`, else
 /// before play (Perihelion's `prewarm::Setting`: only `background`, `off` and `0` mean while
 /// playing).
@@ -208,11 +203,6 @@ fn compile_shaders(flag: Option<&'static str>, options: &[(&str, &str)]) -> &'st
             _ => "startup",
         }
     })
-}
-
-fn default_fps_cap(build: Build, options: &[(&str, &str)]) -> Option<&'static str> {
-    (build != Build::Release && !options.iter().any(|(k, _)| *k == "APH_FPS_CAP"))
-        .then_some("unlocked")
 }
 
 fn saved_options(text: &str) -> Vec<(&str, &str)> {
@@ -709,9 +699,6 @@ pub fn main(args: &[OsString]) -> io::Result<()> {
     if let Some(mode) = o.compile_shaders {
         cmd.env("APH_COMPILE_SHADERS", mode);
     }
-    if let Some(cap) = default_fps_cap(o.build, &options) {
-        cmd.env("APH_FPS_CAP", cap);
-    }
     // Battery saver's power preset over the player's own values (crates/settings).
     if aphelion_settings::battery_saver_on(setting(&saved, "APH_BATTERY_SAVER").as_deref()) {
         cmd.envs(aphelion_settings::BATTERY_SAVER.iter().copied());
@@ -1098,14 +1085,6 @@ mod tests {
         assert!(parse(&os(&["--profile", ""])).is_err());
         assert!(parse(&os(&["1.00"])).is_err());
         assert!(parse(&os(&["--version", "1.20"])).is_err());
-    }
-
-    #[test]
-    fn menu_frame_rate_cap_wins_over_the_play_default() {
-        let picked = saved_options("APH_FPS_CAP=display\n");
-        assert_eq!(default_fps_cap(Build::Latest, &picked), None);
-        assert_eq!(default_fps_cap(Build::Previous, &[]), Some("unlocked"));
-        assert_eq!(default_fps_cap(Build::Release, &[]), None);
     }
 
     #[test]

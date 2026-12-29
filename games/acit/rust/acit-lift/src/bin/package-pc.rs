@@ -238,8 +238,8 @@ fn archive(pc: Pc, out: &Path, name: &str) -> Result<PathBuf> {
     Ok(file)
 }
 
-/// The Android parts of the Mac release's kit in `from`: the engine and libaphelion_files.so for
-/// arm64 phones, and the sources they compile with. The same on every computer.
+/// The Android parts of the Mac release's kit in `from`: the engine and the launcher's two
+/// libraries for arm64 phones, and the sources they compile with. The same on every computer.
 fn android_kit(from: &Path, kit: &Path) -> Result<()> {
     let tools = "source/games/acit/tools";
     for d in fs::read_dir(from.join(tools))
@@ -252,7 +252,11 @@ fn android_kit(from: &Path, kit: &Path) -> Result<()> {
             copy_tree(&d.path(), &to)?;
         }
     }
-    for lib in ["libaphelion_engine.a", "libaphelion_files.so"] {
+    for lib in [
+        "libaphelion_engine.a",
+        "libaphelion_files.so",
+        "libaphelion_update.so",
+    ] {
         copy(
             &from.join("android").join(lib),
             &kit.join("android").join(lib),

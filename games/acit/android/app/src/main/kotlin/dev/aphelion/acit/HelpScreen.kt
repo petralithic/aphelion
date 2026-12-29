@@ -8,6 +8,12 @@ internal fun LauncherActivity.showHelp() {
     val s = screen(null, "Help") { showHome() }
     redraw = Runnable { showHelp() }
     val info = s[0]; val col = s[1]
+    /* An app the player made has the update inside, and the older kits have no download. */
+    if (GetUpdate.available && !Bundled.inside(assets)) {
+        heading(col, "Setting up with only this device")
+        for (h in phoneOnly(GameProgram.wanted(assets) != null)) col.addView(button(h[0], null) { toast(h[0], h[1]) })
+        heading(col, "Playing")
+    }
     for (h in HELP) col.addView(button(h[0], null) { toast(h[0], h[1]) })
     heading(col, "When something is wrong")
     col.addView(button("Last game log", "What the game wrote the last time it ran. View it or send it") { showGameLog() })
@@ -19,6 +25,21 @@ internal fun LauncherActivity.showHelp() {
     infoLine(info, "Credits", "Aphelion is built on the work of others. They are named in CREDITS.md, in the project's source.")
     focusFirst(col)
 }
+
+/** From a new app to Play with no computer, as far as that goes: the [public] app still needs its game file. */
+private fun phoneOnly(public: Boolean) = arrayOf(
+    arrayOf("Set up, step by step", "1. Open Set up. It shows what is still missing.\n\n" +
+        "2. Press Get the update. Aphelion downloads update 1.20 (" + GetUpdate.SIZE + ") and gets it ready. You can leave the app meanwhile.\n\n" +
+        (if (public) "3. Open " + Step.FILE.title + " and choose the .aphgame file your computer made.\n\n4. " else "3. ") +
+        "Open " + Step.GAME.title + " and add your copy. For an .iso or a .zip, press Choose file. If the .iso is locked, Aphelion then asks for its .dkey; the .zip the key came in works too. " +
+        "For a folder, press Choose folder and pick the one with PS3_GAME in it.\n\n" + (if (public) "5" else "4") + ". When every step is done, press Play."),
+    arrayOf("Space for the game", "Adding the game copies about 25 GB into the app. Your .iso, .zip or folder stays as it is, so with it on this device you need room for both until the copy is done.\n\n" +
+        "A folder can also stay where it is: press Use it where it is, and nothing is copied."),
+    arrayOf("My game is in Download", "Android doesn't let an app open the Download folder itself.\n\nAn .iso or a .zip in it is fine: press Choose file and pick it there.\n\n" +
+        "A game folder has to be in a folder of its own. Move it with the Files app, then choose that one.\n\nA .7z has to be unpacked first, with an app that opens .7z files."),
+    arrayOf("What this device can't do", "Read the disc. Your copy has to be made on a computer or a PS3, then put on this device." +
+        if (public) "\n\nMake the game file. It holds the game's program, made for phones from your own copy, and that takes Aphelion on a computer: press Help there, then Make the game file for Android." else ""),
+)
 
 private val HELP = arrayOf(
     arrayOf("The first start is slow", "The first start prepares the game's graphics at the title screen. Give it a few minutes; later starts are quick.\n\n" +

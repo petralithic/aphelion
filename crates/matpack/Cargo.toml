@@ -29,7 +29,7 @@ zstd = "0.14.5"
 # The DDS container the compressed maps ship in.
 ddsfile = "0.6.0"
 # model-pack: mesh dumps in, packs out, at the engine's own revision.
-perihelion-mesh = { git = "https://github.com/petralithic/perihelion", rev = "fa0958ae59586f40868c6e3208a1ddbc0e9575ae", features = ["build"] }
+perihelion-mesh = { git = "https://github.com/petralithic/perihelion", rev = "a44d6423ad2873ed9ede6daf8c86e96a0de2f3c9", features = ["build"] }
 # model-pack: an artist's glTF, its PNGs, and coarser levels of it.
 serde_json = "1.0.157"
 png = "0.18.1"

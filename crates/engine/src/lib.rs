@@ -6,7 +6,8 @@
 //! handles the rows Aphelion adds to the game's menus; [`remaster`] the classic/remastered look; [`fps_cap`] the frame-rate cap; [`mouse`]
 //! when the window takes the mouse back; [`aim`] aim assist for every input; [`weapon_range`]
 //! long-range bullet settings; [`tether_prompt`] the Kinetic Tether HUD prompt latch state;
-//! `ios_gpu_gate` (iOS only) keeps GPU work off while the app is in the background.
+//! `ios_gpu_gate` (iOS only) keeps GPU work off while the app is in the background,
+//! and `ios_sim_draw` (Simulator only) draws what the Simulator's GPU can't.
 
 // Every thread_local! here already has a const initializer; on Android clippy's lint
 // misreads the OS-backed thread-local expansion and asks for one anyway.
@@ -27,6 +28,10 @@ pub use aphelion_companion as companion;
 pub use aphelion_files as game_files;
 /// The Android sampling profiler, linked in for acit_profiler_start (crates/profiler).
 pub use aphelion_profiler as profiler;
+/// Update 1.20 for the same shell, linked in for its C ABI (aph_update_*,
+/// crates/get-update/src/ios_api.rs).
+#[cfg(target_os = "ios")]
+pub use aphelion_update as get_update;
 pub mod acit;
 pub mod aim;
 #[cfg(target_os = "android")]
@@ -56,6 +61,8 @@ pub mod hero_health;
 pub mod igpm;
 #[cfg(target_os = "ios")]
 pub mod ios_gpu_gate;
+#[cfg(any(test, all(target_os = "ios", target_abi = "sim")))]
+pub mod ios_sim_draw;
 pub mod jobs;
 pub mod lights;
 pub mod matpack;
@@ -91,6 +98,8 @@ pub mod smooth_edges;
 pub mod spike_sampler;
 pub mod sprint;
 pub mod sunprobe;
+#[cfg(test)]
+mod test_runtime;
 pub mod tether_prompt;
 pub mod texdecode;
 pub mod texload;

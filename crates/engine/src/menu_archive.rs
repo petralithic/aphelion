@@ -393,7 +393,10 @@ pub(crate) fn redirect(path: &Path, read_only: bool) -> Option<PathBuf> {
             .get_or_init(|| {
                 // The first open prepares (or finds) it; later opens reuse the answer.
                 let made = std::panic::catch_unwind(|| {
-                    crate::menu_prepare::prepare(path, cache)
+                    let (code, id) = crate::acit::start::language_now();
+                    let words = aphelion_settings::words::lookup(code);
+                    let words = crate::menu_prepare::RowWords::new(id, words);
+                    crate::menu_prepare::prepare(path, cache, &words)
                 })
                 .unwrap_or(Err("internal error"));
                 match made {

@@ -80,20 +80,14 @@ pub unsafe extern "C" fn aph_fps_cap_label(
 }
 
 /// The cap this run started with: `APH_FPS_CAP` as the game read it at start (a change in
-/// the menu takes effect at the next start). Unset is Automatic (cooler) on Android and on
-/// Macs without a fan ([`crate::thermal::auto_by_default`]).
+/// the menu takes effect at the next start). Unset is no cap.
 pub fn start_cap() -> i32 {
     static CAP: OnceLock<i32> = OnceLock::new();
-    *CAP.get_or_init(|| {
-        match crate::fps_cap::parse(&std::env::var("APH_FPS_CAP").unwrap_or_default()) {
-            0 if crate::thermal::auto_by_default() => crate::fps_cap::AUTO,
-            c => c,
-        }
-    })
+    *CAP.get_or_init(|| crate::fps_cap::parse(&std::env::var("APH_FPS_CAP").unwrap_or_default()))
 }
 
 /// The frame rate the game paces itself to (crates/engine/src/acit: the game clock and the
-/// frame limiter): 60 unset, the cap, the display's rate for Display refresh, and
+/// frame limiter): the cap, the display's rate for Display refresh, and
 /// [`crate::fps_cap::UNLOCKED_FPS`] for no cap; under Variable refresh, at most a few frames
 /// under the display's rate ([`crate::fps_cap::with_present_limit`]).
 pub fn aph_fps_cap_game() -> i32 {
@@ -144,11 +138,6 @@ pub extern "C" fn aph_vblank_us() -> u64 {
     let us = (1e6 / hz + 0.5) as u64;
     if LAST.swap(us, Ordering::Relaxed) != us {
         let cap = crate::fps_cap::setting(start_cap());
-        let cap = if cap.is_empty() {
-            "unset"
-        } else {
-            cap.as_str()
-        };
         let pace = if fps == crate::fps_cap::UNLOCKED_FPS {
             "no cap".to_string()
         } else {

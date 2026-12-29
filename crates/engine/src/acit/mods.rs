@@ -22,6 +22,7 @@
 //! original. Other builds have no pads, so nothing there is hookable.
 
 use aphelion_mod_api::{Func, HookError, Host, Mod, Original};
+use guest_addr::Version;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -40,11 +41,23 @@ const BUILT_IN: &[Mod] = &[
 const REGISTER_LOCALS: bool = cfg!(target_arch = "aarch64");
 
 /// The functions whose callers always leave every register in the context: the lift takes the
-/// same list.
-const HOOKABLE: &str = include_str!("../../../../games/acit/game/mod_hookable.txt");
+/// same list, one for each version of the game.
+const fn hookable(v: Version) -> &'static str {
+    match v {
+        Version::Usa100 => {
+            include_str!("../../../../games/acit/versions/BCUS98124-1.00-mod-hookable.txt")
+        }
+        Version::Usa120 => {
+            include_str!("../../../../games/acit/versions/BCUS98124-1.20-mod-hookable.txt")
+        }
+        Version::Eu100 => {
+            include_str!("../../../../games/acit/versions/BCES00511-1.00-mod-hookable.txt")
+        }
+    }
+}
 
-fn listed(addr: u32) -> bool {
-    HOOKABLE
+fn listed(v: Version, addr: u32) -> bool {
+    hookable(v)
         .lines()
         .filter_map(|l| l.split_once(' '))
         .any(|(a, _)| a.len() == 8 && u32::from_str_radix(a, 16) == Ok(addr))
@@ -123,12 +136,13 @@ impl Host for ModHost {
             let site = match s.sites.entry(addr) {
                 std::collections::hash_map::Entry::Occupied(o) => o.into_mut(),
                 std::collections::hash_map::Entry::Vacant(v) => {
-                    if REGISTER_LOCALS && !listed(addr) {
+                    if REGISTER_LOCALS && !listed(super::profile::addrs().version, addr) {
                         glog(&format!(
                             "{}: refused to hook 0x{addr:08X}: it is not listed in \
-                             game/mod_hookable.txt, so its callers may leave old register values \
-                             for a hook to read. Add {addr:08X} there and rebuild.",
-                            self.id
+                             versions/{}-mod-hookable.txt, so its callers may leave old register \
+                             values for a hook to read. Add {addr:08X} there and rebuild.",
+                            self.id,
+                            super::profile::addrs().version.profile()
                         ));
                         return Err(HookError::NotHookable);
                     }
@@ -531,8 +545,15 @@ mod tests {
     }
 
     #[test]
-    fn only_the_list_s_functions_are_listed() {
-        assert!(listed(0x0050_A83C) && listed(0x0029_A4F4));
-        assert!(!listed(0x0056_FF78) && !listed(0));
+    fn only_the_version_s_functions_are_listed() {
+        for (v, throw, level) in [
+            (Version::Usa100, 0x0050_A83C, 0x0029_A4F4),
+            (Version::Usa120, 0x0050_B0DC, 0x0029_A57C),
+            (Version::Eu100, 0x0050_AE64, 0x0029_A6D4),
+        ] {
+            assert!(listed(v, throw) && listed(v, level));
+            assert!(!listed(v, 0x0056_FF78) && !listed(v, 0));
+        }
+        assert!(!listed(Version::Usa120, 0x0029_A4F4));
     }
 }

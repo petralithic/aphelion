@@ -1,7 +1,13 @@
 //! The controls as the game's threads use them, end to end.
 
 use aphelion_touch::screen::{Kind, Polled, Screen};
-use aphelion_touch::{Icon, Settings, Shape, pad};
+use aphelion_touch::{Cutout, Cutouts, Icon, LAYOUT, Settings, Shape, pad};
+
+const NONE: Cutouts = [Cutout {
+    depth: 0.0,
+    top: 0.0,
+    bottom: 0.0,
+}; 2];
 
 fn screen() -> Screen {
     let settings = Settings::from_vars(|k| (k == "TOUCH_HAPTICS").then(|| "1".into()));
@@ -15,7 +21,7 @@ fn poll(s: &Screen) -> Polled {
 /// With the frame letterboxed into the middle half of the screen's height.
 fn letterboxed() -> Screen {
     let s = screen();
-    s.set_frame([0.0, 0.25, 1.0, 0.75], 16.0 / 9.0);
+    s.set_frame([0.0, 0.25, 1.0, 0.75], 16.0 / 9.0, NONE);
     s
 }
 
@@ -50,7 +56,7 @@ fn auto_mode_hides_for_a_gamepad() {
 fn an_empty_frame_is_ignored() {
     let s = letterboxed();
     assert_eq!(s.frame(), [0.0, 0.25, 1.0, 0.75]);
-    s.set_frame([1.0, 0.0, 0.0, 1.0], 1.0);
+    s.set_frame([1.0, 0.0, 0.0, 1.0], 1.0, NONE);
     assert_eq!(s.frame(), [0.0, 0.25, 1.0, 0.75]);
 }
 
@@ -104,4 +110,90 @@ fn a_swipe_turns_the_camera() {
     swipe(Kind::Move, 0.5);
     assert_eq!(s.look(false), None);
     assert_eq!(s.look(true), Some((0, 0)));
+}
+
+/// An iPhone 18 Pro Max's screen, and its cutout at one side as the iOS app tells it.
+const PHONE: f32 = 956.0 / 440.0;
+const ISLAND: Cutout = Cutout {
+    depth: 62.0 / 956.0,
+    top: 0.341,
+    bottom: 0.659,
+};
+const WHOLE: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+const L3: usize = 14;
+const R3: usize = 15;
+
+/// How far each part is from where it is without a cutout.
+fn moved(s: &Screen, set: &str) -> Vec<f32> {
+    let plain = Screen::new(inset(set), Some("1")).layout();
+    let now = s.layout();
+    now.iter().zip(&plain).map(|(a, b)| a.x - b.x).collect()
+}
+
+fn inset(percent: &str) -> Settings {
+    Settings::from_vars(|k| (k == "TOUCH_INSET").then(|| percent.into()))
+}
+
+/// The layout as it is without a cutout, but for the parts under one, which touch nothing of it.
+#[test]
+fn only_controls_under_the_cutout_move() {
+    let s = screen();
+    assert!(!s.set_frame(WHOLE, PHONE, NONE));
+    assert_eq!(moved(&s, "0"), [0.0; 19]);
+
+    assert!(s.set_frame(WHOLE, PHONE, [ISLAND, Cutout::default()]));
+    let left = moved(&s, "0");
+    let l3 = s.layout()[L3];
+    assert!(l3.x - l3.r / PHONE > ISLAND.depth, "{l3:?}");
+    assert!(left[L3] < 0.04, "{left:?}");
+    // The left stick's base touches the inset's edge: it gives way by less than a hair.
+    assert!((0.0..0.01).contains(&left[16]), "{left:?}");
+    let others = (0..19).filter(|i| ![L3, 16].contains(i));
+    assert!(others.clone().all(|i| left[i] == 0.0), "{left:?}");
+
+    // Turned the other way up.
+    assert!(s.set_frame(WHOLE, PHONE, [Cutout::default(), ISLAND]));
+    let right = moved(&s, "0");
+    assert!((right[R3] + left[L3]).abs() < 1e-6, "{right:?}");
+    assert!([L3, 16].iter().all(|&i| right[i] == 0.0), "{right:?}");
+    // The circle's top corner is beside it, and the right thumb's parts keep their places to
+    // each other.
+    assert!(right[1] < 0.0, "{right:?}");
+    assert!(
+        [0, 2, 3, 17, 18]
+            .iter()
+            .all(|&i| (right[i] - right[1]).abs() < 1e-6)
+    );
+
+    assert!(s.set_frame(WHOLE, PHONE, NONE));
+    assert_eq!(moved(&s, "0"), [0.0; 19]);
+}
+
+/// The player's inset stays, and a cutout adds what is missing.
+#[test]
+fn a_cutout_adds_to_the_inset() {
+    let at = |percent| {
+        let s = Screen::new(inset(percent), Some("1"));
+        s.set_frame(WHOLE, PHONE, [ISLAND, Cutout::default()]);
+        (s.layout()[L3].x, moved(&s, percent)[L3])
+    };
+    let (clear, by) = at("0");
+    let (x, more) = at("1");
+    assert!((x - clear).abs() < 1e-6 && (by - more - 0.01).abs() < 1e-6);
+    assert_eq!(at("10"), (LAYOUT[L3].x + 0.10, 0.0));
+}
+
+/// Bars beside the frame take the cutout, and a tap lands on a control where it was moved to.
+#[test]
+fn cutouts_follow_the_frame() {
+    let s = screen();
+    let cut = [ISLAND, Cutout::default()];
+    s.set_frame([0.1, 0.0, 0.9, 1.0], PHONE * 0.8, cut);
+    assert_eq!(moved(&s, "0"), [0.0; 19]);
+
+    s.set_frame(WHOLE, PHONE, cut);
+    let k = s.layout()[L3];
+    s.finger(Kind::Down, 1, 1, k.x + k.r / PHONE, k.y);
+    assert_eq!(s.poll(PHONE, 0, false).buttons, pad::L3);
+    assert!(s.on_control(k.x, k.y) && !s.on_control(0.045, k.y));
 }

@@ -123,12 +123,25 @@ class ScreensTest(private val name: String, private val qualifiers: String, priv
     @Test fun publicSetup() = app("public-setup", noFile) { showSetup() }
     @Test fun publicSetupOldFile() = app("public-setup-old-file", oldFile) { showSetup() }
     @Test fun publicSetupFileDone() = app("public-setup-file-done", fileOnly) { showSetup() }
+    /* an app that gets the update itself */
+    private fun getting(screen: String, facts: Facts, state: UpdateJob.State) {
+        GetUpdate.forced = true
+        try { app(screen, facts) { GetUpdate.job(this).state = state; showSetup() } }
+        finally { GetUpdate.job(RuntimeEnvironment.getApplication()).state = UpdateJob.State.Off; GetUpdate.forced = null }
+    }
+    private val fresh = Facts(mapOf(Step.UPDATE to Facts.Problem("Not added yet.", false), Step.FILE to Facts.Problem("Not added yet.", false), Step.GAME to Facts.Problem(Store.NO_GAME, false)),
+        emptyMap(), 0L, 0, false, Step.order(public = true, get = true, bad = Step.entries.toSet()))
+    @Test fun getUpdate() = getting("get-update", fresh, UpdateJob.State.Off)
+    @Test fun getUpdateGoing() = getting("get-update-going", fresh, UpdateJob.State.Going("Downloading update 1.20, 9 of 15 MB", 0.37f))
+    @Test fun getUpdateWaiting() = getting("get-update-waiting", fresh, UpdateJob.State.Waiting(System.currentTimeMillis() + 900_000))
+    @Test fun getUpdateEnded() = getting("get-update-ended", fresh, UpdateJob.State.Ended("Couldn't reach Sony's servers. Check the connection, then carry on."))
     @Test fun setupReady() = app("app-setup-ready", ready) { showSetup() }
     @Test fun settings() = app("app-settings", ready) { showSettings() }
     @Test fun settingsGraphics() = app("app-settings-graphics", ready) { showGameSettings(0) }
     @Test fun controls() = app("app-controls", ready) { lastInput = Input.PAD; showControls() }
     @Test fun saves() = app("app-saves", ready) { showSaves() }
     @Test fun help() = app("app-help", ready) { showHelp() }
+    @Test fun helpPhoneOnly() { GetUpdate.forced = true; try { app("app-help-phone", ready) { showHelp() } } finally { GetUpdate.forced = null } }
     @Test fun helpTopic() = app("app-help-topic", ready) { showHelp(); toast("My controller does nothing", "Open Settings, Controls and press its buttons. If they show up there, they work in the game too.") }
     @Test fun mods() = app("app-mods", ready) { showMods() }
     @Test fun graphicsPrepare() = app("app-prepare", ready) { showShaders() }

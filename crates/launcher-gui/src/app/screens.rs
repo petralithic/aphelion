@@ -560,7 +560,7 @@ fn install_update(a: &mut App, rel: ReleaseInfo) {
 }
 
 pub fn download_update(a: &mut App, rel: ReleaseInfo) {
-    if a.game.is_some() {
+    if a.playing() {
         a.message("Updates", "Close the game first.");
         return;
     }
@@ -595,7 +595,7 @@ pub fn updates_screen(a: &mut App) {
     }
     let rel = a.up.rel.clone();
     let can = rel.is_some() && a.up.ready;
-    let running = a.game.is_some();
+    let running = a.playing();
     let on = a.r().ini.get_or("check_updates", "1") != "0";
     let (status, bad) = (a.up.status.clone(), a.up.bad);
     a.scr = super::Screen {
@@ -746,7 +746,7 @@ pub fn logs_screen(a: &mut App) {
 }
 
 pub fn help_screen(a: &mut App) {
-    let running = a.game.is_some();
+    let running = a.playing();
     let ready = a.s().game().ok;
     let built = a.s().current_build().version != 0;
     let update = a.up.ready;
@@ -879,7 +879,7 @@ fn shaders_here(a: &App) -> bool {
 }
 
 fn prepare_shaders(a: &mut App) {
-    if a.task.is_some() || a.game.is_some() {
+    if a.task.is_some() || a.playing() {
         return;
     }
     let child = match a.sm().launch(true, false) {
@@ -956,7 +956,7 @@ fn prepare_shaders(a: &mut App) {
 
 pub fn shaders_screen(a: &mut App) {
     let st = a.s().shader_status();
-    let running = a.game.is_some();
+    let running = a.playing();
     a.scr = super::Screen {
         title: "Prepare the graphics".into(),
         back: Some(Rc::new(|a: &mut App| a.go(home))),

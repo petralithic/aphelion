@@ -1,9 +1,9 @@
 //! The frame-rate cap (`APH_FPS_CAP`, Settings > Game > Frame rate): its choices, how
 //! settings.txt spells them, what the menu shows, and the rates the game paces itself to.
 //!
-//! A cap is an `i32`, as the host menu's options keep it: `0` unset (the game's own 60 fps), a
-//! positive number of frames a second, [`DISPLAY`] for the display's current refresh rate, or
-//! [`UNLOCKED`] for no cap, or [`AUTO`] (Automatic, cooler: [`crate::thermal`]). Game time follows the wall clock at every cap (games/acit/game/
+//! A cap is an `i32`, as the host menu's options keep it: a positive number of frames a second,
+//! [`DISPLAY`] for the display's current refresh rate, [`UNLOCKED`] for no cap (what an unset one
+//! is, on every device), or [`AUTO`] (Automatic, cooler: [`crate::thermal`]). Game time follows the wall clock at every cap (games/acit/game/
 //! acit/clock.rs, `acit_clock_tick`); the cap only sets how often frames are made.
 
 use std::sync::atomic::{AtomicI32, Ordering};
@@ -31,8 +31,8 @@ pub const UNLOCKED_FPS: u32 = 100_000;
 /// The highest rate the console's vblank beat runs at ([`crate::boot::frame_clock`]).
 pub const MAX_VBLANK_HZ: u32 = 1000;
 
-/// A cap from its settings.txt text: empty or `0` unset, a number of frames a second,
-/// `display`, `unlocked` (`off` too) or `auto`. Anything else is unset.
+/// A cap from its settings.txt text: a number of frames a second, `display`, `unlocked` (`off`
+/// too) or `auto`. Anything else, empty and `0` included, is [`UNLOCKED`].
 pub fn parse(text: &str) -> i32 {
     let t = text.trim();
     if t.eq_ignore_ascii_case("display") || t.eq_ignore_ascii_case("refresh") {
@@ -44,7 +44,7 @@ pub fn parse(text: &str) -> i32 {
     if t.eq_ignore_ascii_case("auto") || t.eq_ignore_ascii_case("automatic") {
         return AUTO;
     }
-    t.parse::<i32>().ok().filter(|&n| n > 0).unwrap_or(0)
+    t.parse::<i32>().ok().filter(|&n| n > 0).unwrap_or(UNLOCKED)
 }
 
 /// How settings.txt spells a cap ([`parse`] reads it back).
@@ -65,7 +65,6 @@ fn order(cap: i32) -> i64 {
         AUTO => i64::MIN,
         DISPLAY => i64::MAX - 1,
         UNLOCKED => i64::MAX,
-        0 => 60,
         n => i64::from(n),
     }
 }
@@ -99,6 +98,7 @@ pub fn game_fps(cap: i32, display_hz: i32) -> u32 {
         UNLOCKED => UNLOCKED_FPS,
         AUTO => crate::thermal::fps(crate::thermal::Thermal::Nominal, display_hz, false),
         n if n > 0 => n as u32,
+        // Display refresh, its rate not known yet.
         _ => 60,
     }
 }
@@ -163,7 +163,7 @@ pub fn label(cap: i32, display_hz: i32, present_limit: i32) -> String {
         UNLOCKED => "Unlocked".into(),
         AUTO => "Automatic (cooler)".into(),
         30 => "30 fps (steady, for slower PCs)".into(),
-        0 | 60 => "60 fps (as the game)".into(),
+        60 => "60 fps (as the game)".into(),
         n if CHOICES.contains(&n) => format!("{n} fps"),
         n => format!("{n} fps (from settings.txt)"),
     };
@@ -206,20 +206,20 @@ mod tests {
     #[test]
     fn parses_and_writes_back() {
         for (text, cap) in [
-            ("", 0),
-            ("0", 0),
+            ("", UNLOCKED),
+            ("0", UNLOCKED),
             ("120", 120),
             (" 75 ", 75),
             ("Display", DISPLAY),
             ("unlocked", UNLOCKED),
             ("off", UNLOCKED),
             ("Auto", AUTO),
-            ("-5", 0),
-            ("fast", 0),
+            ("-5", UNLOCKED),
+            ("fast", UNLOCKED),
         ] {
             assert_eq!(parse(text), cap, "{text:?}");
         }
-        for cap in [0, 30, 75, 120, DISPLAY, UNLOCKED, AUTO] {
+        for cap in [30, 60, 75, 120, DISPLAY, UNLOCKED, AUTO] {
             assert_eq!(parse(&setting(cap)), cap);
         }
     }
@@ -240,8 +240,6 @@ mod tests {
         );
         assert_eq!(next(30, -1, 0), AUTO);
         assert_eq!(next(AUTO, -1, 0), UNLOCKED);
-        assert_eq!(next(0, 1, 0), 90, "unset is 60");
-        assert_eq!(next(0, -1, 0), 40);
     }
 
     #[test]
@@ -256,7 +254,12 @@ mod tests {
 
     #[test]
     fn pacing_and_vblank() {
-        assert_eq!(game_fps(0, 0), 60);
+        assert_eq!(
+            game_fps(parse(""), 60),
+            UNLOCKED_FPS,
+            "no cap unless picked"
+        );
+        assert_eq!(game_fps(60, 120), 60);
         assert_eq!(game_fps(40, 120), 40);
         assert_eq!(game_fps(DISPLAY, 0), 60);
         assert_eq!(game_fps(DISPLAY, 120), 120);
@@ -326,7 +329,7 @@ mod tests {
 
     #[test]
     fn labels() {
-        assert_eq!(label(0, 0, 0), "60 fps (as the game)");
+        assert_eq!(label(60, 0, 0), "60 fps (as the game)");
         assert_eq!(label(AUTO, 60, 0), "Automatic (cooler)");
         use present_mode::{LIMIT_NONE, LIMIT_REFRESH, LIMIT_VRR};
         assert_eq!(label(120, 120, LIMIT_REFRESH), "120 fps");

@@ -29,8 +29,14 @@ use std::sync::Arc;
 
 use perihelion_runtime::spu::float::Fpu;
 use perihelion_runtime::spu::ls::{LS_SIZE, Ls, Mfc};
+use perihelion_runtime::spu::private::ch::{RD_ATOMIC_STAT, RD_EVENT_STAT};
 
-use crate::jobs::{bp_ring, broad_static, moby_bounds, vtx, xform_consts};
+use crate::jobs::broad_cmd::Lane;
+use crate::jobs::fields::{GETLLAR, LockMfc, PUTLLC};
+use crate::jobs::{
+    bp_ring, broad_static, caustics, moby_bounds, moby_prerender, particles, record_sort,
+    tie_render, vtx, vtx_job, wavy_mesh, xform_consts,
+};
 
 pub const MAGIC: &[u8; 8] = b"APHREC01";
 pub const VERSION: u32 = 2;
@@ -73,10 +79,18 @@ pub enum Job {
     /// 42CE3A02 (job_AFA200), the triangle cull at 0x3D0: gathers each triangle's corners from
     /// 0x120's output and keeps the visible ones' indices.
     VtxCull,
+    /// 43192002 (job_BA8800), the record sort: the whole job, its main function at 0x760.
+    RecordSort,
+    /// 43FB6402 (job_BA7C00), water caustics: the whole job, its main function at 0x818.
+    Caustics,
+    /// 43150E02 (job_B61B00), wavy meshes: the whole job, its main function at 0x15A8.
+    WavyMesh,
+    /// 4360B202 (job_B68E80), particles: the parent, whose own functions its modules call.
+    Particles,
 }
 
 impl Job {
-    pub const ALL: [Job; 12] = [
+    pub const ALL: [Job; 16] = [
         Job::Bounds,
         Job::Xform,
         Job::Collide,
@@ -89,6 +103,10 @@ impl Job {
         Job::Vtx,
         Job::VtxXf,
         Job::VtxCull,
+        Job::RecordSort,
+        Job::Caustics,
+        Job::WavyMesh,
+        Job::Particles,
     ];
 
     pub fn from_id(id: u32) -> Option<Job> {
@@ -111,6 +129,10 @@ impl Job {
             Job::Vtx => "vtx",
             Job::VtxXf => "vtx-xf",
             Job::VtxCull => "vtx-cull",
+            Job::RecordSort => "record-sort",
+            Job::Caustics => "caustics",
+            Job::WavyMesh => "wavy-mesh",
+            Job::Particles => "particles",
             Job::Prerender => "prerender",
         }
     }
@@ -122,6 +144,41 @@ impl Job {
             // 0x3460 keeps nothing of r3 after the update handler.
             Job::BpRing => KEPT & !0b1000,
             _ => KEPT,
+        }
+    }
+    /// The part of local store the Rust kernel leaves as it was, for a run with these entry
+    /// registers: its own stack frame, dead once it returns.
+    pub fn dead(self, regs: &Regs) -> std::ops::Range<usize> {
+        match self {
+            Job::Tie => {
+                let r = tie_render::dead(regs[1][0]);
+                r.start as usize..r.end as usize
+            }
+            Job::Prerender => {
+                let r = moby_prerender::dead(regs[1][0]);
+                r.start as usize..r.end as usize
+            }
+            Job::WavyMesh => {
+                let r = wavy_mesh::dead(regs[1][0]);
+                r.start as usize..r.end as usize
+            }
+            Job::Caustics => {
+                let r = caustics::dead(regs[1][0]);
+                r.start as usize..r.end as usize
+            }
+            Job::RecordSort => {
+                let r = record_sort::dead(regs[1][0]);
+                r.start as usize..r.end as usize
+            }
+            Job::Particles => {
+                let r = particles::whole::dead(regs[1][0]);
+                r.start as usize..r.end as usize
+            }
+            Job::Vtx => {
+                let r = vtx_job::dead(regs[1][0]);
+                r.start as usize..r.end as usize
+            }
+            _ => 0..0,
         }
     }
     pub fn file(self, dir: &Path) -> PathBuf {
@@ -586,7 +643,7 @@ pub fn load_job(dir: &Path, job: Job) -> Option<Recording> {
 // ---- Replay ----
 
 /// A Rust kernel as the replay calls it.
-pub type Kernel = fn(&mut Ls, &mut Regs, &mut dyn Mfc);
+pub type Kernel = fn(&mut Ls, &mut Regs, &mut dyn LockMfc);
 
 /// The Rust kernel for a recorded job, if it has one. A new kernel goes here, and both
 /// replay benchmarks (this crate's and crates/lifted-replay) pick it up.
@@ -602,7 +659,14 @@ pub fn rust_kernel(job: Job) -> Option<Kernel> {
         Job::VtxCull => Some(|ls, gpr, _| {
             vtx::cull(ls.as_ptr().cast_mut(), gpr);
         }),
-        Job::BpStart | Job::BpCmd | Job::NpCmd | Job::Tie | Job::Prerender | Job::Vtx => None,
+        Job::Tie => Some(|ls, gpr, mfc| tie_render::run(ls, gpr, mfc, Fpu::current())),
+        Job::Prerender => Some(|ls, gpr, mfc| moby_prerender::run(ls, gpr, mfc, Fpu::current())),
+        Job::Vtx => Some(|ls, gpr, mfc| vtx_job::run(ls, gpr, mfc, Fpu::current())),
+        Job::WavyMesh => Some(|ls, gpr, mfc| wavy_mesh::run(ls, gpr, mfc, Fpu::current())),
+        Job::Caustics => Some(|ls, gpr, mfc| caustics::run(ls, gpr, mfc, Fpu::current())),
+        Job::RecordSort => Some(|ls, gpr, mfc| record_sort::run(ls, gpr, mfc)),
+        Job::Particles => Some(|ls, gpr, mfc| particles::whole::run(ls, gpr, mfc, Fpu::current())),
+        Job::BpStart | Job::BpCmd | Job::NpCmd => None,
     }
 }
 
@@ -619,8 +683,6 @@ pub fn rust_takes(job: Job, regs: &Regs) -> bool {
 }
 
 /// The lock-line MFC commands.
-const GETLLAR: u32 = 0xD0;
-const PUTLLC: u32 = 0xB4;
 const PUTLLUC: u32 = 0xB0;
 const PUTQLLUC: u32 = 0xB8;
 
@@ -646,9 +708,108 @@ pub struct ReplayMfc<'a> {
     next_get: usize,
     next_put: usize,
     pub err: Option<String>,
+    /// What the last lock-line command gives when the recording doesn't say.
+    stat: u32,
+    open: Option<Open>,
+}
+
+/// What a GET at (main memory address, local store address) brings, changed in place.
+pub type Change = Box<dyn FnMut(u32, u32, &mut [u8])>;
+
+/// A replay on changed input ([`ReplayMfc::open`]).
+struct Open {
+    change: Change,
+    /// The longest recorded GET at each main memory address.
+    gets: std::collections::HashMap<u32, usize>,
+    puts: Vec<(u32, Vec<u8>)>,
+    own: Vec<(u32, usize, usize)>,
+    /// What the SPU's clock shows: less at each look.
+    clock: u32,
 }
 
 impl<'a> ReplayMfc<'a> {
+    /// A replay whose GETs bring the recorded bytes as `change` leaves them (zeros where the run
+    /// recorded none, and round again where it recorded fewer) and whose PUTs are only listed ([`Self::puts`]): for comparing two versions
+    /// of a job on input the game wasn't recorded with.
+    ///
+    /// # Safety
+    /// As [`Self::new`].
+    pub unsafe fn open(ls: *mut u8, run: &'a Run, change: Change) -> Self {
+        // SAFETY: the caller's contract.
+        let mut m = unsafe { Self::new(ls, run) };
+        let mut gets = std::collections::HashMap::new();
+        for (i, x) in run.xfers.iter().enumerate().filter(|(_, x)| !x.put) {
+            let best = gets.entry(x.ea).or_insert(i);
+            if x.data.len() > run.xfers[*best].data.len() {
+                *best = i;
+            }
+        }
+        m.open = Some(Open {
+            change,
+            gets,
+            puts: Vec::new(),
+            own: Vec::new(),
+            clock: 0,
+        });
+        m
+    }
+
+    /// The PUTs of an [`Self::open`] replay so far: addresses and bytes, in order.
+    pub fn puts(&self) -> &[(u32, Vec<u8>)] {
+        self.open.as_ref().map_or(&[], |o| &o.puts)
+    }
+
+    /// The GETs of an [`Self::open`] replay that overlap PUTs the run made before: address, size
+    /// and how many PUTs. A version that reads such a block before it is written gets what was
+    /// there earlier in the game, which the recording doesn't have.
+    pub fn own_reads(&self) -> &[(u32, usize, usize)] {
+        self.open.as_ref().map_or(&[], |o| &o.own)
+    }
+
+    /// An [`Self::open`] replay's transfer; false when this isn't one.
+    fn opened(&mut self, put: bool, lsa: u32, ea: u32, size: u32) -> bool {
+        let Some(o) = &mut self.open else {
+            return false;
+        };
+        let size = size as usize;
+        let (a, n) = split(lsa, size);
+        // SAFETY: both pieces lie inside the local store (`new`'s contract).
+        let (head, tail) = unsafe {
+            (
+                std::slice::from_raw_parts_mut(self.ls.add(a), n),
+                std::slice::from_raw_parts_mut(self.ls, size - n),
+            )
+        };
+        if put {
+            o.puts.push((ea, [&*head, &*tail].concat()));
+            return true;
+        }
+        let recorded = o.gets.get(&ea).map(|&i| &self.xfers[i]);
+        // A longer one than recorded (a changed count) goes round the recorded bytes again.
+        let mut data: Vec<u8> = recorded.map_or_else(
+            || vec![0; size],
+            |x| x.data.iter().copied().cycle().take(size).collect(),
+        );
+        // What the run itself has written there since.
+        let mut after = 0;
+        for (at, bytes) in &o.puts {
+            let from = ea.max(*at);
+            let to = (ea + size as u32).min(at + bytes.len() as u32);
+            if from < to {
+                let (n, there) = ((to - from) as usize, (from - at) as usize);
+                data[(from - ea) as usize..][..n].copy_from_slice(&bytes[there..][..n]);
+                after += 1;
+            }
+        }
+        if after > 0 {
+            o.own.push((ea, size, after));
+        }
+        (o.change)(ea, lsa, &mut data);
+        head.copy_from_slice(&data[..n]);
+        tail.copy_from_slice(&data[n..]);
+        true
+    }
+
     /// # Safety
     /// `ls` is the local store being replayed into ([`LS_SIZE`] bytes), only this thread's.
     pub unsafe fn new(ls: *mut u8, run: &'a Run) -> Self {
@@ -661,6 +822,8 @@ impl<'a> ReplayMfc<'a> {
             next_get: 0,
             next_put: 0,
             err: None,
+            stat: 0,
+            open: None,
         }
     }
 
@@ -672,7 +835,7 @@ impl<'a> ReplayMfc<'a> {
 
     fn get(&mut self, lsa: u32, ea: u32, size: u32) {
         // The runtime moves nothing for an empty transfer, and tells no hook.
-        if size == 0 {
+        if size == 0 || self.opened(false, lsa, ea, size) {
             return;
         }
         while self.next_get < self.xfers.len()
@@ -708,7 +871,7 @@ impl<'a> ReplayMfc<'a> {
     }
 
     fn put(&mut self, lsa: u32, ea: u32, size: u32) {
-        if size == 0 {
+        if size == 0 || self.opened(true, lsa, ea, size) {
             return;
         }
         while self.next_put < self.xfers.len()
@@ -737,15 +900,50 @@ impl<'a> ReplayMfc<'a> {
                 self.next_put,
                 x.ea,
                 x.data.len(),
-                if x.ea == ea { " (bytes differ)" } else { "" }
+                if x.ea == ea && x.data.len() == size as usize {
+                    self.words_that_differ(lsa, &x.data)
+                } else {
+                    String::new()
+                }
             );
             self.fail(m);
         }
     }
 
+    /// The first words of `want` that the local store at `lsa` doesn't have, for [`Self::put`].
+    fn words_that_differ(&self, lsa: u32, want: &[u8]) -> String {
+        let mask = LS_SIZE - 1;
+        let mut out = String::from(":");
+        let words = want
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .enumerate()
+            .filter_map(|(i, w)| {
+                let want = u32::from_be_bytes(*w);
+                let got = std::array::from_fn(|k| {
+                    // SAFETY: masked, so inside the local store (`new`'s contract).
+                    unsafe { *self.ls.add((lsa as usize + 4 * i + k) & mask) }
+                });
+                let got = u32::from_be_bytes(got);
+                (got != want).then(|| format!(" +{:02X} is {got:08X}, not {want:08X};", 4 * i))
+            });
+        out.extend(words.take(6));
+        out
+    }
+
     /// The value the game read from `channel` at this point of the run, or None (kept in
     /// `err`) when the run read another channel there or no more.
     pub fn chan(&mut self, channel: u32) -> Option<u32> {
+        if self.open.is_some() && channel == ATOMIC_STAT {
+            return Some(self.stat);
+        }
+        if let Some(o) = &mut self.open
+            && channel == CLOCK
+        {
+            o.clock = o.clock.wrapping_sub(1000);
+            return Some(o.clock);
+        }
         match self.chans.get(self.next_chan) {
             Some(&(ch, v)) if ch == channel => {
                 self.next_chan += 1;
@@ -778,8 +976,15 @@ impl Mfc for ReplayMfc<'_> {
         const LINE: u32 = 128;
         let (l, e) = (lsa & !(LINE - 1), eal & !(LINE - 1));
         match c {
-            GETLLAR => return self.get(l, e, LINE),
-            PUTLLC | PUTLLUC | PUTQLLUC => return self.put(l, e, LINE),
+            GETLLAR => {
+                self.stat = 4;
+                return self.get(l, e, LINE);
+            }
+            PUTLLC => {
+                self.stat = 0;
+                return self.put(l, e, LINE);
+            }
+            PUTLLUC | PUTQLLUC => return self.put(l, e, LINE),
             _ => {}
         }
         let list = c & 0x04 != 0;
@@ -808,6 +1013,29 @@ impl Mfc for ReplayMfc<'_> {
         }
     }
     fn wait_all(&mut self, _mask: u32) {}
+}
+
+impl LockMfc for ReplayMfc<'_> {
+    fn atomic_stat(&mut self) -> u32 {
+        self.chan(ATOMIC_STAT).unwrap_or(self.stat)
+    }
+    fn clock(&mut self) -> u32 {
+        self.chan(CLOCK).unwrap_or(0)
+    }
+}
+
+/// The channel a lock-line command's result comes on.
+const ATOMIC_STAT: u32 = 27;
+/// The clock's channel (the decrementer).
+const CLOCK: u32 = 8;
+
+impl Lane for ReplayMfc<'_> {
+    fn atomic_status(&mut self) -> u32 {
+        self.chan(RD_ATOMIC_STAT).unwrap_or(0)
+    }
+    fn wait_for_line(&mut self) {
+        self.chan(RD_EVENT_STAT);
+    }
 }
 
 /// A local store to replay runs in, and the expected one to check them against.
@@ -886,6 +1114,19 @@ impl Bench {
         run.entry_regs()
     }
 
+    /// Puts the whole store back before the next run: this one may have written anywhere.
+    pub fn forget(&mut self) {
+        self.dirty = None;
+    }
+
+    /// The local store the recorded run left.
+    pub fn expected(&mut self, rec: &Recording, run: &Run) -> &[u8; LS_SIZE] {
+        self.expect.copy_from_slice(&rec.base[..]);
+        apply(&mut self.expect, &run.entry);
+        apply(&mut self.expect, &run.exit);
+        &self.expect
+    }
+
     /// Compares the replay's result with the recorded one: the whole local store, the
     /// kept registers, and that every recorded transfer was replayed.
     pub fn check(
@@ -900,13 +1141,13 @@ impl Bench {
             return Err(e.clone());
         }
         let mut why = String::new();
-        self.expect.copy_from_slice(&rec.base[..]);
-        apply(&mut self.expect, &run.entry);
-        apply(&mut self.expect, &run.exit);
+        self.expected(rec, run);
         // SAFETY: as in `store`; read only.
         let ls = unsafe { &*(self.ls as *const [u8; LS_SIZE]) };
-        if let Some(a) = (0..LS_SIZE).find(|&i| ls[i] != self.expect[i]) {
-            let n = (a..LS_SIZE).filter(|&i| ls[i] != self.expect[i]).count();
+        let dead = rec.job.dead(&run.entry_regs());
+        let differs = |i: &usize| ls[*i] != self.expect[*i] && !dead.contains(i);
+        if let Some(a) = (0..LS_SIZE).find(differs) {
+            let n = (a..LS_SIZE).filter(differs).count();
             why += &format!(
                 " ls@{a:05X} got {:02X} recorded {:02X} ({n} bytes);",
                 ls[a], self.expect[a]
@@ -975,24 +1216,7 @@ pub fn verify(
 /// zero, flush to zero: the runtime's `SPU_FLOAT_RZ`, which the kernels' and the lifted
 /// code's fast paths look for), then puts the old mode back.
 pub fn with_spu_float_mode<T>(f: impl FnOnce() -> T) -> T {
-    #[cfg(target_arch = "aarch64")]
-    {
-        let old: u64;
-        // SAFETY: reading and writing FPCR changes only this thread's float mode, put back
-        // below; nothing here relies on round-to-nearest.
-        unsafe {
-            core::arch::asm!("mrs {}, fpcr", out(reg) old, options(nomem, nostack));
-            core::arch::asm!("msr fpcr, {}", in(reg) perihelion_runtime::spu::float::FPCR_RZ_FZ, options(nomem, nostack));
-        }
-        let r = f();
-        // SAFETY: as above.
-        unsafe { core::arch::asm!("msr fpcr, {}", in(reg) old, options(nomem, nostack)) };
-        r
-    }
-    #[cfg(not(target_arch = "aarch64"))]
-    {
-        f()
-    }
+    crate::jobs::simd::in_spu_mode(f)
 }
 
 #[cfg(test)]

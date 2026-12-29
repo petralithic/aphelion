@@ -31,7 +31,6 @@
 
 mod dds;
 mod extract;
-mod rsxhash;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};

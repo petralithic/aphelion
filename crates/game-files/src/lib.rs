@@ -1,7 +1,9 @@
 //! The player's own game files, read for the launcher: ISO images with the disc key
 //! ([`iso`], [`disc_key`], [`game_import`]), PSARC archives ([`psarc`]), the EBOOT ([`eboot`]), PARAM.SFO,
 //! the font's button icons and the weapon icons ([`font`]), the level archives' check and repair ([`level_check`]) and the companion's level maps
-//! ([`level_map`]), update 1.20's files and VFS ([`update`]), and zips of the game or update ([`zip`]). Pure Rust with no platform code: the Android launcher calls it over JNI
+//! ([`level_map`]), update 1.20's files and VFS ([`update`]), the draw engine's texture hash
+//! ([`rsxhash`]), zips of the game or update ([`zip`]), and whatever of these the player picked
+//! ([`pick`]). Pure Rust with no platform code: the Android launcher calls it over JNI
 //! (`android-jni`, `src/jni_api.rs`), and desktop tools can use it directly.
 
 use std::fmt;
@@ -14,12 +16,16 @@ pub mod game_import;
 pub mod iso;
 pub mod level_check;
 pub mod level_map;
+pub mod pick;
 pub mod psarc;
+pub mod rsxhash;
 pub mod update;
 pub mod zip;
 
 #[cfg(any(feature = "ios-ffi", test))]
-mod ios_api;
+pub mod ios_api;
+#[cfg(any(feature = "ios-ffi", test))]
+pub mod ios_game;
 #[cfg(feature = "android-jni")]
 mod jni_api;
 #[cfg(feature = "android-jni")]

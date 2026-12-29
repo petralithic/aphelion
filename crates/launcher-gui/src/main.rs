@@ -16,6 +16,7 @@ mod get;
 mod gfx;
 mod keys;
 mod net;
+mod playing;
 mod profile;
 mod settings_file;
 mod setup;

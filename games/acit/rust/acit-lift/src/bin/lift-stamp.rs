@@ -7,7 +7,7 @@
 //!
 //! Inputs: the executable and libsre bytes, the profile, PS3RECOMP_CHUNK_LINES and
 //! PS3RECOMP_STRAIGHT_MIN, and every
-//! file under the lift's code and data (ps3recomp's tools, Perihelion's compiler crate, which
+//! file under the lift's code and data (Perihelion's compiler crate, which
 //! writes the lifted files, scripts/, versions/, this crate,
 //! analysis/ghidra). Outputs: path, size and modification time of every published file, so
 //! an edited or deleted lifted file means a fresh lift. Anything unreadable means a fresh
@@ -31,7 +31,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 type Result<T> = std::result::Result<T, String>;
 
 const INPUT_DIRS: &[&str] = &[
-    "tools/perihelion/ps3recomp/tools",
     "tools/perihelion/crates/compiler",
     "scripts",
     "versions",
@@ -42,8 +41,6 @@ const INPUT_FILES: &[&str] = &[
     "rust/acit-lift/Cargo.toml",
     "rust/acit-lift/Cargo.lock",
     "tools/perihelion/Cargo.lock",
-    // The functions whose callers keep nothing in locals (reg_locals.rs).
-    "game/mod_hookable.txt",
 ];
 
 fn files(dir: &Path, out: &mut Vec<PathBuf>) {
