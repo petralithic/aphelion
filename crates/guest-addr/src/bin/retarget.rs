@@ -30,7 +30,6 @@ use std::process::ExitCode;
 /// to Rust that reads guest-addr).
 const ADDRESS_FILES: &[&str] = &[
     "game/hot_ppu.txt",
-    "game/mod_hookable.txt",
     "game/hot_spu_modules.cmake",
     "rust/acit-lift/src/bin/patch-lift.rs",
     "rust/acit-lift/src/bin/name-pass.rs",
@@ -162,7 +161,7 @@ impl<'a> Rewriter<'a> {
                 s.token(&g(c, 1), &g(c, 2), &g(c, 3), &g(c, 0))
             });
         }
-        if matches!(name, "game/hot_ppu.txt" | "game/mod_hookable.txt") {
+        if name == "game/hot_ppu.txt" {
             let re = self.listed.clone();
             return self.sub(&re, t, |s, c| {
                 s.token(&g(c, 1), &g(c, 2), &g(c, 3), &g(c, 0))
@@ -605,9 +604,24 @@ mod tests {
         let moved = map.convert(0x0050_A83C).unwrap();
         assert_ne!(moved, 0x0050_A83C);
         assert_eq!(t, format!("# 0050A83C stays\n{moved:08X} 1\n"));
+        // The European disc's list of hookable functions is the USA one moved.
+        let listed = |t: &str| -> Vec<u32> {
+            t.lines()
+                .filter_map(|l| u32::from_str_radix(l.split_once(' ')?.0, 16).ok())
+                .collect()
+        };
+        let usa = listed(include_str!(
+            "../../../../games/acit/versions/BCUS98124-1.00-mod-hookable.txt"
+        ));
+        assert!(!usa.is_empty());
         assert_eq!(
-            rw.text("game/mod_hookable.txt", "0050A83C luaD_throw 0050A83C\n"),
-            format!("{moved:08X} luaD_throw 0050A83C\n")
+            usa.iter().map(|&a| map.convert(a)).collect::<Vec<_>>(),
+            listed(include_str!(
+                "../../../../games/acit/versions/BCES00511-1.00-mod-hookable.txt"
+            ))
+            .into_iter()
+            .map(Some)
+            .collect::<Vec<_>>()
         );
         // The submodule table's first column only.
         let t = rw.text("scripts/spu_submodules.txt", "DBF400 10D00 abc\n");

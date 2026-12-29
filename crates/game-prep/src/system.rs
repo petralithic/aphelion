@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 pub const ON_DISC: &str = "PS3_UPDATE/PS3UPDAT.PUP";
 
 /// For a copy of the game made without its `PS3_UPDATE` folder.
-pub const NOT_THERE: &str = "This copy of the game was made without the disc's PS3_UPDATE folder, which holds the PS3 system software. Add PS3UPDAT.PUP from your own disc (it is in PS3_UPDATE), the disc's .iso, or a libsre.prx you already have.";
+pub const NOT_THERE: &str = "It is in PS3UPDAT.PUP, in the disc's PS3_UPDATE folder, and this copy of the game was made without that folder. Add PS3UPDAT.PUP from your own disc (version 3.01), or the whole disc's .iso.";
 
 const MAGIC: &[u8] = b"SCEUF";
 
@@ -43,9 +43,13 @@ impl Found {
     }
 }
 
+fn starts_with(path: &Path, magic: &[u8]) -> bool {
+    let mut start = vec![0u8; magic.len()];
+    File::open(path).is_ok_and(|mut f| f.read_exact(&mut start).is_ok()) && start == magic
+}
+
 fn is_pup(path: &Path) -> bool {
-    let mut magic = [0u8; 5];
-    File::open(path).is_ok_and(|mut f| f.read_exact(&mut magic).is_ok()) && magic == MAGIC
+    starts_with(path, MAGIC)
 }
 
 /// Finds it for the game in `game` (the folder holding `PS3_GAME`): beside `PS3_GAME`, beside
@@ -75,7 +79,8 @@ fn in_folder(game: &Path) -> Option<PathBuf> {
         .find(|p| is_pup(p))
 }
 
-/// Finds it in what the player picked: the file itself, a disc folder, an `.iso` (with its
+/// Finds it in what the player picked: the file itself (or the locked `libsre.sprx` out of it, which is
+/// all that is needed), a disc folder, an `.iso` (with its
 /// `.dkey` when encrypted) or a `.zip`.
 pub fn in_picked(
     picked: &Path,
@@ -83,7 +88,7 @@ pub fn in_picked(
     into: &Path,
     tick: &mut Tick<'_>,
 ) -> Result<Option<Found>> {
-    if is_pup(picked) {
+    if is_pup(picked) || starts_with(picked, b"SCE\0") {
         return Ok(Some(Found::Theirs(picked.to_path_buf())));
     }
     if picked.is_dir() {

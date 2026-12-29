@@ -260,8 +260,8 @@ pub const MENU: &[Row] = &[
         .help("On never tears. Low latency reacts fastest but can tear. Variable refresh suits G-Sync, FreeSync and ProMotion.")
         .of("mailbox", &[("mailbox", "On, newest frame"), ("fifo", "On, every frame"), ("vrr", "Variable refresh"), ("immediate", "Off, low latency")]).mac("immediate"),
     row(DISPLAY, "APH_FPS_CAP", "Frame rate").restart()
-        .help("Cooler steps down to 45 or 30 when the device gets hot. Steady 30 suits devices that can't hold 60.")
-        .of("", &[("", "Automatic"), ("60", "60"), ("auto", "Cooler (60, 45 or 30)"), ("30", "Steady 30")]),
+        .help("No limit is fastest. Match the screen stops at your screen's rate. Steady 30 is for slow devices.")
+        .of("unlocked", &[("unlocked", "No limit"), ("auto", "Cooler (60, 45 or 30)"), ("30", "Steady 30"), ("60", "60"), ("display", "Match the screen"), ("90", "90"), ("120", "120"), ("144", "144"), ("165", "165"), ("240", "240")]),
     row(DISPLAY, "APH_ASPECT", "Picture shape")
         .help("Your screen's shape shows more of the world on a wide screen. The others add bars, or stretch the picture.")
         .of("native", &[("native", "Your screen's"), ("16:9", "16:9"), ("16:10", "16:10"), ("21:9", "21:9"), ("32:9", "32:9"), ("stretch", "Stretched")]),
@@ -925,6 +925,25 @@ mod tests {
                 };
                 assert!(r.choices.iter().any(|c| has(&c)), "{}: {v}", r.key);
             }
+        }
+    }
+
+    /// 1.0 offered 60 at most, so a 144 Hz screen was held to 60 though the engine goes higher.
+    #[test]
+    fn frame_rate_goes_above_60() {
+        let row = MENU.iter().find(|r| r.key == "APH_FPS_CAP").unwrap();
+        let table = crate::SETTINGS
+            .iter()
+            .find(|s| s.key == "APH_FPS_CAP")
+            .unwrap();
+        assert_eq!(
+            (row.default, table.default),
+            ("unlocked", "unlocked"),
+            "no cap unless picked"
+        );
+        for v in ["display", "120", "144", "unlocked"] {
+            assert!(table.choices.iter().any(|(c, _)| *c == v), "launchers: {v}");
+            assert!(row.choices.iter().any(|c| c.0 == v), "menu: {v}");
         }
     }
 }

@@ -34,6 +34,10 @@ internal object NativeBridge {
     /** The screen's safe area, left and top edges as fractions of it: the FPS counter is drawn that far in. */
     @JvmStatic external fun setSafeInset(x: Float, y: Float)
 
+    /** The camera cutouts at the screen's sides, which the touch controls keep clear of: how far each reaches
+     *  in (0 for none), its top and its bottom, as fractions of the screen. */
+    @JvmStatic external fun setCutouts(left: Float, leftTop: Float, leftBottom: Float, right: Float, rightTop: Float, rightBottom: Float)
+
     /** One atomic input transaction. Frames are guest flips, never pad polls. */
     @JvmStatic external fun press(mask: Int, frames: Int): Int
 

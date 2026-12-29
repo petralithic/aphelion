@@ -29,6 +29,9 @@
 //! so the narrow lane, the main thread and guest memory see the same results, sooner. The
 //! staging area is in the job's heap, between its image's end (0x32510) and its stack, which
 //! no recorded run of the job (start, ring, query, command: 4,300 runs) ever wrote.
+//! A command that runs in Rust ([`super::broad_cmd`]) does the same itself; what follows is for
+//! the lifted ones.
+//!
 //! `APH_BP_PIPE=check` also hashes the staging area after each use and counts any change
 //! made by anyone else before the next ([`stats`], every 5 s).
 
@@ -77,6 +80,11 @@ fn mode() -> Mode {
         Ok("check") => Mode::Check,
         _ => Mode::On,
     })
+}
+
+/// Whether commands are searched for while the narrow lane works on the last one.
+pub fn on() -> bool {
+    mode() != Mode::Off
 }
 
 /// A hand-over the broad lane has deferred.

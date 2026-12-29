@@ -6,8 +6,8 @@ use aphelion_mod_api::{Host, Mod, Original, Ppu};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// `luaD_throw(lua_State* L, int errcode)` on the US disc.
-const LUAD_THROW: u32 = 0x0050_A83C;
+/// `luaD_throw(lua_State* L, int errcode)` on update 1.20 (0x0050A83C on the USA disc).
+const LUAD_THROW: u32 = 0x0050_B0DC;
 
 static HOST: OnceLock<&'static dyn Host> = OnceLock::new();
 static ORIGINAL: Original = Original::new();

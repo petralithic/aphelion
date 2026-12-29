@@ -8,10 +8,127 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::game_import::sfo_field;
-use crate::{Result, invalid};
+use crate::{Result, eboot, invalid};
 
 /// Where the update is installed, under `dev_hdd0`.
 pub const INSTALL_DIR: &str = "game/BCUS98124";
+/// The update's decrypted program, in the update's folder.
+pub const PROGRAM: &str = "USRDIR/EBOOT.ELF";
+
+/// The program in the update folder `dir`, however its name is spelled: RPCS3 writes
+/// `EBOOT.elf`, and an iPhone's files are told apart by case.
+#[must_use]
+pub fn program(dir: &Path) -> Option<PathBuf> {
+    let plain = dir.join(PROGRAM);
+    if plain.is_file() {
+        return Some(plain);
+    }
+    let mut files = fs::read_dir(dir.join("USRDIR")).ok()?.flatten();
+    files.find_map(|e| {
+        let named = e.file_name().eq_ignore_ascii_case("EBOOT.ELF");
+        (named && e.path().is_file()).then(|| e.path())
+    })
+}
+
+/// `install` holds update 1.20 and its program, the one with this SHA-256
+/// ([`eboot::KNOWN_SHA256`] but in tests).
+#[must_use]
+pub fn is_ready(install: &Path, sha256: &str) -> bool {
+    validate(install).is_ok() && program(install).is_some_and(|p| eboot::is(&p, sha256))
+}
+
+fn beside(install: &Path, what: &str) -> Result<PathBuf> {
+    let (Some(parent), Some(name)) = (install.parent(), install.file_name()) else {
+        return Err(invalid("The update's folder has no place to go."));
+    };
+    Ok(parent.join(format!(".{}.{what}", name.to_string_lossy())))
+}
+
+/// An empty folder beside `install` to put a new update together in, for [`swap`].
+pub fn incoming(install: &Path) -> Result<PathBuf> {
+    forget_incoming(install)?;
+    let dir = beside(install, "incoming")?;
+    fs::create_dir_all(&dir)?;
+    Ok(dir)
+}
+
+/// Clears away what a stopped [`incoming`] left, if anything.
+pub fn forget_incoming(install: &Path) -> Result<()> {
+    let dir = beside(install, "incoming")?;
+    if dir.exists() {
+        fs::remove_dir_all(&dir)?;
+    }
+    Ok(())
+}
+
+/// Clears away the copies of the program a stopped [`put_program`] left in `install`.
+pub fn forget_staged(install: &Path) {
+    let files = fs::read_dir(install.join("USRDIR"));
+    for e in files.into_iter().flatten().flatten() {
+        if eboot::is_staged(&e.file_name()) {
+            let _ = fs::remove_file(e.path());
+        }
+    }
+}
+
+/// Puts back the update a [`swap`] that was cut short had moved away.
+pub fn recover(install: &Path) -> Result<()> {
+    let old = beside(install, "old")?;
+    if old.exists() {
+        if install.exists() {
+            fs::remove_dir_all(&old)?;
+        } else {
+            fs::rename(&old, install)?;
+        }
+    }
+    Ok(())
+}
+
+/// Swaps the whole, checked update in `incoming` in at `install`. The one there stays until then,
+/// and comes back when it fails.
+pub fn swap(incoming: &Path, install: &Path) -> Result<()> {
+    recover(install)?;
+    let old = beside(install, "old")?;
+    if install.exists() {
+        fs::rename(install, &old)?;
+    }
+    if let Err(e) = fs::rename(incoming, install) {
+        recover(install)?;
+        return Err(e.into());
+    }
+    // Left behind, it goes at the next start.
+    let _ = fs::remove_dir_all(&old);
+    Ok(())
+}
+
+/// Copies update 1.20's program at `from` into the update folder `install`, checked against its
+/// SHA-256, in place of the one there.
+pub fn put_program(from: &Path, install: &Path, sha256: &str) -> Result<()> {
+    let dir = install.join("USRDIR");
+    let (part, hash) = eboot::stage(&mut fs::File::open(from)?, &dir)?;
+    if hash != sha256 {
+        let _ = fs::remove_file(&part);
+        return Err(invalid("This program isn't update 1.20's."));
+    }
+    name_program(&part, install)
+}
+
+/// Names the checked copy `part` as `install`'s program. The one there before goes after that, so
+/// there is one whatever cuts this short.
+fn name_program(part: &Path, install: &Path) -> Result<()> {
+    fs::rename(part, install.join(PROGRAM))?;
+    let files = fs::read_dir(install.join("USRDIR"))?.flatten();
+    let named: Vec<_> = files
+        .filter(|e| e.file_name().eq_ignore_ascii_case("EBOOT.ELF") && e.path().is_file())
+        .collect();
+    // Where case doesn't tell files apart there is only the new one, maybe still spelled as the old.
+    if named.len() > 1 {
+        for old in named.iter().filter(|e| e.file_name() != "EBOOT.ELF") {
+            fs::remove_file(old.path())?;
+        }
+    }
+    Ok(())
+}
 
 /// Checks an update folder: `PARAM.SFO` of BCUS98124 version 01.20 and a `USRDIR` folder.
 pub fn validate(dir: &Path) -> Result<()> {
@@ -92,11 +209,12 @@ fn link(_source: &Path, _dest: &Path) -> Result<()> {
 }
 
 #[cfg(all(test, unix))]
-mod tests {
-    use super::{INSTALL_DIR, build_vfs, validate};
+pub mod tests {
+    use super::{INSTALL_DIR, build_vfs, name_program, program, validate};
     use std::fs;
 
-    fn sfo(fields: &[(&str, &str)]) -> Vec<u8> {
+    #[must_use]
+    pub fn sfo(fields: &[(&str, &str)]) -> Vec<u8> {
         let mut keys = Vec::new();
         let mut data = Vec::new();
         let mut index = Vec::new();
@@ -149,6 +267,22 @@ mod tests {
             .unwrap();
             assert_eq!(validate(&d).is_ok(), ok, "{title} {ver}");
         }
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn the_old_program_goes_only_once_the_new_one_is_there() {
+        let d = tmp("program");
+        let usrdir = d.join("USRDIR");
+        fs::create_dir_all(&usrdir).unwrap();
+        fs::write(usrdir.join("EBOOT.elf"), b"old").unwrap();
+        let part = usrdir.join(".eboot-1-2.pending");
+        assert!(name_program(&part, &d).is_err(), "there is no new one");
+        assert_eq!(fs::read(program(&d).unwrap()).unwrap(), b"old");
+        fs::write(&part, b"new").unwrap();
+        name_program(&part, &d).unwrap();
+        assert_eq!(fs::read(program(&d).unwrap()).unwrap(), b"new");
+        assert_eq!(fs::read_dir(&usrdir).unwrap().count(), 1);
         fs::remove_dir_all(&d).unwrap();
     }
 

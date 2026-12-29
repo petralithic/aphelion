@@ -558,7 +558,8 @@ pub const POST_BIT: u32 = 17;
 /// - 51 to 55: character materials (round 6);
 /// - 56: in-game cutscenes in the game's 16:9 frame, [`FRAME_EFFECTS`] from [`FRAME_BIT`]
 ///   (`CFRAME`; branch fx/ultrawide);
-/// - 57 to 63: free.
+/// - 57: haze over distance, the second of [`FRAME_EFFECTS`] (`AIR`);
+/// - 58 to 63: free.
 /// - 41 to 50: claimed by other round 6 branches (blast heat, water refraction and foam, ray-traced
 ///   water reflections and AO, water effects, ray-traced point-light shadows);
 /// - 51: character skin, [`CHARACTER_EFFECTS`] from [`CHARACTER_BIT`], `CHAR_SSS` (#589);
@@ -566,7 +567,7 @@ pub const POST_BIT: u32 = 17;
 /// - 53: character wet eyes, `CHAR_EYES` (#589);
 /// - 54: character cloth and leather sheen, `CHAR_SHEEN` (#589);
 /// - 55: character worn metal and armour, `CHAR_WEAR` (#589);
-/// - 56 to 63: free.
+/// - 58 to 63: free.
 pub type Effects = u64;
 
 const TONE: Effects = 1 << POST_BIT;
@@ -667,12 +668,21 @@ pub const CUTSCENE_FRAME: Feature = Feature {
     remastered: true,
 };
 
-/// How the picture is framed, from [`FRAME_BIT`].
-pub const FRAME_EFFECTS: [&Feature; 1] = [&CUTSCENE_FRAME];
-const FRAME_DEFINES: [&str; 1] = ["CUTSCENE_FRAME"];
+/// Air between the near and the far. Off in Remastered until it has been seen in play.
+pub const DEEP_AIR: Feature = Feature {
+    key: "deep_air",
+    label: "Deep air",
+    help: "Far scenery fades into light haze, thicker near the ground and warmer towards the sun, so the distance reads as distance. What is within a few steps stays clear.",
+    remastered: false,
+};
+
+/// How the picture is framed and the air in it, from [`FRAME_BIT`].
+pub const FRAME_EFFECTS: [&Feature; 2] = [&CUTSCENE_FRAME, &DEEP_AIR];
+const FRAME_DEFINES: [&str; 2] = ["CUTSCENE_FRAME", "DEEP_AIR"];
 /// The first framing effect's bit.
 pub const FRAME_BIT: u32 = 56;
 const CFRAME: Effects = 1 << FRAME_BIT;
+const AIR: Effects = 1 << (FRAME_BIT + 1);
 /// What ray tracing takes over beyond the shadows, from [`REFLECT_BIT`].
 pub const REFLECT_EFFECTS: [&Feature; 2] = [&RT_WATER_REFLECT, &RT_AMBIENT_OCCLUSION];
 const REFLECT_DEFINES: [&str; 2] = ["RT_WATER_REFLECT", "RT_AO"];
@@ -789,6 +799,7 @@ const PARAMS: Effects = WET
     | IMPACT
     | PLACED
     | CFRAME
+    | AIR
     | BHEAT
     | WFIRE;
 
@@ -1582,7 +1593,8 @@ pub const REPLACEMENTS: &[Replacement] = &[
             | RTP
             | BHEAT
             | BSHADE
-            | WFIRE,
+            | WFIRE
+            | AIR,
     },
     // Water (Krell Canyon's pools and falls): waves, refraction and shore foam.
     Replacement {
@@ -2242,6 +2254,7 @@ mod tests {
             (VOLF, "VOL_FOG"),
             (RIPPLE, "WATER_RIPPLES"),
             (CFRAME, "CUTSCENE_FRAME"),
+            (AIR, "DEEP_AIR"),
             (RTW, "RT_WATER_REFLECT"),
             (RTAO, "RT_AO"),
             (RTP, "RT_POINT"),

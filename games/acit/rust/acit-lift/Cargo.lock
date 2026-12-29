@@ -254,7 +254,7 @@ dependencies = [
 [[package]]
 name = "perihelion-compiler"
 version = "0.1.0"
-source = "git+https://github.com/petralithic/perihelion?rev=fa0958ae59586f40868c6e3208a1ddbc0e9575ae#fa0958ae59586f40868c6e3208a1ddbc0e9575ae"
+source = "git+https://github.com/petralithic/perihelion?rev=a44d6423ad2873ed9ede6daf8c86e96a0de2f3c9#a44d6423ad2873ed9ede6daf8c86e96a0de2f3c9"
 dependencies = [
  "rayon",
  "regex",

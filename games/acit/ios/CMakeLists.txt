@@ -1,6 +1,6 @@
 # The game for iPhone and iPad (and the iOS Simulator): SDL3 and sdl2-compat from source,
 # glslang, MoltenVK's headers, then the game project with the update 1.20 lift and the Swift
-# shell (shell/main.swift) linked in. `aphelion build --ios` (crates/launcher/src/build/ios.rs)
+# shell (shell/*.swift) linked in. `aphelion build --ios` (crates/launcher/src/build/ios.rs)
 # configures it with CMake's iOS support and puts the result in an app bundle:
 #
 #   cmake -S games/acit/ios -B BUILD -G Ninja -DCMAKE_SYSTEM_NAME=iOS \
@@ -175,15 +175,16 @@ else()
     set(_aph_swift_target "arm64-apple-ios${CMAKE_OSX_DEPLOYMENT_TARGET}")
     set(_aph_swift_plat iphoneos)
 endif()
-set(_aph_shell_src "${CMAKE_CURRENT_LIST_DIR}/shell/main.swift")
+set(_aph_shell_src "${CMAKE_CURRENT_LIST_DIR}/shell/main.swift"
+    "${CMAKE_CURRENT_LIST_DIR}/shell/Setup.swift" "${CMAKE_CURRENT_LIST_DIR}/shell/SetupScreen.swift")
 set(_aph_shell_hdr "${CMAKE_CURRENT_LIST_DIR}/shell/aphelion_ios.h")
 set(_aph_shell_obj "${CMAKE_BINARY_DIR}/aphelion_shell.o")
 add_custom_command(OUTPUT "${_aph_shell_obj}"
-    COMMAND "${_aph_swiftc}" -c -O -swift-version 6 -module-name AphelionShell
+    COMMAND "${_aph_swiftc}" -c -O -whole-module-optimization -swift-version 6 -module-name AphelionShell
         -target ${_aph_swift_target} -sdk "${_aph_sdk}"
-        -import-objc-header "${_aph_shell_hdr}" "${_aph_shell_src}" -o "${_aph_shell_obj}"
-    DEPENDS "${_aph_shell_src}" "${_aph_shell_hdr}"
-    COMMENT "Compiling the Swift shell (ios/shell/main.swift)"
+        -import-objc-header "${_aph_shell_hdr}" ${_aph_shell_src} -o "${_aph_shell_obj}"
+    DEPENDS ${_aph_shell_src} "${_aph_shell_hdr}"
+    COMMENT "Compiling the Swift shell (ios/shell)"
     VERBATIM)
 # The game target lives in game/, where this directory's custom command output isn't a known
 # source: build it through a target here and link the object by path.

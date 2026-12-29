@@ -24,6 +24,8 @@ pub mod acit;
 pub mod games;
 pub mod host;
 #[cfg(feature = "net")]
+pub mod nearby;
+#[cfg(feature = "net")]
 pub mod peers;
 pub mod warp;
 
@@ -323,14 +325,24 @@ fn set_file_time(path: &Path, t: SystemTime) -> io::Result<()> {
     f.set_modified(t)
 }
 
-/// Sets a directory's write time. Windows can't open a directory as a file, so it is left as is
-/// there.
+/// Sets a directory's write time. Windows opens a directory only with
+/// `FILE_FLAG_BACKUP_SEMANTICS`, and needs no more than attribute-write access for this.
 fn set_dir_time(dir: &Path, t: SystemTime) -> io::Result<()> {
-    match fs::File::open(dir) {
-        Ok(f) => f.set_modified(t),
-        Err(_) if cfg!(windows) => Ok(()),
-        Err(e) => Err(e),
-    }
+    #[cfg(windows)]
+    let f = {
+        use std::os::windows::fs::OpenOptionsExt;
+        /// `FILE_WRITE_ATTRIBUTES`.
+        const WRITE_ATTRIBUTES: u32 = 0x100;
+        /// `FILE_FLAG_BACKUP_SEMANTICS`.
+        const BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        fs::File::options()
+            .access_mode(WRITE_ATTRIBUTES)
+            .custom_flags(BACKUP_SEMANTICS)
+            .open(dir)?
+    };
+    #[cfg(not(windows))]
+    let f = fs::File::open(dir)?;
+    f.set_modified(t)
 }
 
 /// Copies a whole directory tree (a full backup before a merge).

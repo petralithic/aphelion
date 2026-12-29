@@ -64,7 +64,8 @@ mod tests {
     fn returns_when_work_comes_and_gives_up_after_the_window() {
         let c = (Duration::from_millis(20), Duration::from_micros(25));
         let mut n = 0;
-        assert!(fine_wait(c, || {
+        // Work ends the wait, so a busy machine only makes this window go unused.
+        assert!(fine_wait((Duration::from_secs(60), c.1), || {
             n += 1;
             n == 3
         }));

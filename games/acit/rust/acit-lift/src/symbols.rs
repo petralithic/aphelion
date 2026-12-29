@@ -490,8 +490,10 @@ fn files(dir: &Path, wanted: &[&str], out: &mut Vec<PathBuf>) {
     }
 }
 
-/// Whether a file belongs to one platform by its name, as `boot/windows.rs` and `boot/android/`.
+/// Whether a file belongs to one platform by its name, as `boot/windows.rs` and `boot/android/`,
+/// with either system's separators.
 fn file_allowed(p: &str, t: Target) -> bool {
+    let p = p.replace('\\', "/");
     [("android", Target::Android), ("windows", Target::Windows)]
         .iter()
         .all(|(n, only)| {
@@ -606,7 +608,8 @@ fn patched_copy(runtime: &Path, to: &Path, patch: &Path) -> Result<()> {
         fs::copy(runtime.join("CMakeLists.txt"), to.join("CMakeLists.txt"))
             .map_err(|e| e.to_string())?;
     }
-    let patch = fs::canonicalize(patch).map_err(|e| format!("{}: {e}", patch.display()))?;
+    // Not `canonicalize`: on Windows that gives a `\\?\` path, which git cannot open.
+    let patch = std::path::absolute(patch).map_err(|e| format!("{}: {e}", patch.display()))?;
     let out = std::process::Command::new("git")
         .args(["apply", "--whitespace=nowarn"])
         .arg(&patch)
@@ -653,6 +656,15 @@ mod tests {
         let c = "static inline int aph_diag_switch(const char* n) { return n[0] == '{'; }\nvoid aph_real(uint8_t* a) {}";
         assert_eq!(lacks(rust, c, Target::Android), ["aph_diag_switch"]);
         assert!(lacks(rust, c, Target::Windows).is_empty());
+    }
+
+    #[test]
+    fn a_file_named_for_a_platform_counts_only_there() {
+        for p in ["src/android.rs", r"src\android.rs", r"src\android\jni.rs"] {
+            assert!(file_allowed(p, Target::Android), "{p}");
+            assert!(!file_allowed(p, Target::Windows), "{p}");
+        }
+        assert!(file_allowed(r"src\boot.rs", Target::Windows));
     }
 
     #[test]

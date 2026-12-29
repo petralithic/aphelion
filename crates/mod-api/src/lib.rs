@@ -109,7 +109,7 @@ pub trait Host: Sync {
     /// behaviour (the next hook in the chain, or the game's own code).
     ///
     /// Calls the recompiler folded into their caller skip the hook: the functions listed in
-    /// `game/mod_hookable.txt` are never folded, so every call is seen. On arm64 builds only those
+    /// the version's `versions/*-mod-hookable.txt` are never folded, so every call is seen. On arm64 builds only those
     /// can be hooked: any other is refused, since its callers may leave registers it doesn't
     /// read out of the context.
     ///

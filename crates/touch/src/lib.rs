@@ -27,6 +27,8 @@
 
 pub mod screen;
 pub mod sdl;
+#[cfg(any(test, all(feature = "sdl", target_os = "ios", target_abi = "sim")))]
+mod sim_test;
 
 /// Pad button bits, in the PS3 pad's digital button order.
 pub mod pad {
@@ -135,6 +137,25 @@ pub const LEFT_STICK: usize = 16;
 pub const FIRE: usize = 17;
 /// The layout index of the right stick.
 pub const RIGHT_STICK: usize = 18;
+
+/// The parts a right thumb goes between: they move together, so the gaps stay.
+const RIGHT_THUMB: [usize; 6] = [0, 1, 2, 3, FIRE, RIGHT_STICK];
+
+/// Space left between a camera cutout and a control moved clear of it, in frame heights.
+const CUTOUT_GAP: f32 = 0.01;
+
+/// The camera cutout at one side of the screen, or of the frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Cutout {
+    /// How far it reaches in from that side, as a fraction of the width. 0 for none.
+    pub depth: f32,
+    /// Its top and bottom, as fractions of the height.
+    pub top: f32,
+    pub bottom: f32,
+}
+
+/// The cutouts at the left and the right side.
+pub type Cutouts = [Cutout; 2];
 
 /// Thumb travel for full stick deflection, in frame heights.
 const STICK_RANGE: f32 = 0.12;
@@ -498,6 +519,9 @@ impl Default for CameraStick {
 #[derive(Clone, Debug)]
 pub struct TouchControls {
     settings: Settings,
+    /// The layout at the player's settings.
+    base: [Button; PARTS],
+    /// The same, clear of the cutouts.
     layout: [Button; PARTS],
     fingers: Vec<Finger>,
     anchor: (f32, f32),
@@ -520,6 +544,16 @@ pub struct TouchControls {
 fn axis(d: f32) -> u8 {
     let v = (d / STICK_RANGE).clamp(-1.0, 1.0);
     (128.0 + v * 127.0).round().clamp(0.0, 255.0) as u8
+}
+
+/// How far a part has to move in from a side to be clear of its cutout, as a fraction of the
+/// width. `x` is the part's centre from that side.
+fn under(x: f32, k: &Button, cutout: &Cutout, aspect: f32) -> f32 {
+    let beside = k.y + k.r > cutout.top && k.y - k.r < cutout.bottom;
+    if k.r <= 0.0 || cutout.depth <= 0.0 || !beside {
+        return 0.0;
+    }
+    (cutout.depth + (k.r + CUTOUT_GAP) / aspect - x).max(0.0)
 }
 
 impl TouchControls {
@@ -550,6 +584,7 @@ impl TouchControls {
         }
         TouchControls {
             settings,
+            base: layout,
             layout,
             fingers: Vec::with_capacity(MAX_FINGERS),
             anchor: (0.0, 0.0),
@@ -573,9 +608,28 @@ impl TouchControls {
         &self.settings
     }
 
-    /// The layout at the player's size.
+    /// The layout at the player's settings, clear of the cutouts.
     pub fn layout(&self) -> &[Button; PARTS] {
         &self.layout
+    }
+
+    /// Moves the parts that would sit under a camera cutout toward the middle, just clear of it,
+    /// on top of the player's own inset. The rest stay where they are. The cutouts are in frame
+    /// coordinates; `aspect` is the frame's width over its height.
+    pub fn clear_of(&mut self, cutouts: &Cutouts, aspect: f32) {
+        self.layout = self.base;
+        let [left, right] = cutouts;
+        for i in 0..PARTS {
+            let k = &self.base[i];
+            self.layout[i].x += under(k.x, k, left, aspect) - under(1.0 - k.x, k, right, aspect);
+        }
+        let moved = RIGHT_THUMB
+            .map(|i| self.layout[i].x - self.base[i].x)
+            .into_iter()
+            .fold(0.0, f32::min);
+        for i in RIGHT_THUMB {
+            self.layout[i].x = self.base[i].x + moved;
+        }
     }
 
     /// Forgets every finger, the held buttons and any camera motion not yet
@@ -916,6 +970,19 @@ impl FrameRect {
             (x - self.x0) / (self.x1 - self.x0),
             (y - self.y0) / (self.y1 - self.y0),
         )
+    }
+}
+
+impl FrameRect {
+    /// The screen's cutouts in frame coordinates. Bars beside the frame take up their share.
+    fn cutouts(&self, screen: &Cutouts) -> Cutouts {
+        let (w, h) = (self.x1 - self.x0, self.y1 - self.y0);
+        let bars = [self.x0, 1.0 - self.x1];
+        [0, 1].map(|i| Cutout {
+            depth: ((screen[i].depth - bars[i]) / w).max(0.0),
+            top: (screen[i].top - self.y0) / h,
+            bottom: (screen[i].bottom - self.y0) / h,
+        })
     }
 }
 

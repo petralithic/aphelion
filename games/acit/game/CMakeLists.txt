@@ -330,7 +330,6 @@ endif()
 # ppu_recomp.h, so they can only be built against a particular lift.
 set(PS3RECOMP_SCAFFOLD
     "${PS3RECOMP_DIR}/runtime/ppu/ppu_loader.cpp"
-    "${PS3RECOMP_DIR}/runtime/ppu/ppu_sysprx.cpp"
 )
 
 # ---------------------------------------------------------------------------
@@ -408,8 +407,7 @@ target_sources(${PROJECT_NAME} PRIVATE
 )
 # Every hook on the lift. The lift is generated once and patched by patch-lift
 # (rust/acit-lift), so a lift patched before a hook was added would build without
-# it. Before the game compiles, check-lift-hooks (rust/acit-lift, which reads the
-# 2.6 GB lift in seconds where the Python scripts took minutes) re-runs the
+# it. Before the game compiles, check-lift-hooks (rust/acit-lift) re-runs the
 # patcher when it, a hook table under versions/ or the lift is newer than the
 # last check, and stops the build if any hook in
 # versions/<profile>-hook-symbols.txt is missing. The profile comes from the
@@ -418,15 +416,15 @@ target_sources(${PROJECT_NAME} PRIVATE
 set(APH_GAME_PROFILE "" CACHE STRING "Game profile of RECOMP_DIR (empty: from HOST_DIR/game_version.h, else BCUS98124-1.00)")
 set(APH_ELF "" CACHE FILEPATH "Decrypted EBOOT.ELF of RECOMP_DIR's lift (needed to re-patch an update lift)")
 set(APH_CHECK_HOOKS ON CACHE BOOL "Re-patch the lift when needed and stop on missing hooks")
+set(_acit_profile "${APH_GAME_PROFILE}")
+if(NOT _acit_profile AND EXISTS "${HOST_DIR}/game_version.h")
+    file(STRINGS "${HOST_DIR}/game_version.h" _acit_profile_line REGEX "APH_GAME_PROFILE_ID")
+    string(REGEX REPLACE ".*\"([^\"]+)\".*" "\\1" _acit_profile "${_acit_profile_line}")
+endif()
+if(NOT _acit_profile)
+    set(_acit_profile "BCUS98124-1.00")
+endif()
 if(APH_CHECK_HOOKS)
-    set(_acit_profile "${APH_GAME_PROFILE}")
-    if(NOT _acit_profile AND EXISTS "${HOST_DIR}/game_version.h")
-        file(STRINGS "${HOST_DIR}/game_version.h" _acit_profile_line REGEX "APH_GAME_PROFILE_ID")
-        string(REGEX REPLACE ".*\"([^\"]+)\".*" "\\1" _acit_profile "${_acit_profile_line}")
-    endif()
-    if(NOT _acit_profile)
-        set(_acit_profile "BCUS98124-1.00")
-    endif()
     set(_acit_elf "${APH_ELF}")
     if(NOT _acit_elf AND _acit_profile STREQUAL "BCUS98124-1.00" AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../input/EBOOT.ELF")
         set(_acit_elf "${CMAKE_CURRENT_SOURCE_DIR}/../input/EBOOT.ELF")
@@ -500,7 +498,7 @@ if(ANDROID)
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/build_label.cmake"
         BYPRODUCTS "${APH_BUILD_LABEL_FILE}"
         VERBATIM)
-    foreach(_aph_jni setSafeInset prepareProgress press hold quickSelect beginQuickSelect
+    foreach(_aph_jni setSafeInset setCutouts prepareProgress press hold quickSelect beginQuickSelect
             updateQuickSelect endQuickSelect pageQuickSelect equip cancel setActive openMenu stats)
         target_link_options(${PROJECT_NAME} PRIVATE "LINKER:-u,Java_dev_aphelion_acit_NativeBridge_${_aph_jni}")
     endforeach()
@@ -578,7 +576,8 @@ if(SPU_SOURCES AND APH_HOT)
 endif()
 
 # The launcher hands off Unicode paths. Use UTF-8 for the game's narrow
-# file APIs, command line and environment on Windows 10 1903 and later.
+# file APIs, command line and environment on Windows 10 1903 and later. The manifest also has
+# the game draw the screen's real pixels where Windows scales it (150%, 250%).
 if(WIN32)
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/app.rc")
         # A custom app.rc supplies its own application manifest.
@@ -778,8 +777,16 @@ if(APHELION_ENGINE)
             "CFLAGS_${_aph_triple_env}=-O2" "CXXFLAGS_${_aph_triple_env}=-O2")
         # A dependency that is also a cdylib (iroh-relay) is linked even in this staticlib
         # build: zig c++ links it (with the libunwind Rust's gnullvm std needs) through the
-        # toolchain's linker wrapper, which drops the .def file zig rejects. Only cross builds
-        # have that wrapper so far; a Windows-host build needs the same shim.
+        # toolchain's linker wrapper, which drops the .def file zig rejects. On a Windows host
+        # that is a small program, compiled here.
+        if(CMAKE_HOST_WIN32 AND NOT APH_ZIG_LINKER AND NOT APH_ENGINE_LIB)
+            set(_aph_zig_link_rs "${CMAKE_CURRENT_LIST_DIR}/../windows/toolchain/zig-link.rs")
+            set(APH_ZIG_LINKER "${CMAKE_BINARY_DIR}/zig-link.exe")
+            set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_aph_zig_link_rs}")
+            execute_process(COMMAND ${CMAKE_COMMAND} -E env "ZIG_EXE=${ZIG_EXE}"
+                rustc --edition 2024 -O "${_aph_zig_link_rs}" -o "${APH_ZIG_LINKER}"
+                COMMAND_ERROR_IS_FATAL ANY)
+        endif()
         if(APH_ZIG_LINKER)
             string(TOUPPER "${_aph_triple_env}" _aph_triple_upper)
             list(APPEND _aph_env "CARGO_TARGET_${_aph_triple_upper}_LINKER=${APH_ZIG_LINKER}")
@@ -949,11 +956,11 @@ endif()
 # Code mods (crates/engine/src/acit/mods.rs, docs/MODDING.md): every lifted function gets a 16-byte hook
 # pad -- 14 bytes of nop before its entry, a 2-byte nop at it -- so a mod's hook is
 # two aligned stores, no instruction decoding. The entry nop costs one cycle a call.
-# mod_hookable.h (from mod_hookable.txt) keeps the functions mods hook from being folded into
-# their callers.
+# mod_hookable.h (from versions/<profile>-mod-hookable.txt) keeps the functions mods hook from
+# being folded into their callers.
 set(APH_HOOK_FLAGS "")
 if(WIN32 AND NOT MSVC AND NOT ANDROID)
-    aph_hookable_header("${APH_HOT_DIR}")
+    aph_hookable_header("${APH_HOT_DIR}" "${_acit_profile}")
     # As the compiler front end's two flags: zig's driver (0.17) can't parse the "16,14" form.
     set(APH_HOOK_FLAGS "-Xclang;-fpatchable-function-entry=16;-Xclang;-fpatchable-function-entry-offset=14;-include;${APH_HOT_DIR}/mod_hookable.h")
 endif()

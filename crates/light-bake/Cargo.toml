@@ -1,0 +1,37 @@
+[package]
+name = "aphelion-light-bake"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "Path-traces a level's light offline: the sun, the sky and what bounces between its surfaces"
+
+[lib]
+name = "aphelion_light_bake"
+
+[dependencies]
+# The hash a texture pack names a texture by.
+aphelion-game-files = { path = "../game-files" }
+aphelion-scene = { path = "../scene" }
+glam = "0.34.4"
+png = "0.18.1"
+rayon = "1"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+# Sizes, counts and colours move between u32, usize, u8 and f32.
+cast_possible_truncation = "allow"
+cast_possible_wrap = "allow"
+cast_precision_loss = "allow"
+cast_sign_loss = "allow"
+too_many_lines = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+many_single_char_names = "allow"
+similar_names = "allow"
+suboptimal_flops = "allow"
+
+[lints.cargo]
+unused_dependencies = "warn"

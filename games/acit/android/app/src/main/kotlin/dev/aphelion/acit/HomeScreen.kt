@@ -15,6 +15,18 @@ internal enum class Step(val title: String) {
         val OWN = listOf(GAME, UPDATE, PROGRAM)
         /** The public app: the game file brings the update too. */
         val PUBLIC = listOf(FILE, GAME)
+
+        /**
+         * The steps to show, in order. [get]: the app can get the update itself, so that comes first, as one step for
+         * the update and its program; the program is a step of its own only when just that is missing.
+         */
+        fun order(public: Boolean, get: Boolean, bad: Set<Step>): List<Step> = when {
+            get -> listOf(UPDATE) + (if (PROGRAM in bad && UPDATE !in bad) listOf(PROGRAM) else emptyList()) + (if (public) PUBLIC else listOf(GAME))
+            !public -> OWN
+            /* The game file brings the update: asked for on its own only when a file here came without it. */
+            FILE in bad -> PUBLIC
+            else -> PUBLIC + listOf(UPDATE, PROGRAM).filter { it in bad }
+        }
     }
 }
 
@@ -52,9 +64,9 @@ internal class Facts(val problems: Map<Step, Problem>, val found: Map<Step, Stri
             val why = if (!elf.exists()) "Not added yet." else try { EbootFile.validate(elf); if (EbootFile.isKnown(elf)) null else Store.EBOOT_NOT_120 } catch (e: IOException) { Store.ebootInvalid(e.message) }
             if (why == null) found[Step.PROGRAM] = "Added" else bad[Step.PROGRAM] = Problem(why, elf.exists())
             if (bad.isEmpty()) GameCheck.cached(c, store.gameRoot(), elf, store.update()).let { if (it.known() && !it.complete()) bad[Step.GAME] = Problem(it.line(), true) }
-            /* The game file brings the update: asked for on its own only when a file here came without it. */
-            val steps = if (wanted == null) Step.OWN else if (Step.FILE in bad) { bad.remove(Step.UPDATE); bad.remove(Step.PROGRAM); Step.PUBLIC }
-                else Step.PUBLIC + listOf(Step.UPDATE, Step.PROGRAM).filter { it in bad }
+            if (Step.UPDATE !in bad && Step.PROGRAM !in bad) GetUpdate.tidy(c)
+            val steps = Step.order(wanted != null, GetUpdate.available, bad.keys)
+            bad.keys.retainAll(steps.toSet())
             val saved = store.saveSlots().maxOfOrNull { File(it, "GAME.SAV").lastModified() } ?: 0L
             return Facts(bad, found, saved, store.enabledMods().size, SaveSync.enabled(store), steps)
         }
@@ -74,8 +86,16 @@ internal class Facts(val problems: Map<Step, Problem>, val found: Map<Step, Stri
     }
 }
 
-/** The steps this app has: the public one starts with the game file. */
-internal fun LauncherActivity.steps() = if (GameProgram.wanted(assets) == null) Step.OWN else Step.PUBLIC
+/** The steps this app has while nothing is added. */
+internal fun LauncherActivity.steps() = Step.order(GameProgram.wanted(assets) != null, GetUpdate.available, Step.entries.toSet())
+
+/** "ok", or what stands between the player and Play: the game first, then the public app's game file. */
+internal fun LauncherActivity.playStatus(): String {
+    val game = store.gameStatus()
+    val wanted = GameProgram.wanted(assets)
+    if (game != "ok" || wanted == null) return game
+    return GameProgram.problem(GameProgram.folder(filesDir), wanted)?.ifEmpty { GameProgram.NOT_ADDED } ?: "ok"
+}
 
 internal fun LauncherActivity.lastPlayFile() = File(store.base, ".last_play")
 

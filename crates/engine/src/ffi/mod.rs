@@ -12,17 +12,23 @@
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::io::Write;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock, PoisonError};
 
 use perihelion_runtime::spu::float::Fpu;
 use perihelion_runtime::spu::ls::{LS_SIZE, Ls, Mfc, cmd};
 
-use crate::jobs::{self, GUARD, broad_static, moby_bounds, render_mats, xform_consts};
+use perihelion_runtime::spu::private::ch::{RD_ATOMIC_STAT, RD_EVENT_STAT, WR_EVENT_ACK};
+
+use crate::jobs::fields::{GETLLAR, LockMfc, PUTLLC};
+use crate::jobs::{
+    self, GUARD, broad_cmd, broad_static, caustics, moby_bounds, moby_prerender, narrow_cmd,
+    record_sort, render_mats, tie_render, vtx_job, wavy_mesh, xform_consts,
+};
 
 use crate::bridge::{
-    aph_ppu_put, aph_put_hook_chain, aph_put_hook_prev, aph_spu_dma, aph_spu_wait_all, aph_vm_read,
-    aph_vm_read32,
+    aph_ppu_put, aph_put_hook_chain, aph_put_hook_prev, aph_spu_dma, aph_spu_rdch,
+    aph_spu_wait_all, aph_spu_wrch, aph_vm_read, aph_vm_read32,
 };
 
 mod inline;

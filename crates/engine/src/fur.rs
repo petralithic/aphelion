@@ -255,9 +255,17 @@ pub fn take_paired(fp: u64) -> Option<bool> {
 
 /// `ps` cutting shells into strands, lit as fur ([`SHEEN`]) when its vertex program passes the
 /// view (`lit`) and it lights as Ratchet's does.
+///
+/// The Simulator's GPU has no quad operations in pixel programs: there the program goes without
+/// its early cut, which changes no pixel.
 #[must_use]
 pub fn ps(ps: &str, lit: bool) -> Option<String> {
-    patch_ps_lit(ps, strands(), lit.then_some(&SHEEN))
+    let cut = patch_ps_lit(ps, strands(), lit.then_some(&SHEEN))?;
+    Some(if cfg!(all(target_os = "ios", target_abi = "sim")) {
+        format!("#define PH_FUR_NO_QUAD\n{cut}")
+    } else {
+        cut
+    })
 }
 
 /// Once a frame: the switch to the hook, for replacements loaded from now on.

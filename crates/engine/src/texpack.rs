@@ -55,6 +55,10 @@
 //! drawn in place of the plain image (the materials pack's upscale, say) while
 //! [`VECTOR_DECALS`] is on; the plain one stays the fallback when it is off.
 //!
+//! The light pack (`APH_LIGHT_PACK`) can hold a second pack in its `maps` folder: the lightmaps
+//! `light-bake` traced for a level, drawn in place of the game's while [`TRACED_LIGHT`] is on.
+//! Each folder in `maps` with a `pack.txt` is one more level's.
+//!
 //! `APH_TEXTURE_DUMP=<file>` appends the key of every texture the pack doesn't have, once each
 //! (`key fmt w h levels`), so a pack can be made from what a level loads. It changes nothing on
 //! screen and runs in either look.
@@ -96,6 +100,18 @@ pub const TEXTURES: Feature = Feature {
     remastered: true,
 };
 
+/// The switch for the light pack's lightmaps ([`TRACED_DIR`]). Off in Remastered until a level
+/// played with them has been checked.
+pub const TRACED_LIGHT: Feature = Feature {
+    key: "traced_light",
+    label: "Traced light",
+    help: "Draws the scenery with sunlight, shade and bounced light traced ray by ray ahead of time (the light pack's maps folder, made by light-bake), in place of the lightmaps the game shipped with. Costs nothing a frame: the maps are the size of the game's. Turn Placed lights off with it: they stand for lamps in the old maps. Changes as each map loads.",
+    remastered: false,
+};
+
+/// The light pack's folder of lightmaps, a pack of its own with a `pack.txt`.
+pub const TRACED_DIR: &str = "maps";
+
 /// The switch for `dense.txt`'s normal-map strength.
 pub const MATERIALS_DENSE_NORMAL: Feature = Feature {
     key: "materials_dense_normal",
@@ -136,11 +152,12 @@ pub const VECTOR_MENU_TEXT: Feature = Feature {
 /// The pack's subfolder for the font pages the game bakes.
 pub const BAKED_DIR: &str = "baked";
 
-/// Whether a texture can be a font page Scaleform fills as text appears: one channel (B8,
-/// swizzled or linear) and square, 256 to 1024 texels a side.
+/// Whether a texture can be a font page Scaleform fills as text appears: one linear channel
+/// (B8) and square, 256 to 1024 texels a side. A swizzled one is art: Zolar Forest's sun glow
+/// passed for letters, and its outline left a small hard disc for a sun.
 #[must_use]
 pub const fn glyph_page_shape(fmt: u32, w: u32, h: u32) -> bool {
-    fmt & 0x9F == 0x81 && w == h && w.is_power_of_two() && w >= 256 && w <= 1024
+    fmt & 0xBF == 0xA1 && w == h && w.is_power_of_two() && w >= 256 && w <= 1024
 }
 
 /// The vector images of a key, `<key>.<suffix>`, as [`pick`] prefers them.
@@ -381,6 +398,7 @@ pub fn write_png(path: &Path, w: u32, h: u32, rgba: &[u8]) -> Result<(), String>
 /// ([`Self::release_uploaded`]): the CPU keeps none of a pack's images once the GPU has them,
 /// and a texture the game uploads again (evicted, or the device recreated) is read from the pack
 /// again. Files that didn't read stay remembered, so they're logged once and not retried.
+#[derive(Default)]
 pub struct Pack {
     files: HashMap<String, PathBuf>,
     /// Each key's material maps, by slot ([`MAP_SUFFIXES`]).
@@ -395,6 +413,8 @@ pub struct Pack {
     /// The stems (`<key>.msdf`) of the font pages baked in game ([`BAKED_DIR`]), drawn only
     /// under [`VECTOR_MENU_TEXT`].
     baked: HashSet<String>,
+    /// The light pack's lightmaps by key, drawn only under [`TRACED_LIGHT`].
+    traced: HashMap<String, PathBuf>,
 }
 
 /// `dense.txt`'s keys (lower case) and strengths: `KEY [STRENGTH]` a line, `#` comments,
@@ -543,7 +563,8 @@ impl Pack {
                 .and_then(|s| s.strip_suffix(".png"))
                 .filter(|s| {
                     s.strip_suffix(".msdf")
-                        .is_some_and(|k| parse_key(k).is_some())
+                        .and_then(parse_key)
+                        .is_some_and(|k| glyph_page_shape(k.fmt.into(), k.w, k.h))
                 })
                 .map(str::to_ascii_lowercase)
                 && !files.contains_key(&stem)
@@ -565,7 +586,56 @@ impl Pack {
             decoded: HashMap::new(),
             emissive,
             baked,
+            traced: HashMap::new(),
         })
+    }
+
+    /// Takes the lightmaps of the pack folder `dir` and of every pack folder in it, one a level,
+    /// and says how many there are. A map two levels share stays the game's: they light it
+    /// differently, and nothing here says which level is on.
+    ///
+    /// # Errors
+    /// As [`Self::open`], and when there is no pack at all.
+    pub fn add_traced(&mut self, dir: &Path) -> Result<usize, String> {
+        let mut levels: Vec<PathBuf> = std::fs::read_dir(dir)
+            .map_err(|e| format!("{}: {e}", dir.display()))?
+            .flatten()
+            .map(|e| e.path())
+            .chain([dir.to_path_buf()])
+            .filter(|d| d.join("pack.txt").exists())
+            .collect();
+        levels.sort();
+        if levels.is_empty() {
+            return Err(format!("{}: no pack.txt", dir.display()));
+        }
+        let mut found: HashMap<String, Option<PathBuf>> = HashMap::new();
+        for level in &levels {
+            let files = match Self::open(level) {
+                Ok(p) => p.files,
+                // One level that does not read leaves the others theirs.
+                Err(e) => {
+                    let _ = writeln!(std::io::stderr(), "[texpack] traced lightmaps: {e}");
+                    continue;
+                }
+            };
+            for (key, path) in files {
+                found
+                    .entry(key)
+                    .and_modify(|had| *had = None)
+                    .or_insert(Some(path));
+            }
+        }
+        self.traced = found
+            .into_iter()
+            .filter_map(|(key, path)| Some((key, path?)))
+            .collect();
+        Ok(self.traced.len())
+    }
+
+    /// `key`'s lightmap from the light pack, like [`Self::get`].
+    pub fn traced(&mut self, key: &str, formats: u32) -> Option<&Texture> {
+        let path = self.traced.get(key)?.clone();
+        self.load(format!("{key}.traced"), &path, formats)
     }
 
     /// A glowing texture's mean emitted light by content hash: linear RGB times strength, then
@@ -1128,12 +1198,15 @@ unsafe extern "C" fn replace(
     let vector = on && remaster::on(&VECTOR_HUD);
     let decals = on && remaster::on(&VECTOR_DECALS);
     let menu_text = vector && remaster::on(&VECTOR_MENU_TEXT);
-    let found = s
-        .pack
-        .as_mut()
-        .and_then(|p| pick(p, &k, on, vector, decals, menu_text, formats));
-    if on
-        && !out.is_null()
+    let traced = remaster::on(&TRACED_LIGHT);
+    let found = s.pack.as_mut().and_then(|p| {
+        if traced && p.traced.contains_key(&k) {
+            p.traced(&k, formats).map(|t| (t, 0, ""))
+        } else {
+            pick(p, &k, on, vector, decals, menu_text, formats)
+        }
+    });
+    if !out.is_null()
         && let Some((t, flags, label)) = found
     {
         let img = TexImage {
@@ -1167,6 +1240,7 @@ unsafe extern "C" fn replace(
     }
     let known = s.pack.as_ref().is_some_and(|p| {
         p.files.contains_key(&k)
+            || p.traced.contains_key(&k)
             || VECTOR_SUFFIXES
                 .iter()
                 .any(|x| p.files.contains_key(&format!("{k}{x}")))
@@ -1236,6 +1310,26 @@ unsafe extern "C" fn maps(
     have
 }
 
+/// `pack` with the light pack's lightmaps (`APH_LIGHT_PACK`, [`TRACED_DIR`]), if it has any.
+fn with_traced(pack: Option<Pack>) -> Option<Pack> {
+    let Some(dir) = std::env::var_os("APH_LIGHT_PACK")
+        .filter(|d| !d.is_empty())
+        .map(|d| PathBuf::from(d).join(TRACED_DIR))
+        .filter(|d| d.is_dir())
+    else {
+        return pack;
+    };
+    let had = pack.is_some();
+    let mut both = pack.unwrap_or_default();
+    let (any, said) = match both.add_traced(&dir) {
+        Ok(n) => (n > 0, format!("{n} traced lightmaps in {}", dir.display())),
+        Err(e) => (false, format!("traced lightmaps not used: {e}")),
+    };
+    let _ = writeln!(std::io::stderr(), "[texpack] {said}");
+    // With no pack either way there is nothing to register the hook for.
+    (had || any).then_some(both)
+}
+
 /// Puts the hook in when a pack (`APH_TEXTURE_PACK`) or a dump (`APH_TEXTURE_DUMP`) is set up
 /// (the main thread's first frame end). Neither: nothing is registered and the draw engine
 /// runs as without this.
@@ -1244,7 +1338,7 @@ pub fn install() {
     let pack = std::env::var_os("APH_TEXTURE_PACK")
         .filter(|d| !d.is_empty())
         .map(PathBuf::from)
-        .filter(|d| d.join("pack.txt").exists())
+        .filter(|d| d.is_dir())
         .and_then(|d| match Pack::open(&d) {
             Ok(p) => {
                 pack_dir = Some(d.clone());
@@ -1267,6 +1361,7 @@ pub fn install() {
                 None
             }
         });
+    let pack = with_traced(pack);
     let dump = std::env::var_os("APH_TEXTURE_DUMP")
         .filter(|d| !d.is_empty())
         .and_then(|f| {
@@ -1366,6 +1461,47 @@ mod tests {
                 .collect();
             write_png(&dir.join(format!("{k}.png")), size, size, &rgba).unwrap();
         }
+    }
+
+    #[test]
+    fn traced_maps_of_several_levels_leave_out_the_ones_they_share() {
+        let maps = std::env::temp_dir().join(format!("aph-traced-{}", std::process::id()));
+        for (level, keys) in [("one", ["01", "02"]), ("two", ["02", "03"])] {
+            let dir = maps.join(level);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("pack.txt"), "format 1\nhash rsx-content-1\n").unwrap();
+            for k in keys {
+                std::fs::write(dir.join(format!("00000000000000{k}-64x64-86.dds")), "").unwrap();
+            }
+        }
+        std::fs::create_dir_all(maps.join("notes")).unwrap();
+        // One that does not read costs the others nothing.
+        std::fs::create_dir_all(maps.join("three")).unwrap();
+        std::fs::write(maps.join("three/pack.txt"), "format 999\n").unwrap();
+        let mut p = Pack::default();
+        let said = p.add_traced(&maps);
+        let none = Pack::default().add_traced(&maps.join("notes"));
+        std::fs::remove_dir_all(&maps).unwrap();
+        assert_eq!(said, Ok(2));
+        assert!(!p.traced.contains_key("0000000000000002-64x64-86"));
+        assert!(none.is_err());
+    }
+
+    #[test]
+    fn traced_maps_come_from_their_own_folder_and_leave_the_pack_alone() {
+        let (own, maps) = (tmp("traced-own"), tmp("traced-maps"));
+        let k = |h| key(h, 0x86, 8, 8);
+        solid_pack(&own, &[k(1)], 8);
+        solid_pack(&maps, &[k(2), k(1)], 8);
+        let mut p = Pack::open(&own).unwrap();
+        assert_eq!(p.add_traced(&maps), Ok(2));
+        let all = 1 << texload::FMT_RGBA8;
+        // The pack never offers one as its own image.
+        assert!(p.get(&k(2), all).is_none());
+        let of = |t: Option<&Texture>| t.unwrap().data[..4].to_vec();
+        let (plain, traced) = (of(p.get(&k(1), all)), of(p.traced(&k(1), all)));
+        assert_ne!(plain, traced);
+        assert!(p.traced(&k(3), all).is_none());
     }
 
     #[test]
@@ -1644,7 +1780,8 @@ mod tests {
     #[test]
     fn font_pages_are_square_one_channel_textures() {
         assert!(glyph_page_shape(0xA1, 512, 512));
-        assert!(glyph_page_shape(0x81, 256, 256));
+        assert!(glyph_page_shape(0xA1, 256, 256));
+        assert!(!glyph_page_shape(0x81, 512, 512), "the sun's glow");
         assert!(!glyph_page_shape(0x86, 512, 512), "four channels");
         assert!(!glyph_page_shape(0xA1, 512, 256), "not square");
         assert!(!glyph_page_shape(0xA1, 128, 128), "too small");
@@ -1660,6 +1797,15 @@ mod tests {
         std::fs::create_dir_all(d.join(BAKED_DIR)).unwrap();
         write_png(
             &d.join(BAKED_DIR).join(format!("{k2}.msdf.png")),
+            4,
+            4,
+            &[9; 64],
+        )
+        .unwrap();
+        // One an earlier version took the sun's glow for.
+        let sun = key(53, 0x81, 512, 512);
+        write_png(
+            &d.join(BAKED_DIR).join(format!("{sun}.msdf.png")),
             4,
             4,
             &[9; 64],

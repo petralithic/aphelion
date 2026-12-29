@@ -263,8 +263,10 @@ pub fn run(i: &Inputs, progress: &mut Progress) -> Result<Lifted> {
 
     let loaded = tools::ppu_loader::run(&elf, &out).map_err(Error::msg)?;
     progress.log(&format!(
-        "loader: {} functions, {} firmware imports",
-        loaded.functions, loaded.imports
+        "loader: {} functions, {} firmware imports, {} KB of data after the code left out",
+        loaded.functions,
+        loaded.imports,
+        loaded.data_after_code / 1024
     ));
     let base = elf
         .file_stem()
@@ -336,7 +338,7 @@ pub fn run(i: &Inputs, progress: &mut Progress) -> Result<Lifted> {
         }
         Ok(())
     };
-    steps.finish(45.0, progress);
+    steps.finish(30.0, progress);
 
     let patch = |progress: &mut Progress| {
         let mut c = tool(kit, "patch-lift");
@@ -349,7 +351,7 @@ pub fn run(i: &Inputs, progress: &mut Progress) -> Result<Lifted> {
         exec::logged("patch-lift", &mut c, progress)
     };
     patch(progress)?;
-    steps.finish(4.0, progress);
+    steps.finish(8.0, progress);
 
     progress.log("SPU images");
     match tools::spu_image::extract(&elf, &out.join("spu_images")) {
@@ -365,23 +367,23 @@ pub fn run(i: &Inputs, progress: &mut Progress) -> Result<Lifted> {
     exec::logged("lift-libsre", &mut libsre, progress)?;
     // lift-spu-jobs reads the SPU registry and libsre's lift that its Python tools wrote.
     lf(&[&spu_stage, &prx_stage], progress)?;
-    steps.finish(12.0, progress);
+    steps.finish(4.0, progress);
 
     for mode in [Some("--policy"), None, Some("--extra"), Some("--sub")] {
         let mut c = tool(kit, "lift-spu-jobs");
         c.args(&jobs).arg(&elf).args(mode);
         set_env(&mut c, &spu_stage, &prx_stage);
         exec::logged("lift-spu-jobs", &mut c, progress)?;
-        steps.finish(7.0, progress);
+        steps.finish(2.0, progress);
     }
     lf(&[&ppu_stage, &spu_stage, &prx_stage], progress)?;
     patch(progress)?;
     // Last: the hook recipes match the lifter's own text.
     let mut locals = tool(kit, "patch-lift");
-    locals.arg("--locals").arg(&ppu_stage);
+    locals.arg("--locals").arg(&ppu_stage).arg(&lifted.profile);
     locals_env(&mut locals);
     exec::logged("patch-lift --locals", &mut locals, progress)?;
-    steps.finish(4.0, progress);
+    steps.finish(46.0, progress);
 
     let ppu_input = |n: &str| {
         n == "ppu_recomp.c"

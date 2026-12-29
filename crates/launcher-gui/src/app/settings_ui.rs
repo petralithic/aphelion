@@ -108,7 +108,7 @@ pub fn settings_screen(a: &mut App) {
     let updates = a.r().ini.get_or("check_updates", "1") != "0";
     let (root, saves) = (a.s().root.clone(), a.s().saves());
     let game = a.s().game().root;
-    let idle = a.game.is_none();
+    let idle = !a.playing();
     a.scr = Screen {
         title: "Settings".into(),
         back: Some(Rc::new(|a: &mut App| a.go(home))),

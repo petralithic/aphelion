@@ -6,6 +6,7 @@ use std::io::{BufRead, BufReader, Read};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
+use std::time::Duration;
 
 fn forward(pipe: impl Read + Send + 'static, tx: mpsc::Sender<String>) -> thread::JoinHandle<()> {
     thread::spawn(move || {
@@ -29,6 +30,20 @@ pub fn run(
     progress: &mut Progress,
     mut on_line: impl FnMut(&str, &mut Progress),
 ) -> Result<()> {
+    run_watched(what, cmd, progress, |line, p| {
+        if let Some(line) = line {
+            on_line(line, p);
+        }
+    })
+}
+
+/// [`run`], which also calls `on_line` with `None` after each second without a line.
+pub fn run_watched(
+    what: &str,
+    cmd: &mut Command,
+    progress: &mut Progress,
+    mut on_line: impl FnMut(Option<&str>, &mut Progress),
+) -> Result<()> {
     let mut child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -45,8 +60,12 @@ pub fn run(
         child.stdout.take().map(|p| forward(p, tx.clone())),
         child.stderr.take().map(|p| forward(p, tx)),
     ];
-    for line in rx {
-        on_line(&line, progress);
+    loop {
+        match rx.recv_timeout(Duration::from_secs(1)) {
+            Ok(line) => on_line(Some(&line), progress),
+            Err(mpsc::RecvTimeoutError::Timeout) => on_line(None, progress),
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
     }
     for r in readers.into_iter().flatten() {
         let _ = r.join();

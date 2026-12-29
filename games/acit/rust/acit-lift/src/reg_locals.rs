@@ -1,7 +1,7 @@
 //! Guest registers in C locals: Perihelion's `ppu::locals`, run on the finished lift.
 //!
 //! The last step of a lift, after every hook, since the hook recipes match the lifter's own
-//! text. `game/mod_hookable.txt` names the functions a mod may hook; their callers leave every
+//! text. `versions/PROFILE-mod-hookable.txt` names the functions a mod may hook; their callers leave every
 //! register in the context, and the mod loader (crates/engine `acit/mods.rs`) refuses others.
 
 use crate::{Result, read};
@@ -31,18 +31,27 @@ fn hookable(list: &str) -> Observed {
         .collect()
 }
 
-/// Puts the registers of the lift in RECOMP in locals, if this build wants it.
-pub fn apply(recomp: &Path, root: &Path) -> Result<()> {
+/// PROFILE's list of the functions mods hook.
+fn watched(root: &Path, profile: &str) -> Result<Observed> {
+    let path = root.join(format!("versions/{profile}-mod-hookable.txt"));
+    let list = String::from_utf8(read(&path)?).map_err(|e| format!("{}: {e}", path.display()))?;
+    let watched = hookable(&list);
+    if watched.is_empty() {
+        return Err(format!(
+            "{} lists no function: has its format changed?",
+            path.display()
+        ));
+    }
+    Ok(watched)
+}
+
+/// Puts the registers of PROFILE's lift in RECOMP in locals, if this build wants it.
+pub fn apply(recomp: &Path, root: &Path, profile: &str) -> Result<()> {
     if !enabled() {
         println!("register locals: off");
         return Ok(());
     }
-    let list = String::from_utf8(read(&root.join("game/mod_hookable.txt"))?)
-        .map_err(|e| format!("mod_hookable.txt: {e}"))?;
-    let watched = hookable(&list);
-    if watched.is_empty() {
-        return Err("mod_hookable.txt lists no function: has its format changed?".into());
-    }
+    let watched = watched(root, profile)?;
     let s = run(
         recomp,
         Options {
@@ -101,5 +110,28 @@ mod tests {
     fn takes_the_listed_functions_and_not_the_comment_s_example() {
         let h = "# 00000001 an example\nFunctions 1\n0050A83C luaD_throw: a Lua error\n";
         assert_eq!(hookable(h), Observed::from([0x0050_A83C]));
+    }
+
+    /// Each list has its own version's addresses: 1.20's are where its functions table says.
+    #[test]
+    fn every_version_has_its_own_list() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let of = |profile: &str| watched(&root, profile).unwrap();
+        let (disc, update) = (of("BCUS98124-1.00"), of("BCUS98124-1.20"));
+        assert!(disc.contains(&0x0029_A4F4) && update.contains(&0x0029_A57C));
+        assert_eq!(disc.len(), update.len());
+        assert_eq!(disc.len(), of("BCES00511-1.00").len());
+        let moved = crate::read(&root.join("versions/BCUS98124-1.20-host-functions.tsv")).unwrap();
+        let moved = String::from_utf8(moved).unwrap();
+        for l in moved.lines() {
+            let mut f = l.split('\t').map(|a| u32::from_str_radix(a, 16));
+            if let (Some(Ok(a)), Some(Ok(b))) = (f.next(), f.next())
+                && disc.contains(&a)
+            {
+                assert!(update.contains(&b), "{a:08X} is {b:08X} on 1.20");
+                assert!(a == b || !update.contains(&a), "{a:08X} is the disc's");
+            }
+        }
+        assert!(watched(&root, "BCUS98124-9.99").is_err());
     }
 }

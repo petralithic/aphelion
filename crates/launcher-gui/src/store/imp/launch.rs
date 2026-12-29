@@ -79,6 +79,21 @@ fn has_ci(set: &BTreeMap<String, String>, k: &str) -> bool {
     set.keys().any(|x| same_key(x, k))
 }
 
+/// Save sync for the game's Saves page (`crates/engine` `savesync_menu.rs`), as `aphelion play`
+/// sets it: without these folders the page can't pair or sync. A name already in `set`
+/// (settings.txt) stays.
+fn sync_folders(set: &mut BTreeMap<String, String>, saves: &Path, data: &Path) {
+    for (k, folder) in [
+        ("APH_SAVESYNC_SAVEDATA", saves.to_path_buf()),
+        ("APH_SAVESYNC_HOME", data.join("sync")),
+        ("APH_SAVESYNC_BACKUPS", data.join("save-backups")),
+    ] {
+        if !has_ci(set, k) {
+            set.insert(k.into(), u8p(&folder));
+        }
+    }
+}
+
 const NO_BENCHMARK: &str = "has no benchmark mode, and would play from your own saves. Install the latest release to run the benchmark.";
 
 impl Store {
@@ -202,6 +217,10 @@ impl Store {
             let _ = fs::remove_file(cache.join("shaders.progress"));
         }
         set.insert("APH_LAUNCHER".into(), "1".into());
+        // Neither a prepare nor a benchmark (which plays from a copy) syncs the player's saves.
+        if !prepare && !benchmark {
+            sync_folders(&mut set, &self.saves(), &self.data());
+        }
         if benchmark {
             // Each run its own result file, so a second game window never overwrites the one
             // this launch shows.
@@ -339,6 +358,9 @@ impl Store {
                 .map_err(|e| format!("Could not start {} ({e}).", u8p(&exe)))?;
             c.stdout(log).stderr(err).process_group(0);
         }
+        // The game keeps this open, so a launcher opened later knows it still runs. Without it
+        // (a folder that can't be written) the game starts all the same.
+        let _held = (!prepare).then(|| crate::playing::hold(&self.playing_lock(), &mut c).ok());
         c.spawn()
             .map_err(|e| format!("Could not start {} ({e}).", u8p(&exe)))
     }
@@ -408,6 +430,19 @@ mod tests {
         assert!(skip_cpu_check(&set));
         set.insert("aph_skip_cpu_check".to_string(), String::new());
         assert!(!skip_cpu_check(&set));
+    }
+
+    #[test]
+    fn the_game_gets_the_folders_its_saves_page_needs() {
+        let mut set = BTreeMap::new();
+        set.insert("aph_savesync_home".to_string(), "mine".to_string());
+        let data = Path::new("data");
+        sync_folders(&mut set, Path::new("saves"), data);
+        assert_eq!(set["APH_SAVESYNC_SAVEDATA"], "saves");
+        assert_eq!(set["APH_SAVESYNC_BACKUPS"], u8p(&data.join("save-backups")));
+        // The player's own choice stays, whatever its case.
+        assert_eq!(set["aph_savesync_home"], "mine");
+        assert!(!set.contains_key("APH_SAVESYNC_HOME"));
     }
 
     #[test]

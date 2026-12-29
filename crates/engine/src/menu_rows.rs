@@ -97,6 +97,9 @@ const SAVER: Holder = Holder {
 
 /// Adds the rows (once, at the first frame).
 pub fn install() {
+    if let Some(words) = aphelion_settings::words::lookup(crate::acit::start::language_now().0) {
+        perihelion_runtime::host_ui::words::translate_with(words);
+    }
     items::register(rows(), Some(SAVER));
 }
 

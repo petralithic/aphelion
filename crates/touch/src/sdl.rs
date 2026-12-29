@@ -53,7 +53,7 @@ pub mod event {
 }
 
 #[cfg(feature = "sdl")]
-pub use controls::install;
+pub use controls::{aph_touch_cutouts, install};
 
 /// Whether the controls are the way to play now: on, and in auto mode with no gamepad. Still true
 /// while the settings menu is open.
@@ -89,7 +89,7 @@ mod controls {
     #[cfg(target_os = "android")]
     use crate::StickShown;
     use crate::screen::Screen;
-    use crate::{Icon, Settings};
+    use crate::{Cutout, Cutouts, Icon, Settings};
 
     const SDL_INIT_HAPTIC: u32 = 0x1000;
 
@@ -107,23 +107,75 @@ mod controls {
     /// The screen, and its layout as the runtime wants it.
     struct Sdl {
         screen: Screen,
-        buttons: Vec<Button>,
+        /// Every layout so far, the current one last. The runtime borrows them, so none is freed:
+        /// there is one for each way up the phone is held and each window size.
+        layouts: Mutex<Vec<&'static [Button]>>,
+    }
+
+    impl Sdl {
+        /// The screen's layout, as the runtime's.
+        fn relay(&self) {
+            let now = self.screen.layout().map(|k| Button {
+                x: k.x,
+                y: k.y,
+                r: k.r,
+                shape: k.shape as c_int,
+                mask: k.mask,
+            });
+            let mut all = self.layouts.lock().unwrap_or_else(PoisonError::into_inner);
+            let known = all.iter().position(|l| **l == now);
+            let layout = match known {
+                Some(i) => all.remove(i),
+                None => Box::leak(Box::new(now)),
+            };
+            all.push(layout);
+        }
+    }
+
+    /// The screen's camera cutouts, as the app last told. Apart from [`SDL`], which reads the
+    /// settings when it is first used: the app can tell before they are there.
+    static CUTOUTS: Mutex<Cutouts> = Mutex::new(
+        [Cutout {
+            depth: 0.0,
+            top: 0.0,
+            bottom: 0.0,
+        }; 2],
+    );
+
+    /// `void aph_touch_cutouts(float left, float left_top, float left_bottom, float right, float
+    /// right_top, float right_bottom)`: how far the camera cutout at each side reaches in (0 for
+    /// none), its top and its bottom, as fractions of the screen. The app calls it at the start
+    /// and whenever they change, from any thread; the next frame drawn has the controls clear.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn aph_touch_cutouts(
+        left: f32,
+        left_top: f32,
+        left_bottom: f32,
+        right: f32,
+        right_top: f32,
+        right_bottom: f32,
+    ) {
+        // No cutout reaches further than a quarter of the way in.
+        let side = |depth: f32, top, bottom| Cutout {
+            depth: depth.clamp(0.0, 0.25),
+            top,
+            bottom,
+        };
+        *CUTOUTS.lock().unwrap_or_else(PoisonError::into_inner) = [
+            side(left, left_top, left_bottom),
+            side(right, right_top, right_bottom),
+        ];
     }
 
     static SDL: LazyLock<Sdl> = LazyLock::new(|| {
         let settings = Settings::from_vars(|k| std::env::var(format!("APH_{k}")).ok());
         let screen = Screen::new(settings, std::env::var("APH_TOUCH").ok().as_deref());
-        let buttons = screen.layout().iter().map(|k| Button {
-            x: k.x,
-            y: k.y,
-            r: k.r,
-            shape: k.shape as c_int,
-            mask: k.mask,
-        });
-        Sdl {
-            buttons: buttons.collect(),
+        let sdl = Sdl {
             screen,
-        }
+            layouts: Mutex::default(),
+        };
+        sdl.relay();
+        sdl
     });
 
     /// See [`super::visible`].
@@ -140,6 +192,8 @@ mod controls {
     /// before the window and the pad start.
     pub fn install() {
         perihelion_runtime::touch::install(&*SDL);
+        #[cfg(all(target_os = "ios", target_abi = "sim"))]
+        crate::sim_test::start();
     }
 
     /// The vibrator, opened on the first press. Only the pad poll thread uses it.
@@ -210,13 +264,18 @@ mod controls {
             self.screen.set_gamepad(connected);
         }
         fn set_frame(&self, frame: [f32; 4], aspect: f32) {
-            self.screen.set_frame(frame, aspect);
+            let cutouts = *CUTOUTS.lock().unwrap_or_else(PoisonError::into_inner);
+            // The renderer calls this and then draws the layout, on the one thread.
+            if self.screen.set_frame(frame, aspect, cutouts) {
+                self.relay();
+            }
         }
         fn frame(&self) -> [f32; 4] {
             self.screen.frame()
         }
         fn layout(&self) -> &[Button] {
-            &self.buttons
+            let all = self.layouts.lock().unwrap_or_else(PoisonError::into_inner);
+            all.last().copied().unwrap_or_default()
         }
         fn icon(&self, i: usize) -> Option<usize> {
             Icon::for_button(self.screen.layout().get(i)?).map(|k| k as usize)

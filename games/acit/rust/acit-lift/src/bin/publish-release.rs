@@ -481,6 +481,47 @@ fn release_body(notes: &str, repo: &str, tag: &str) -> Result<String> {
         .into_owned())
 }
 
+/// What a release has to have beside its checksums: every platform comes out together, with one
+/// version. (iPhone apps are made on the player's own Mac.)
+const PARTS: &[&str] = &[
+    "macos.zip",
+    "windows.zip",
+    "linux.tar.gz",
+    "android-generic.apk",
+    "android-snapdragon.apk",
+    "android-mali-armv9.apk",
+];
+
+/// The parts of version `v` that `files` doesn't have.
+fn missing(files: &[String], v: &str) -> Vec<String> {
+    PARTS
+        .iter()
+        .map(|p| format!("Aphelion-{v}-{p}"))
+        .filter(|want| !files.contains(want))
+        .collect()
+}
+
+/// Where the source at `dir` names another version than `v`: the launchers and the Android app.
+fn other_versions(dir: &Path, v: &str) -> Result<Vec<String>> {
+    let mut bad = Vec::new();
+    for (file, key) in [
+        ("crates/launcher/Cargo.toml", "version = "),
+        ("crates/launcher-gui/Cargo.toml", "version = "),
+        (
+            "games/acit/android/app/build.gradle.kts",
+            "val appVersionName = ",
+        ),
+    ] {
+        let p = dir.join(file);
+        let text = fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+        let has = text.lines().find_map(|l| l.strip_prefix(key));
+        if has != Some(format!("\"{v}\"").as_str()) {
+            bad.push(format!("{file} has {}", has.unwrap_or("no version")));
+        }
+    }
+    Ok(bad)
+}
+
 fn go(o: &Opts) -> Result<()> {
     let script = o.snapshot.clone().ok_or(
         "no snapshot script: pass --snapshot or set APH_SNAPSHOT_SCRIPT (it holds the \
@@ -513,6 +554,15 @@ fn go(o: &Opts) -> Result<()> {
 
     snapshot(&script, "perihelion", &peri, &peri_dir)?;
     snapshot(&script, "aphelion", &aph, &aph_dir)?;
+
+    let bad = other_versions(&aph_dir, &o.version)?;
+    if !bad.is_empty() {
+        return Err(format!(
+            "every platform is released as {}, but {}",
+            o.version,
+            bad.join(", ")
+        ));
+    }
 
     // A private one, even an optional dependency, makes every build of the source fail.
     // meld is repinned in Aphelion only, so Perihelion can't have it.
@@ -569,15 +619,25 @@ fn go(o: &Opts) -> Result<()> {
 
     let assets = match &o.artifacts {
         Some(d) => {
-            let mut a: Vec<String> = fs::read_dir(d)
+            let mut names: Vec<String> = fs::read_dir(d)
                 .map_err(|e| format!("{}: {e}", d.display()))?
                 .flatten()
-                .map(|e| e.path())
-                .filter(|p| {
-                    let n = p.file_name().unwrap_or_default().to_string_lossy();
-                    n.ends_with(".zip") || n.ends_with(".tar.gz") || n.ends_with(".apk") || n == "SHA256SUMS"
-                })
-                .map(|p| format!("'{}'", p.display()))
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect();
+            names.retain(|n| {
+                n.ends_with(".zip") || n.ends_with(".tar.gz") || n.ends_with(".apk") || n == "SHA256SUMS"
+            });
+            let gone = missing(&names, v);
+            if !gone.is_empty() {
+                return Err(format!(
+                    "{}: every platform is released together, and {} is missing",
+                    d.display(),
+                    gone.join(", ")
+                ));
+            }
+            let mut a: Vec<String> = names
+                .iter()
+                .map(|n| format!("'{}'", d.join(n).display()))
                 .collect();
             a.sort();
             if !a.iter().any(|x| x.ends_with("SHA256SUMS'")) {
@@ -645,6 +705,34 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_release_has_every_platform_with_one_version() {
+        let mut files: Vec<String> = PARTS
+            .iter()
+            .map(|p| format!("Aphelion-1.0.4-{p}"))
+            .collect();
+        assert!(missing(&files, "1.0.4").is_empty());
+        assert_eq!(missing(&files, "1.0.5").len(), PARTS.len());
+        files.retain(|f| !f.contains("generic"));
+        assert_eq!(
+            missing(&files, "1.0.4"),
+            ["Aphelion-1.0.4-android-generic.apk"]
+        );
+
+        // This tree's own three versions agree.
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
+        let now = fs::read_to_string(root.join("crates/launcher/Cargo.toml")).unwrap();
+        let v = now
+            .lines()
+            .find_map(|l| l.strip_prefix("version = "))
+            .unwrap();
+        assert_eq!(
+            other_versions(&root, v.trim_matches('"')).unwrap(),
+            Vec::<String>::new()
+        );
+        assert_eq!(other_versions(&root, "0.0.1").unwrap().len(), 3);
+    }
 
     #[test]
     fn private_repositories_are_refused() {

@@ -38,9 +38,31 @@ fn scrub() {
     std::hint::black_box(&buf);
 }
 
-/// Instructions and cycles of the checked lifted runs of the job being verified (the
+/// Instructions and cycles of the checked runs of the job being verified (the
 /// thread's own counters), for comparing with `APH_JOB_TIME` in the game.
 static COUNTS: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
+
+/// Adds what this thread did since `c0`.
+fn count_since(c0: [u64; 2]) {
+    let c1 = aphelion_engine::record::counts();
+    COUNTS[0].fetch_add(c1[0].wrapping_sub(c0[0]), Ordering::Relaxed);
+    COUNTS[1].fetch_add(c1[1].wrapping_sub(c0[1]), Ordering::Relaxed);
+}
+
+/// Prints [`COUNTS`] for `runs` runs and clears them.
+fn report_counts(job: Job, what: &str, runs: usize) {
+    let n = runs.max(1) as f64;
+    let [ins, cyc] = COUNTS
+        .each_ref()
+        .map(|c| c.swap(0, Ordering::Relaxed) as f64);
+    eprintln!(
+        "replay {} {what}: {:.2} M instructions, {:.2} M cycles a checked run, IPC {:.2}",
+        job.name(),
+        ins / n / 1e6,
+        cyc / n / 1e6,
+        ins / cyc.max(1.0)
+    );
+}
 
 fn lifted_run(
     l: &mut Lifted,
@@ -63,9 +85,7 @@ fn lifted_run(
     let r = l.call(rec.job, &mut regs, &mut mfc);
     *timed += t.elapsed();
     if check {
-        let c1 = aphelion_engine::record::counts();
-        COUNTS[0].fetch_add(c1[0].wrapping_sub(c0[0]), Ordering::Relaxed);
-        COUNTS[1].fetch_add(c1[1].wrapping_sub(c0[1]), Ordering::Relaxed);
+        count_since(c0);
     }
     r?;
     if !check {
@@ -171,17 +191,7 @@ fn jobs(c: &mut Criterion) {
                 .collect()
         });
         report(job, "lifted", &rec, &bad);
-        let n = rec.runs.len().max(1) as f64;
-        let [ins, cyc] = COUNTS
-            .each_ref()
-            .map(|c| c.swap(0, Ordering::Relaxed) as f64);
-        eprintln!(
-            "replay {} lifted: {:.2} M instructions, {:.2} M cycles a checked run, IPC {:.2}",
-            job.name(),
-            ins / n / 1e6,
-            cyc / n / 1e6,
-            ins / cyc.max(1.0)
-        );
+        report_counts(job, "lifted", rec.runs.len());
         assert!(
             bad.is_empty(),
             "{}: the lifted code differs from the recording",
@@ -203,7 +213,14 @@ fn jobs(c: &mut Criterion) {
             continue;
         }
         if let Some(k) = kernel {
-            let bad = replay::with_spu_float_mode(|| replay::verify(&rec, |ls, r, m| k(ls, r, m)));
+            let bad = replay::with_spu_float_mode(|| {
+                replay::verify(&rec, |ls, r, m| {
+                    let c0 = aphelion_engine::record::counts();
+                    k(ls, r, m);
+                    count_since(c0);
+                })
+            });
+            report_counts(job, "rust", rec.runs.len());
             report(job, "rust", &rec, &bad);
             assert!(
                 bad.is_empty(),

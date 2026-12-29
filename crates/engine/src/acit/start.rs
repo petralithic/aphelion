@@ -80,8 +80,9 @@ pub extern "C" fn ps3_load_prx_modules() {
 // `en` pins English on any system. The handler answers every other id as the runtime's table
 // does.
 
-/// CELL_SYSUTIL_LANG_*, which the game's own language numbers match.
-static SYS_LANG: AtomicU32 = AtomicU32::new(1);
+/// CELL_SYSUTIL_LANG_*, which the game's own language numbers match; 0 until `APH_LANGUAGE` picks
+/// one.
+static SYS_LANG: AtomicU32 = AtomicU32::new(0);
 
 const LANGS: [(&str, &str, u32); 6] = [
     ("en", "english", 1),
@@ -100,6 +101,19 @@ pub fn language(v: &str) -> Option<(&'static str, u32)> {
         .iter()
         .find(|(c, n, id)| l == *c || l == *n || num == Some(*id))
         .map(|(_, n, id)| (*n, *id))
+}
+
+/// The code and number of the language the game runs in: `APH_LANGUAGE`, else the system's.
+/// English for one the disc hasn't.
+pub fn language_now() -> (&'static str, u32) {
+    let id = match SYS_LANG.load(Ordering::Relaxed) {
+        0 => perihelion_runtime::libs::system::param::language().unsigned_abs(),
+        id => id,
+    };
+    LANGS
+        .iter()
+        .find(|l| l.2 == id)
+        .map_or(("en", 1), |l| (l.0, l.2))
 }
 
 /// C's atoi on a short string: leading digits, or None when there are none (atoi's 0, which

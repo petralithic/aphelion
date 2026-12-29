@@ -1,0 +1,7 @@
+# Functions code mods hook on the European disc (docs/MODDING.md): never folded into a caller, so
+# a hook on one sees every call. ADDRESS, then what it is and who asked. arm64 builds refuse a
+# hook on any other function, since its callers may leave old values in registers it does not
+# read; x86-64 builds take it, and only the calls the compiler folded into their caller skip it.
+# Each version of the game has its own list with the same functions.
+0050AE64 luaD_throw: a Lua error (examples/mods/lua_errors)
+0029A6D4 stores the current level id

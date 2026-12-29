@@ -55,7 +55,7 @@ pub fn download(url: &str, part: &Path) -> io::Result<()> {
     out.sync_all()
 }
 
-/// Unpacks `archive` (`.zip`, `.tar.gz` or `.tgz`, `.tar.xz`) into `dest`, keeping Unix
+/// Unpacks `archive` (`.zip`, `.tar`, `.tar.gz` or `.tgz`, `.tar.xz`) into `dest`, keeping Unix
 /// permission bits and links.
 pub fn unpack(archive: &Path, dest: &Path) -> io::Result<()> {
     let name = archive
@@ -71,9 +71,11 @@ pub fn unpack(archive: &Path, dest: &Path) -> io::Result<()> {
         Box::new(flate2::read::GzDecoder::new(file))
     } else if name.ends_with(".tar.xz") {
         Box::new(lzma_rust2::XzReader::new(file, true))
+    } else if name.ends_with(".tar") {
+        Box::new(file)
     } else {
         return Err(io::Error::other(format!(
-            "{} is not a zip, tar.gz or tar.xz archive",
+            "{} is not a zip, tar, tar.gz or tar.xz archive",
             archive.display()
         )));
     };
@@ -95,7 +97,7 @@ mod tests {
     }
 
     #[test]
-    fn unpacks_tar_gz_and_zip_with_their_folders() {
+    fn unpacks_tar_and_zip_with_their_folders() {
         let d = scratch("unpack");
         // tar.gz with an executable in a folder.
         let tgz = d.join("t.tar.gz");
@@ -123,6 +125,17 @@ mod tests {
                 0o111
             );
         }
+        // A plain tar, as MoltenVK's.
+        let tar = d.join("t.tar");
+        let mut plain = Vec::new();
+        io::Read::read_to_end(
+            &mut flate2::read::GzDecoder::new(File::open(&tgz).unwrap()),
+            &mut plain,
+        )
+        .unwrap();
+        fs::write(&tar, plain).unwrap();
+        unpack(&tar, &d.join("p")).unwrap();
+        assert_eq!(fs::read(d.join("p/top/bin/tool")).unwrap(), b"abc");
         // zip.
         let z = d.join("t.zip");
         {

@@ -144,3 +144,21 @@ internal class Flow(c: Context) : ViewGroup(c) {
 
     override fun onLayout(ch: Boolean, l: Int, t: Int, r: Int, b: Int) { place(r - l, true) }
 }
+
+/** How much of something is done, as a line that fills. The words beside it say the same. */
+internal class Bar(c: Context) : View(c) {
+    /** 0 to 1. */
+    var part = 0f
+        set(v) { field = v.coerceIn(0f, 1f); invalidate() }
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+    init { importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO }
+
+    override fun onDraw(c: Canvas) {
+        val r = height / 2f
+        paint.color = Look.TEAL
+        c.drawRoundRect(0f, 0f, width.toFloat(), height.toFloat(), r, r, paint)
+        paint.color = Look.AMBER
+        if (part > 0) c.drawRoundRect(0f, 0f, maxOf(height.toFloat(), width * part), height.toFloat(), r, r, paint)
+    }
+}

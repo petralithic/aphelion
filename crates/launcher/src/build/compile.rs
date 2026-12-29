@@ -16,9 +16,9 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 /// Memory allowed per compile process, and what the rest of the machine keeps, this build's own
-/// 1.3 GiB included. The eight slowest files of the x86-64 build peaked at 0.7 to 1.3 GiB and
-/// half of the others under 0.2: an 8 GiB machine (7.8 GiB as the system counts it) compiles
-/// three files at a time and 16 GiB eight.
+/// half a GiB included. The largest lifted files peak at 1.6 GiB for x86-64 with zig and at
+/// 0.6 GiB on the Mac: an 8 GiB machine (7.8 GiB as the system counts it) compiles three
+/// files at a time and 16 GiB eight.
 const GIB: u64 = 1 << 30;
 const PER_JOB: u64 = 3 * GIB / 2;
 const RESERVED: u64 = 3 * GIB;
@@ -187,6 +187,68 @@ pub fn ninja_step(line: &str) -> Option<(u64, u64)> {
     Some((n.trim().parse().ok()?, m.trim().parse().ok()?))
 }
 
+/// The link's part of the compile stage, in percent. The Mac's makes the machine code of the
+/// whole game (ThinLTO): 90 s on an M1 Pro after 44 s of compiling. The others only put the
+/// files together.
+const LINK: f64 = if cfg!(target_os = "macos") { 65.0 } else { 5.0 };
+
+/// How far the compile stage is, from Ninja's step count. The link is among the last steps and
+/// says nothing while it runs, so it is shown moving at the speed the files went.
+struct Compiled {
+    start: Instant,
+    /// The last step's count, total and time.
+    last: (u64, u64, Instant),
+    /// The furthest it was said to be, of this total: a small step after the link isn't a step
+    /// back.
+    shown: f64,
+}
+
+impl Compiled {
+    const CONFIGURED: f64 = 2.0;
+    const FILES: f64 = 100.0 - Self::CONFIGURED - LINK;
+    /// With this many steps left, a silence is the link.
+    const LAST_STEPS: u64 = 4;
+    /// Ninja's own steps (looking for new files, configuring again) count to two.
+    const FEW: u64 = 20;
+
+    const fn new(start: Instant) -> Self {
+        Self {
+            start,
+            last: (0, 0, start),
+            shown: 0.0,
+        }
+    }
+
+    /// Step `n` of `m` is done.
+    fn step(&mut self, n: u64, m: u64, now: Instant) -> f64 {
+        if m != self.last.1 {
+            self.shown = 0.0;
+        }
+        self.last = (n, m, now);
+        if n >= m {
+            return 100.0;
+        }
+        // The link isn't one of the files.
+        self.shown = self
+            .shown
+            .max(Self::CONFIGURED + Self::FILES * n as f64 / (m - 1) as f64);
+        self.shown
+    }
+
+    /// Nothing was said for a while: how far the link should be, if it runs.
+    fn quiet(&mut self, now: Instant) -> Option<f64> {
+        let (n, m, since) = self.last;
+        if m < Self::FEW || n >= m || m - n > Self::LAST_STEPS {
+            return None;
+        }
+        let files = since.duration_since(self.start).as_secs_f64();
+        let takes = (files * LINK / Self::FILES).max(1.0);
+        let done = now.duration_since(since).as_secs_f64() / takes;
+        self.shown = self.shown.max(100.0 - LINK + LINK * done.min(0.95));
+        Some(self.shown)
+    }
+}
+
 /// Configures and builds; returns the game binary.
 pub fn run(
     kit: &Kit,
@@ -296,16 +358,20 @@ pub fn run(
         n
     });
     b.args(["--parallel", &n.to_string()]);
-    exec::run(
-        "the compile",
-        &mut b,
-        progress,
-        |line, p| match ninja_step(line) {
-            Some((n, m)) if m > 0 => p.percent(2.0 + 98.0 * n as f64 / m as f64),
-            Some(_) => {}
-            None => p.log(line),
-        },
-    )?;
+    let mut done = Compiled::new(Instant::now());
+    exec::run_watched("the compile", &mut b, progress, |line, p| {
+        let now = Instant::now();
+        match line.map(|l| (l, ninja_step(l))) {
+            Some((_, Some((n, m)))) if m > 0 => p.percent(done.step(n, m, now)),
+            Some((_, Some(_))) => {}
+            Some((l, None)) => p.log(l),
+            None => {
+                if let Some(percent) = done.quiet(now) {
+                    p.percent(percent);
+                }
+            }
+        }
+    })?;
     let names: &[&str] = if cfg!(windows) && compat {
         &["game/ACIT_compat.exe"]
     } else if cfg!(windows) {
@@ -735,6 +801,37 @@ mod tests {
 
     /// More output than a pipe holds must not stall the check.
     #[cfg(unix)]
+    /// The link was the last hundredth, so a Mac's build sat at 99% for a minute and a half.
+    #[test]
+    fn the_link_has_its_own_part_of_the_bar() {
+        use super::{Compiled, LINK};
+        let start = Instant::now();
+        let at = |s: u64| start + std::time::Duration::from_secs(s);
+        let mut c = Compiled::new(start);
+        assert!((c.step(0, 101, at(1)) - 2.0).abs() < 1e-9);
+        assert!(c.quiet(at(5)).is_none(), "files are still compiling");
+        c.step(60, 101, at(20));
+        assert!(c.quiet(at(25)).is_none(), "one slow file");
+        // Something small can come after the link, and is no step back.
+        let mut early = Compiled::new(start);
+        early.step(99, 101, at(40));
+        let link = early.quiet(at(60)).unwrap();
+        assert!((early.step(100, 101, at(61)) - link).abs() < 1e-9);
+        assert!(early.step(1, 300, at(62)) < link, "a new count");
+        let files = c.step(100, 101, at(40));
+        assert!((files - (100.0 - LINK)).abs() < 1e-9, "{files}");
+        let (a, b) = (c.quiet(at(41)).unwrap(), c.quiet(at(42)).unwrap());
+        assert!(files < a && a < b && b < 100.0, "{files} {a} {b}");
+        assert!(c.quiet(at(4000)).unwrap() < 100.0);
+        assert!((c.step(101, 101, at(130)) - 100.0).abs() < 1e-9);
+        assert!(c.quiet(at(135)).is_none(), "done");
+        // Nothing but the link left to do, and Ninja configuring again.
+        let mut c = Compiled::new(start);
+        assert!((c.step(1, 1, at(1)) - 100.0).abs() < 1e-9);
+        c.step(1, 2, at(1));
+        assert!(c.quiet(at(9)).is_none());
+    }
+
     #[test]
     fn a_talkative_program_still_starts() {
         use std::os::unix::fs::PermissionsExt;

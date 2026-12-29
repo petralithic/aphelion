@@ -681,7 +681,7 @@ pub fn capsule_box(ls: *mut u8, r: &mut Regs, delta: u32) -> bool {
 /// The callee-saved registers 0x13410 keeps, from r1 - 0x10 down.
 const SAVED: [usize; 13] = [80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 126];
 
-#[cfg(all(test, target_arch = "aarch64"))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::jobs::spu_ops::{Rng, in_spu_float_mode};

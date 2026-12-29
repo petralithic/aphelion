@@ -9,7 +9,7 @@
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use crate::{Button, Contacts, FrameRect, PARTS, Settings, StickShown, TouchControls};
+use crate::{Button, Contacts, Cutouts, FrameRect, PARTS, Settings, StickShown, TouchControls};
 
 /// What a finger did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,7 +37,6 @@ pub struct Polled {
 /// The touch controls on the screen.
 pub struct Screen {
     settings: Settings,
-    layout: [Button; PARTS],
     mode: AtomicI32,
     gamepad: AtomicBool,
     state: Mutex<State>,
@@ -47,6 +46,7 @@ struct State {
     controls: TouchControls,
     contacts: Contacts,
     frame: FrameRect,
+    cutouts: Cutouts,
     pressed: u32,
     stick: Option<StickShown>,
     right_stick: Option<StickShown>,
@@ -59,7 +59,6 @@ impl Screen {
         let controls = TouchControls::new(settings);
         Self {
             settings,
-            layout: *controls.layout(),
             mode: AtomicI32::new(match mode.and_then(|m| m.chars().next()) {
                 Some('0') => 0,
                 Some('1') => 1,
@@ -77,6 +76,7 @@ impl Screen {
                     y1: 1.0,
                     aspect: 0.0,
                 },
+                cutouts: Cutouts::default(),
                 pressed: 0,
                 stick: None,
                 right_stick: None,
@@ -89,9 +89,9 @@ impl Screen {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The layout at the player's settings.
-    pub fn layout(&self) -> &[Button; PARTS] {
-        &self.layout
+    /// The layout at the player's settings, clear of the cutouts.
+    pub fn layout(&self) -> [Button; PARTS] {
+        *self.state().controls.layout()
     }
 
     /// The overlay's opacity, 0.05 to 1.
@@ -126,15 +126,25 @@ impl Screen {
         let state = self.state();
         let (x, y) = state.frame.map(x, y);
         let near = |b: &Button| ((x - b.x) * state.frame.aspect).hypot(y - b.y) <= b.r;
-        self.layout.iter().any(near)
+        state.controls.layout().iter().any(near)
     }
 
     /// Where the frame is on the screen (x0, y0, x1, y1, normalised) and its shape there, width
-    /// over height in pixels. Ignored unless it has an area and a shape.
-    pub fn set_frame(&self, [x0, y0, x1, y1]: [f32; 4], aspect: f32) {
-        if let Some(f) = FrameRect::new(x0, y0, x1, y1, aspect) {
-            self.state().frame = f;
+    /// over height in pixels. Ignored unless it has an area and a shape. `cutouts` are the
+    /// screen's camera cutouts, in screen coordinates. True when the layout changed.
+    pub fn set_frame(&self, [x0, y0, x1, y1]: [f32; 4], aspect: f32, cutouts: Cutouts) -> bool {
+        let Some(frame) = FrameRect::new(x0, y0, x1, y1, aspect) else {
+            return false;
+        };
+        let mut s = self.state();
+        if s.frame == frame && s.cutouts == cutouts {
+            return false;
         }
+        s.frame = frame;
+        s.cutouts = cutouts;
+        let before = *s.controls.layout();
+        s.controls.clear_of(&frame.cutouts(&cutouts), aspect);
+        before != *s.controls.layout()
     }
 
     /// The frame as last set.

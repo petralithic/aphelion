@@ -7,6 +7,7 @@
 
 pub mod menu;
 mod table;
+pub mod words;
 pub use table::SETTINGS;
 
 use std::fmt::Write as _;

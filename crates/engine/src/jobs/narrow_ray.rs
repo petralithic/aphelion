@@ -22,7 +22,7 @@
 use super::lanes::{
     EPS, HALF, Lanes, NEG_EPS, ONE, YZXX, corners, cross, dot, inv_sqrt, ld, map3, run, st,
 };
-#[cfg(target_arch = "aarch64")]
+use super::simd;
 use super::spu_ops::{Loose, selb};
 use super::spu_ops::{Regs, W, cbd, chd, cwd, rotqbyi, shlqbyi, shufb};
 use perihelion_runtime::spu::float::{self, Fpu};
@@ -116,12 +116,14 @@ struct Ray {
 
 /// 0x10D40's length: `|r4 - r3|` from frsqest, fi and one Newton step, 0 where the squared
 /// length is not above 0, in each lane as the SPU code computes it.
+#[inline(always)]
 fn length<L: Lanes>(o: &mut L, a: W, b: W) -> W {
     length_where(o, a, b).0
 }
 
 /// [`length`], and the squared lengths (a lane whose squared length is 0 is 0 whatever its
 /// other ops gave).
+#[inline(always)]
 fn length_where<L: Lanes>(o: &mut L, a: W, b: W) -> (W, L::V) {
     let d = o.fs(L::v(b), L::v(a));
     let s = o.fm(d, d);
@@ -142,15 +144,13 @@ fn length_where<L: Lanes>(o: &mut L, a: W, b: W) -> (W, L::V) {
 /// mostly) runs frsqest of 0 and overflows, but comes out 0 either way; and a host 0 is
 /// the SPU's, as a sum of squares with any op past the range is infinite or NaN on the host.
 fn ray_length(f: Fpu, a: W, b: W) -> W {
-    #[cfg(target_arch = "aarch64")]
-    if float::host_truncates() {
+    let fast = || {
         let o = &mut Loose::new();
         let (len, x) = length_where(o, a, b);
-        if o.in_range_but(Loose::flat(x)) {
-            return len;
-        }
-    }
-    length(&mut { f }, a, b)
+        o.in_range_but(Loose::flat(x)).then_some(len)
+    };
+    let fast = simd::truncates().then(|| simd::wide(fast)).flatten();
+    fast.unwrap_or_else(|| length(&mut { f }, a, b))
 }
 
 /// Word 0 of [`length`], from words 0 to 2 of the ends, one op at a time.
@@ -228,12 +228,17 @@ fn rest<L: Lanes>(o: &mut L, len: W, v0: W, n: W, m: &[W; 4], sp: u32, t: W) -> 
 /// range on every hit; so the distance's ops run on a block of their own that lets those
 /// lanes through, and those lanes' distance is then worked out with the exact ops. Every
 /// other op, and the distance's in the other lanes, must stay in range.
-#[cfg(target_arch = "aarch64")]
 fn hit_fast(f: Fpu, len: W, v0: W, n: W, m: &[W; 4], sp: u32) -> Option<HitMath> {
-    type L = Loose;
-    if !float::host_truncates() {
+    if !simd::truncates() {
         return None;
     }
+    simd::wide(|| hit_block(f, len, v0, n, m, sp))
+}
+
+/// [`hit_fast`] once the host truncates.
+#[inline(always)]
+fn hit_block(f: Fpu, len: W, v0: W, n: W, m: &[W; 4], sp: u32) -> Option<HitMath> {
+    type L = Loose;
     let o = &mut Loose::new();
     let (r51, r50) = dot_div(o, len, v0, n);
     let zero = L::flat(r50);
@@ -264,11 +269,8 @@ fn hit(ls: *mut u8, ray: &Ray, f: Fpu, tri: [W; 3], [rx, ry, rz]: [u32; 3]) -> W
     let len = *ray
         .len
         .get_or_init(|| ray_length(f, ray.ends[0], ray.ends[1]));
-    #[cfg(target_arch = "aarch64")]
     let (r18, r46, r9) =
         hit_fast(f, len, v0, n, &m, sp).unwrap_or_else(|| hit_math(&mut { f }, len, v0, n, &m, sp));
-    #[cfg(not(target_arch = "aarch64"))]
-    let (r18, r46, r9) = hit_math(&mut { f }, len, v0, n, &m, sp);
     let r24 = rotqbyi(v0, 12);
     let r15 = rotqbyi(v1, 12);
     let out = ray.out;
@@ -367,7 +369,7 @@ pub fn rays(ls: *mut u8, r: &mut Regs, delta: u32) -> bool {
     true
 }
 
-#[cfg(all(test, target_arch = "aarch64"))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::jobs::lanes::SIGN;

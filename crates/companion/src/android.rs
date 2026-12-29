@@ -36,6 +36,8 @@ unsafe extern "C" {
     fn acit_main_tid() -> c_int;
     fn rsx_vulkan_prepare_progress(out: *mut c_int);
     fn rsx_host_ui_set_safe_inset(x: f32, y: f32);
+    /// crates/touch (sdl.rs).
+    fn aph_touch_cutouts(l: f32, l_top: f32, l_bottom: f32, r: f32, r_top: f32, r_bottom: f32);
     fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
     /// Perihelion's `crates/runtime/src/ppu/fs`: set once, a second call is ignored.
     fn ppu_fs_on_level_open(hook: Option<unsafe extern "C" fn(*const c_char)>);
@@ -351,6 +353,23 @@ pub extern "system" fn Java_dev_aphelion_acit_NativeBridge_setSafeInset(
 ) {
     // SAFETY: a plain setter in the runtime.
     unsafe { rsx_host_ui_set_safe_inset(x, y) };
+}
+
+/// The camera cutouts at the screen's sides, for the touch controls (RecompActivity, with the
+/// safe area): how far in, top and bottom of the left one, then of the right one.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_aphelion_acit_NativeBridge_setCutouts(
+    _: Env,
+    _: Env,
+    left: jfloat,
+    left_top: jfloat,
+    left_bottom: jfloat,
+    right: jfloat,
+    right_top: jfloat,
+    right_bottom: jfloat,
+) {
+    // SAFETY: a plain setter in the touch crate.
+    unsafe { aph_touch_cutouts(left, left_top, left_bottom, right, right_top, right_bottom) };
 }
 
 /// The shader prepare's progress (APH_PREPARE): state (0 starting, 1 reading, 2 building, 3

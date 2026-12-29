@@ -1,12 +1,13 @@
-//! `scene-info USRDIR FOLDER`: what a level's files hold, one line a kind.
+//! `scene-info USRDIR FOLDER [--materials]`: what a level's files hold, one line a kind, and what
+//! each material is taken for and how many objects wear it.
 
 use aphelion_scene::level::{Files, read};
 use aphelion_scene::scene::{Kind, NONE};
 
 fn main() -> Result<(), String> {
     let a: Vec<String> = std::env::args().skip(1).collect();
-    let [usrdir, folder] = a.as_slice() else {
-        return Err("usage: scene-info USRDIR FOLDER".into());
+    let [usrdir, folder, ..] = a.as_slice() else {
+        return Err("usage: scene-info USRDIR FOLDER [--materials]".into());
     };
     let t = std::time::Instant::now();
     let files = Files::open(usrdir.as_ref(), folder)?;
@@ -71,5 +72,19 @@ fn main() -> Result<(), String> {
         s.sky.layers.len()
     );
     println!("{:?}\n{:?}", s.environment, s.fog);
+    if std::env::args().any(|a| a == "--materials") {
+        for (k, m) in s.materials.iter().enumerate() {
+            // How many objects of each kind wear it.
+            let mut worn = std::collections::BTreeMap::new();
+            for i in &s.instances {
+                let model = &s.models[i.model as usize];
+                let meshes = &s.meshes[model.first_mesh as usize..][..model.meshes as usize];
+                if meshes.iter().any(|m| m.material as usize == k) {
+                    *worn.entry(format!("{:?}", model.kind)).or_insert(0) += 1;
+                }
+            }
+            println!("{:?} {:?} {} {worn:?}", m.surface, m.blend, m.name);
+        }
+    }
     Ok(())
 }

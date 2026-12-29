@@ -14,9 +14,9 @@ aphelion-mouse = { path = "../mouse" }
 aphelion-hud-msdf = { path = "../hud-msdf" }
 aphelion-settings = { path = "../settings" }
 # Pinned: the kernels are bit-exact against Perihelion's SPU float code, so it moves only by PR.
-perihelion-runtime = { git = "https://github.com/petralithic/perihelion", rev = "fa0958ae59586f40868c6e3208a1ddbc0e9575ae" }
+perihelion-runtime = { git = "https://github.com/petralithic/perihelion", rev = "a44d6423ad2873ed9ede6daf8c86e96a0de2f3c9" }
 # Mesh packs and dumps (meshpack.rs): the draw engine backend hook, glTF and Loop smoothing.
-perihelion-mesh = { git = "https://github.com/petralithic/perihelion", rev = "fa0958ae59586f40868c6e3208a1ddbc0e9575ae" }
+perihelion-mesh = { git = "https://github.com/petralithic/perihelion", rev = "a44d6423ad2873ed9ede6daf8c86e96a0de2f3c9" }
 # mesh-pack export's glTF document.
 serde_json = "1.0.157"
 # The touch controls (installed at boot with touch-sdl).
@@ -49,13 +49,15 @@ jni = "0.22.4"
 # (iroh needs sockets a browser doesn't give).
 aphelion-savesync = { path = "../savesync" }
 # mesh-pack virtual's cluster hierarchies (meshoptimizer, C++): desktop tools only, never Android.
-perihelion-mesh = { git = "https://github.com/petralithic/perihelion", rev = "fa0958ae59586f40868c6e3208a1ddbc0e9575ae", features = ["build"] }
+perihelion-mesh = { git = "https://github.com/petralithic/perihelion", rev = "a44d6423ad2873ed9ede6daf8c86e96a0de2f3c9", features = ["build"] }
 # mesh-remodel's triangles between a panel's points (Delaunay): desktop tools only, never Android.
 delaunator = "1.1.0"
 
 [target.'cfg(target_os = "ios")'.dependencies]
 # The iPhone and iPad shell's game data checks (aph_files_prepare) go into the game with the kernels.
 aphelion-game-files = { path = "../game-files", features = ["ios-ffi"] }
+# Update 1.20 in the same app: put in place, or downloaded and made ready (aph_update_*).
+aphelion-get-update = { path = "../get-update", features = ["ios-ffi"] }
 
 [features]
 # The touch controls on SDL2 (the game's CMake turns it on where it links SDL2).

@@ -36,6 +36,8 @@ The second bench compiles the lifted jobs from a game build in the same checkout
 
 **Add a job.** A new Rust version takes one line in `aphelion_engine::replay::rust_kernel`. A new job to record takes a line in the lifter's `RECORDED`, a `Job` in `replay.rs` and an entry in `JOBS` in `crates/lifted-replay/build.rs`.
 
+**A difference is a fault until shown otherwise.** The only bytes that may differ are the job's own dead stack (`Job::dead`) and registers its callers don't keep. What a job sends to main memory has to match in every byte, and that includes bytes that look unused. Replaying a command only from its own recorded store isn't enough where the game runs many on one copy: run them one after another as well. The one-lane contact tests (#922) differed in leftovers that a check had been written to accept, and the game read them (#935).
+
 **Left out:** the runtime's own transfer cost, and the cache contents of a real frame.
 
 ## PPU functions

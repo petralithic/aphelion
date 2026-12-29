@@ -242,6 +242,7 @@ pub fn mobys(g: &impl Guest, ids: &Ids, s: &mut Scene) {
             colours: NONE,
             lightmaps: [NONE; 2],
             light: [1.0; 3],
+            gains: [1.0; 2],
             layer: [NONE; 2],
             zone: NONE,
             joints,

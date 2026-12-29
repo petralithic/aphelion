@@ -19,7 +19,7 @@
 //!   come with each level's `assetlookup.dat` like the rest of its textures.
 //!
 //! Not read: `lighting.dat`, the baked lightmaps (the dump's small DXT1 "stone" textures), which
-//! are lighting, not surfaces. The keys are this host's content hash (rsxhash.rs: the Mac's).
+//! are lighting, not surfaces. The keys are this host's content hash (game-files' rsxhash.rs: the Mac's).
 
 use std::collections::HashSet;
 use std::fmt::Write as _;
@@ -28,7 +28,7 @@ use std::path::Path;
 use aphelion_engine::{texdecode, texpack};
 use aphelion_files::psarc::Psarc;
 
-use crate::rsxhash;
+use aphelion_files::rsxhash;
 
 /// Entries this reads whole: `highmips.dat` reaches about 400 MiB on the largest levels.
 const MAX_ENTRY: u64 = 1 << 30;

@@ -13,6 +13,7 @@
 //!   data/dev_hdd0/            the PS3 hard drive; saves in home/00000001/savedata
 //!   data/cache/               shader and pipeline caches
 //!   data/log.txt              the last session's log; earlier ones in data/logs/
+//!   data/sync/                save sync's pairing; saves it replaced in data/save-backups/
 //!   data/update/              update 1.20 (PARAM.SFO, USRDIR, EBOOT.elf)
 //!   data/libsre.prx           the firmware library `aphelion build` lifts with the game
 //!   game/                     the game, when it was copied in (else GAME= points at it)
@@ -158,6 +159,10 @@ impl Store {
     }
     pub fn log(&self) -> PathBuf {
         self.data().join("log.txt")
+    }
+    /// Held by the game while it runs (playing.rs).
+    pub fn playing_lock(&self) -> PathBuf {
+        self.data().join("playing.lock")
     }
     pub fn logs(&self) -> PathBuf {
         self.data().join("logs")

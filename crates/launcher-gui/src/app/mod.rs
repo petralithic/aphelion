@@ -338,6 +338,10 @@ pub struct Task {
     game: usize,
 }
 
+/// A game that ran this long has started: the launcher closes. One that ends sooner has its reason
+/// shown.
+const STARTED: Duration = Duration::from_secs(15);
+
 pub struct GameRun {
     pub child: Child,
     pub start: Instant,
@@ -380,6 +384,8 @@ pub struct App {
     pub ov: Overlay,
     pub task: Option<Task>,
     pub game: Option<GameRun>,
+    /// A game a closed launcher started was running at the last look, and when that was.
+    elsewhere: (bool, Instant),
     pub hover: i32,
     pub t0: Instant,
     pub pad: Option<PadFamily>,
@@ -469,6 +475,7 @@ impl App {
             eta: None,
             content_h: 0.0,
             back_hint: Rect::default(),
+            elsewhere: (false, Instant::now()),
             apple_at: Instant::now(),
             waiting_for_apple: false,
             get: get_ui::Get::default(),
@@ -738,10 +745,28 @@ impl App {
 
     // ---- the game process ---------------------------------------------------------------------
 
+    /// The game runs, started by this launcher or by one that closed since.
+    pub fn playing(&self) -> bool {
+        self.game.is_some() || crate::playing::running(&self.s().playing_lock())
+    }
+
     pub fn start_game(&mut self, benchmark: bool) {
         if self.game.is_some() {
             return;
         }
+        if self.playing() {
+            self.confirm(
+                "The game is already open",
+                "Two games at once would write to the same saves.",
+                "Play anyway",
+                move |a| a.start_game_now(benchmark),
+            );
+            return;
+        }
+        self.start_game_now(benchmark);
+    }
+
+    fn start_game_now(&mut self, benchmark: bool) {
         // The controller goes to the game: reading it here would compete with it.
         self.pad = None;
         match self.sm().launch(false, benchmark) {
@@ -757,7 +782,8 @@ impl App {
                     stopped: false,
                     benchmark,
                 });
-                let w = self.s().ini.get_or("while_playing", "minimize");
+                // `minimize`, the default until 1.0.4, now closes too (`tick`).
+                let w = self.s().ini.get_or("while_playing", "close");
                 if w == "hide" {
                     self.win.push(WinReq::Hide);
                 } else if w != "stay" {
@@ -781,6 +807,9 @@ impl App {
                 if let Some(g) = a.game.as_mut() {
                     g.stopped = true;
                     let _ = g.child.kill();
+                } else if a.playing() {
+                    // A launcher that closed since started it.
+                    crate::sys::stop_programs_under(&a.s().builds_dir());
                 }
             },
         );
@@ -1285,6 +1314,28 @@ impl App {
             let run = self.game.take().expect("game");
             self.changed = true;
             self.game_exited(code, &run);
+        }
+        // One started by a launcher that closed: Home follows when it starts or ends.
+        if self.game.is_none() && self.elsewhere.1.elapsed() > Duration::from_secs(1) {
+            let now = self.playing();
+            if std::mem::replace(&mut self.elsewhere, (now, Instant::now())).0 != now {
+                self.refresh();
+                self.changed = true;
+            }
+        }
+        // The game is on its way, so nothing is left to do here. A test script goes on, and a
+        // benchmark's result is shown.
+        if let Some(run) = &self.game
+            && !run.benchmark
+            && run.start.elapsed() > STARTED
+            && self.task.is_none()
+            && self.script.is_none()
+            && !matches!(
+                self.s().ini.get_or("while_playing", "close").as_str(),
+                "hide" | "stay"
+            )
+        {
+            self.win.push(WinReq::Quit);
         }
         if let Some(rx) = &self.up.quiet
             && let Ok(rel) = rx.try_recv()

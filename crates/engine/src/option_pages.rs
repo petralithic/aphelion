@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 
 use perihelion_runtime::host_ui::game_menu::{self, Did, Line, Tab};
 use perihelion_runtime::host_ui::menu::{Kind, Press, Row};
+use perihelion_runtime::host_ui::words;
 use perihelion_runtime::libs::input::pad;
 
 /// The longest value a variable takes, as [`publish`]'s caller has room for.
@@ -83,7 +84,9 @@ fn button_names(value: &str) -> String {
         i.and_then(|i| crate::pad_names::input_name(family, i32::try_from(i).ok()?))
             .map_or_else(|| n.to_owned(), str::to_owned)
     };
-    value.split(',').map(one).collect::<Vec<_>>().join(" OR ")
+    let names: Vec<_> = value.split(',').map(one).collect();
+    let names: Vec<_> = names.iter().map(String::as_str).collect();
+    words::joined(&names, "{} or {}").to_uppercase()
 }
 
 /// A row as the script reads it: kind, label, value, whether it can change, help, and for one of

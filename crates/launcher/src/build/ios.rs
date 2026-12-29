@@ -17,6 +17,7 @@ use super::lift::Lifted;
 use super::progress::Progress;
 use super::toolchain::{self, Archive, Toolchain};
 use super::{Error, Kit, Result};
+use game_prep::expected;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -129,6 +130,9 @@ const DYLIBS: [&str; 3] = [
 /// Vulkan SDK's macOS apps do; the path is relative to this file.
 const ICD: &str = "vulkan/icd.d/MoltenVK_icd.json";
 
+/// Where the app carries the player's update 1.20 (games/acit/ios/shell/main.swift reads it).
+const UPDATE: &str = "update";
+
 /// MoltenVK's driver manifest for the loader, pointing into the app's Frameworks.
 fn icd_json() -> String {
     "{\n    \"file_format_version\": \"1.0.0\",\n    \"ICD\": {\n        \"library_path\": \"../../Frameworks/MoltenVK.framework/MoltenVK\",\n        \"api_version\": \"1.4.0\",\n        \"is_portability_driver\": true\n    }\n}\n".to_string()
@@ -159,6 +163,8 @@ pub struct Request<'a> {
     pub jobs: Option<usize>,
     /// Where the app and the .ipa go.
     pub out: &'a Path,
+    /// The game data's update 1.20, for the app. `None` leaves it out (`--without-update`).
+    pub update: Option<&'a Path>,
 }
 
 /// Compiles the lift for the request's target and puts the app in its `out`. Returns the
@@ -282,7 +288,7 @@ pub fn run(
         },
     )?;
 
-    let app = bundle(&build, &framework, target, r.signing, out, progress)?;
+    let app = bundle(&build, &framework, r, progress)?;
     progress.percent(100.0);
     Ok(app)
 }
@@ -393,15 +399,41 @@ fn codesign(path: &Path, identity: &str, entitlements: Option<&Path>) -> Result<
     tool(&format!("codesign {}", path.display()), c.arg(path))
 }
 
-/// Puts the build in `out/Aphelion.app` and `out/Aphelion.ipa`, signed as `signing` says.
-fn bundle(
-    build: &Path,
-    framework: &Path,
-    target: Target,
-    signing: &Signing,
-    out: &Path,
-    progress: &mut Progress,
-) -> Result<PathBuf> {
+/// Puts the player's update 1.20 in `app/update`, laid out as the console installs it. The app puts
+/// it in place at its start (crates/get-update `place`), and gets it itself when it isn't in here:
+/// then this names the file that isn't the update's. `program` and `files` are SHA-256 hashes.
+fn put_update(
+    app: &Path,
+    from: &Path,
+    program: &str,
+    files: &[(&str, &str)],
+) -> Result<Option<PathBuf>> {
+    // The game data has the program beside PARAM.SFO.
+    let mut take = vec![(from.join("EBOOT.ELF"), "USRDIR/EBOOT.ELF")];
+    if !game_prep::is(&take[0].0, program) {
+        return Ok(take.pop().map(|(path, _)| path));
+    }
+    for (name, sha256) in files {
+        let path = from.join(name);
+        if game_prep::is(&path, sha256) {
+            take.push((path, name));
+        } else if *name == "PARAM.SFO" {
+            return Ok(Some(path));
+        }
+        // The game doesn't read the others, and a player's own copy can lack them.
+    }
+    for (path, name) in take {
+        let to = app.join(UPDATE).join(name);
+        let dir = to.parent().unwrap_or(app);
+        fs::create_dir_all(dir).map_err(|e| Error::io(dir, &e))?;
+        fs::copy(&path, &to).map_err(|e| Error::io(&to, &e))?;
+    }
+    Ok(None)
+}
+
+/// Puts the build in `out/Aphelion.app` and `out/Aphelion.ipa`, signed as the request says.
+fn bundle(build: &Path, framework: &Path, r: &Request, progress: &mut Progress) -> Result<PathBuf> {
+    let (target, signing, out) = (r.target, r.signing, r.out);
     fs::create_dir_all(out).map_err(|e| Error::io(out, &e))?;
     let app = out.join("Aphelion.app");
     if app.exists() {
@@ -433,6 +465,22 @@ fn bundle(
     let icd = app.join(ICD);
     fs::create_dir_all(icd.parent().unwrap_or(&app)).map_err(|e| Error::io(&icd, &e))?;
     fs::write(&icd, icd_json()).map_err(|e| Error::io(&icd, &e))?;
+    match r.update {
+        None => {
+            progress.log("without update 1.20 in the app: Get the update in the app downloads it from Sony's server")
+        }
+        Some(from) => match put_update(&app, from, expected::PROGRAM, &expected::UPDATE_FILES)? {
+            None => progress.log(
+                "the app holds your update 1.20, so it is only for your own devices; \
+                 --without-update leaves it out",
+            ),
+            Some(wrong) => progress.log(&format!(
+                "{} isn't the one in Sony's update 1.20: the app goes without the update and gets \
+                 it itself, or you add it",
+                wrong.display()
+            )),
+        },
+    }
     let bundle_id = signing.bundle_id.as_deref().unwrap_or(BUNDLE_ID);
     let plist = app.join("Info.plist");
     fs::write(
@@ -512,6 +560,40 @@ mod tests {
         assert!(p.contains("UIFileSharingEnabled"));
         assert!(p.contains("<string>iPhoneOS</string>"));
         assert!(info_plist("x", "1", true).contains("iPhoneSimulator"));
+    }
+
+    #[test]
+    fn the_update_goes_in_checked_and_nothing_else_does() {
+        let hash = |b: &[u8]| {
+            let f = std::env::temp_dir().join(format!("aph-ios-hash-{}", std::process::id()));
+            fs::write(&f, b).unwrap();
+            crate::tree::sha256(&f).unwrap()
+        };
+        let (program, sfo, icon) = (hash(b"program"), hash(b"sfo"), hash(b"icon"));
+        let files = [("PARAM.SFO", &*sfo), ("ICON0.PNG", &*icon)];
+        let d = std::env::temp_dir().join(format!("aph-ios-update-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        let (from, app) = (d.join("game-data/update"), d.join("Aphelion.app"));
+        fs::create_dir_all(from.join("USRDIR")).unwrap();
+        for (name, bytes) in [
+            ("EBOOT.ELF", "program"),
+            ("PARAM.SFO", "another version"),
+            ("ICON0.PNG", "drawn over"),
+            ("notes.txt", "the player's own"),
+        ] {
+            fs::write(from.join(name), bytes).unwrap();
+        }
+        let put = || put_update(&app, &from, &program, &files).unwrap();
+        assert_eq!(put(), Some(from.join("PARAM.SFO")));
+        assert!(!app.join(UPDATE).exists());
+        fs::write(from.join("PARAM.SFO"), "sfo").unwrap();
+        assert_eq!(put(), None);
+        let there = |name: &str| app.join(UPDATE).join(name).is_file();
+        assert!(there("USRDIR/EBOOT.ELF") && there("PARAM.SFO"));
+        assert!(!there("ICON0.PNG") && !there("notes.txt") && !there("EBOOT.ELF"));
+        fs::write(from.join("EBOOT.ELF"), "another").unwrap();
+        assert_eq!(put(), Some(from.join("EBOOT.ELF")));
+        fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

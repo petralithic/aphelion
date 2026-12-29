@@ -8,7 +8,7 @@ generates its C code from your own legally dumped copy of the game.
 ## You need
 
 - Windows, Git Bash, git, Rust (https://rustup.rs) for the build tools under `rust/`, and Python 3.12, which setup installs zig, CMake and Ninja with
-- About 32 GB of RAM for the default build (`-j6` below; lower it on less)
+- About 16 GB of RAM for the default build (`-j6` below, up to 1.6 GB each; lower it on less)
 - From your own console and disc (`BCUS98124`), in `input/`:
   - `input/EBOOT.ELF`: the decrypted game executable
   - `input/libsre.prx`: decrypted from `dev_flash/sys/external/libsre.sprx`, for example with RPCS3
@@ -25,7 +25,7 @@ cargo run -q --release --manifest-path rust/acit-lift/Cargo.toml --bin setup
 # 2. Generate the game's C code into game/src/recomp and game/spu
 SKIP_DESKTOP=1 cargo run -q --release --manifest-path rust/acit-lift/Cargo.toml --bin pipeline --
 
-# 3. Compile (about 10 minutes from scratch)
+# 3. Compile (about 5 minutes from scratch)
 export PATH="$PWD/tools/venv/Scripts:$PATH"
 cmake -S windows -B game/build-win -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_TOOLCHAIN_FILE="$PWD/windows/toolchain/zig-windows.cmake" \

@@ -113,6 +113,7 @@ internal object GameProgram {
         }
     }
 
+    const val NOT_ADDED = "The game file isn't added yet."
     const val NOT_ONE = "This isn't a game file for Aphelion. It ends in .aphgame, and Aphelion on your computer makes it."
     const val OTHER_VERSION = "This game file doesn't fit this version of the app. Update Aphelion on your computer and on this device, then make the game file again."
 }

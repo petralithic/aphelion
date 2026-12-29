@@ -205,8 +205,9 @@ fn library(p: &Path) -> State {
 // ---- space ------------------------------------------------------------------------------------
 
 /// What a build writes at its largest: the tools, the converted code, the compiled parts and
-/// the finished game.
-pub const BUILD_SPACE: u64 = 12 << 30;
+/// the finished game. On a Mac that was 1 GB; the rest is for zig and its caches and for room to
+/// spare.
+pub const BUILD_SPACE: u64 = 6 << 30;
 
 /// Too little room for `need` at `dir`, in the player's words; `None` when there is enough or
 /// it can't be told.
@@ -238,7 +239,9 @@ pub struct Found {
     pub update_zip: Option<PathBuf>,
     pub program: Option<PathBuf>,
     pub library: Option<PathBuf>,
-    /// The PS3 system software, `PS3UPDAT.PUP`.
+    /// Update 1.20 as Sony sends it, or what looks like it.
+    pub package: Option<PathBuf>,
+    /// The PS3 system software, `PS3UPDAT.PUP`, or the locked library out of it.
     pub system: Option<PathBuf>,
     /// Files that are nearly right, and what to do about each: only for what wasn't found.
     pub notes: Vec<(Step, String)>,
@@ -252,6 +255,7 @@ impl Found {
             && self.update_zip.is_none()
             && self.program.is_none()
             && self.library.is_none()
+            && self.package.is_none()
             && self.system.is_none()
             && self.keys.is_empty()
     }
@@ -266,9 +270,12 @@ impl Found {
     const fn has(&self, step: Step) -> bool {
         match step {
             Step::Game => self.game_folder.is_some() || self.game_file.is_some(),
-            Step::Update => self.update.is_some() || self.update_zip.is_some(),
-            Step::Program => self.program.is_some(),
-            Step::Library => self.library.is_some(),
+            Step::Update => {
+                self.update.is_some() || self.update_zip.is_some() || self.package.is_some()
+            }
+            // The package holds the program too.
+            Step::Program => self.program.is_some() || self.package.is_some(),
+            Step::Library => self.library.is_some() || self.system.is_some(),
             Step::Files | Step::SystemTools | Step::Build => false,
         }
     }
@@ -371,17 +378,27 @@ fn file(p: &Path, f: &mut Found) {
         "pup" if read_bytes(p, 5).as_slice() == b"SCEUF" => {
             f.system.get_or_insert_with(|| p.to_path_buf());
         }
-        "pkg" => f.note(
-            Step::Update,
-            format!(
-            "{name} is update 1.20 as Sony sends it, which can't be added as it is. Press Get the files instead: Aphelion gets it and opens it. Or install it in RPCS3 and add the BCUS98124 folder it makes."
-        )),
+        "pkg" if read_bytes(p, 4).as_slice() == game_prep::download::PKG_MAGIC => {
+            // Of several, the one with the right size.
+            let size = |p: &Path| std::fs::metadata(p).map_or(0, |m| m.len());
+            if f.package.is_none() || size(p) == game_prep::download::UPDATE_120.size {
+                f.package = Some(p.to_path_buf());
+            }
+        }
+        "pkg" => f.note(Step::Update, game_prep::words::another_package(&name)),
         _ if lower == "libsre.prx" && is_library(p) => {
             f.library.get_or_insert_with(|| p.to_path_buf());
         }
-        "prx" | "sprx" if lower.starts_with("libsre") => f.note(Step::Library, format!(
-            "{name} is still encrypted. Get the files brings one that is ready. By hand: in RPCS3, use Utilities > Decrypt PS3 Binaries on it, then add the libsre.prx it makes."
-        )),
+        "prx" | "sprx" if lower.starts_with("libsre.") && sce() => {
+            // RPCS3's folder has a newer one: it must not take the place of the disc's.
+            if game_prep::is(p, game_prep::expected::LIBRARY_LOCKED) {
+                f.system.get_or_insert_with(|| p.to_path_buf());
+            } else {
+                f.note(Step::Library, format!(
+                    "{name} is from another version of the PS3's system software. Aphelion needs the one on the game's disc, 3.01: add PS3UPDAT.PUP from the disc's PS3_UPDATE folder."
+                ));
+            }
+        }
         "elf" => match crate::store::program_version(p) {
             Some(120) => {
                 f.program.get_or_insert_with(|| p.to_path_buf());
@@ -399,7 +416,7 @@ fn file(p: &Path, f: &mut Found) {
 
 fn encrypted(name: &str) -> String {
     format!(
-        "{name} is still encrypted. Get the files brings one that is ready. By hand: in RPCS3, use Utilities > Decrypt PS3 Binaries on the update's EBOOT.BIN, then add the EBOOT.elf it makes."
+        "{name} is locked, and on its own it doesn't say which version it is. Add the update's .pkg instead, or the whole BCUS98124 folder: Aphelion opens either."
     )
 }
 
@@ -515,7 +532,23 @@ pub mod tests {
         assert!(f.is_empty() && f.notes[0].1.contains("1 of the game's 22 levels"));
         write(&t.join("EBOOT.BIN"), b"SCE\0");
         let f = sort(&[t.join("EBOOT.BIN")], &|| false);
-        assert!(f.notes[0].1.contains("still encrypted"));
+        assert!(f.notes[0].1.contains("Add the update's .pkg instead"));
+        write(&t.join("html.pkg"), b"<html>");
+        let f = sort(&[t.join("html.pkg")], &|| false);
+        assert!(f.is_empty() && f.notes[0].1.contains("html.pkg isn't update 1.20"));
+        // Beside the package, the locked program is no problem; RPCS3's newer library isn't the disc's.
+        write(&t.join("UP9000.pkg"), b"\x7fPKG");
+        write(&t.join("libsre.sprx"), b"SCE\0newer");
+        let f = sort(
+            &[
+                t.join("EBOOT.BIN"),
+                t.join("UP9000.pkg"),
+                t.join("libsre.sprx"),
+            ],
+            &|| false,
+        );
+        assert_eq!((f.package, f.system), (Some(t.join("UP9000.pkg")), None));
+        assert!(f.notes.len() == 1 && f.notes[0].1.contains("another version"));
         fs::remove_dir_all(&t).unwrap();
     }
 

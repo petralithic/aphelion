@@ -507,7 +507,7 @@ internal class Store(c: Context) {
     }
 
     /** What an import screen offers next for a [gameStatus] that isn't "ok". */
-    enum class NextStep { ADD_UPDATE, ADD_EBOOT, NONE }
+    enum class NextStep { ADD_UPDATE, ADD_EBOOT, ADD_FILE, NONE }
 
     companion object {
         private val MOD_COMMIT_LOCK = Any()
@@ -516,12 +516,13 @@ internal class Store(c: Context) {
         const val NO_GAME = "No game added yet."
         const val EBOOT_MISSING = "EBOOT.elf, the update's program, is missing."
         fun ebootInvalid(why: String?) = "EBOOT.elf: $why"
-        const val EBOOT_NOT_120 = "This EBOOT.elf isn't update 1.20's program. Decrypt the EBOOT.BIN in the update's USRDIR, not the one on the disc."
+        const val EBOOT_NOT_120 = "This EBOOT.elf isn't update 1.20's program, the only one Aphelion plays."
 
         /** The missing piece a [gameStatus] names: game data problems need a new import, so NONE. */
         fun nextStep(status: String): NextStep = when {
             status.startsWith("Update 1.20 is missing") -> NextStep.ADD_UPDATE
             status.startsWith("EBOOT.elf") || status.startsWith("This EBOOT.elf") -> NextStep.ADD_EBOOT
+            status == GameProgram.NOT_ADDED || status == GameProgram.OTHER_VERSION -> NextStep.ADD_FILE
             else -> NextStep.NONE
         }
 
@@ -572,6 +573,19 @@ internal class Store(c: Context) {
                 if (out.size() > max) throw IOException("file too large")
             }
             return out.toByteArray()
+        }
+
+        /** The first [n] bytes of a file of any size, or all of a shorter one. */
+        @Throws(IOException::class)
+        fun readHead(input: InputStream, n: Int): ByteArray {
+            val b = ByteArray(n)
+            var got = 0
+            while (got < n) {
+                val more = input.read(b, got, n - got)
+                if (more <= 0) break
+                got += more
+            }
+            return b.copyOf(got)
         }
 
         @Throws(IOException::class)

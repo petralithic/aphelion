@@ -114,6 +114,25 @@ float3 fog_scatter(float3 fog_col, float3 view_dir) {
 }
 // @endif
 
+// @if DEEP_AIR
+// Haze over distance: `c` seen through `r` units of air along `view_dir`, thinning with height.
+// It takes the level's own fog colour, cooler away from the sun and warm towards it. A level
+// whose fog is black (night, indoors) gets none.
+float3 deep_air(float3 c, float3 fog_col, float3 view_dir, float3 up, float r) {
+    const float THIN = 0.018;    // how fast it thins with height, a unit
+    const float DENSE = 0.0027;  // at the camera's height, a unit
+    float rise = THIN * r * dot(view_dir, up);
+    float mean = abs(rise) < 1e-3 ? 1.0 : (1.0 - exp(-clamp(rise, -4.0, 40.0))) / clamp(rise, -4.0, 40.0);
+    float through = max(exp(-DENSE * mean * max(r - 30.0, 0.0)), 0.5);
+    float luma = dot(fog_col, float3(0.2126, 0.7152, 0.0722));
+    float mu = saturate(dot(view_dir, rsx_fx_params[0].xyz)) * rsx_fx_params[0].w;
+    float3 cool = lerp(fog_col, luma * float3(0.86, 0.99, 1.24), 0.4);
+    float3 warm = float3(1.0, 0.84, 0.58) * (0.2 + luma);
+    float3 air = cool + warm * (0.12 * mu * mu * mu + 0.35 * pow(mu, 16.0));
+    return lerp(c, air, (1.0 - through) * smoothstep(0.01, 0.06, luma));
+}
+// @endif
+
 // @if LENS_FLARE
 // Lens flare and glare, drawn as a camera lens makes them: a soft glow and a horizontal streak
 // at the sun, and coloured ghosts along the line from the sun through the screen's centre, all

@@ -51,8 +51,25 @@ pub enum OnStop {
     /// Nothing: the half copy is removed.
     #[default]
     Remove,
-    /// The files copied so far, for the next import of the same source to carry on from.
+    /// The files copied so far, for the next import of the same source to carry on from. Also when
+    /// a read or a write failed: a drive that was pulled out, or no more room.
     Keep,
+}
+
+/// Whether the same import can work later: it was stopped, or the drive let it down. Bad data in
+/// the source stays bad, and so does a file that ends too soon: a drive that is pulled out gives an
+/// error of its own.
+pub(crate) fn can_carry_on(e: &Error) -> bool {
+    match e {
+        Error::Cancelled => true,
+        Error::Io(e) => !matches!(
+            e.kind(),
+            std::io::ErrorKind::InvalidData
+                | std::io::ErrorKind::InvalidInput
+                | std::io::ErrorKind::UnexpectedEof
+        ),
+        Error::Invalid(_) | Error::KeyRequired => false,
+    }
 }
 
 /// How [`stage`] and [`crate::zip::stage`] import.
@@ -118,6 +135,24 @@ pub fn pending(base: &Path) -> Option<Pending> {
         done,
         total,
     })
+}
+
+/// Whether `base` holds a half copy of `source` to carry on from, also while that can't be reached
+/// (its drive is out), when [`pending`] finds none.
+#[must_use]
+pub fn half_copied(base: &Path, source: &Path) -> bool {
+    kept(base).is_some()
+        && level_check::recorded_as(&base.join(STAGE)).is_some_and(|r| r.path() == source)
+}
+
+/// The bytes of the half copy in `base` that the next import keeps, and the bytes in all. A file
+/// that was cut short isn't among them, so it is less than the last progress said.
+#[must_use]
+pub fn kept(base: &Path) -> Option<(u64, u64)> {
+    let stage = base.join(STAGE);
+    let text = fs::read_to_string(stage.join(STAMP)).ok()?;
+    let total = text.split_whitespace().next()?.parse().ok()?;
+    Some((bytes_under(&stage.join(CURRENT)).min(total), total))
 }
 
 /// Removes every half-copied import in `base`. The current game is untouched.
@@ -189,8 +224,8 @@ pub fn stage_files<S: Source>(
 /// same unchanged source is carried on, any other is cleared), checks the free space for what
 /// is left of `total` bytes and runs `fill` on it, which skips the files it [`have`]s. Returns
 /// the folder (holding `PS3_GAME`) and what `fill` returned. Whatever goes wrong, the current
-/// game is untouched, and the folder is removed unless the import was stopped and
-/// [`OnStop::Keep`] asks to keep it.
+/// game is untouched, and the folder is removed unless [`OnStop::Keep`] asks to keep it and the
+/// same import can carry on.
 pub(crate) fn staged(
     base: &Path,
     total: u64,
@@ -245,9 +280,8 @@ pub(crate) fn staged(
     match result {
         Ok(done) => Ok((stage, done)),
         Err(e) => {
-            let keep = matches!(e, Error::Cancelled)
-                && options.on_stop == OnStop::Keep
-                && options.source.is_some();
+            let keep =
+                can_carry_on(&e) && options.on_stop == OnStop::Keep && options.source.is_some();
             if !keep {
                 remove_tree(&stage);
             }
@@ -663,6 +697,48 @@ mod tests {
         discard(&base).unwrap();
         assert_eq!(names(&base), ["PS3_GAME", "game.zip"]);
         assert!(base.join("PS3_GAME/old").exists());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_failed_read_or_write_keeps_the_half_copy_and_bad_data_does_not() {
+        let base = std::env::temp_dir().join(format!("aph-broke-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        let zip = base.join("game.zip");
+        fs::write(&zip, b"zip").unwrap();
+        let source = Recorded::Zip(zip.clone());
+        let options = StageOptions {
+            free_bytes: u64::MAX,
+            on_stop: OnStop::Keep,
+            source: Some(&source),
+        };
+        for (e, kept) in [
+            (std::io::Error::from_raw_os_error(5).into(), true),
+            (
+                std::io::Error::from(std::io::ErrorKind::StorageFull).into(),
+                true,
+            ),
+            (
+                std::io::Error::from(std::io::ErrorKind::InvalidData).into(),
+                false,
+            ),
+            // A zip's entry that is cut short.
+            (
+                std::io::Error::from(std::io::ErrorKind::UnexpectedEof).into(),
+                false,
+            ),
+            (invalid("damaged"), false),
+        ] {
+            let r = staged(&base, 3000, 3, &options, |stage| {
+                fs::create_dir_all(stage.join(CURRENT)).unwrap();
+                fs::write(stage.join(CURRENT).join("0"), [0; 1000]).unwrap();
+                Err(e)
+            });
+            assert!(r.is_err());
+            assert_eq!(half_copied(&base, &zip), kept, "{r:?}");
+            assert_eq!(pending(&base).map(|p| p.done), kept.then_some(1000));
+        }
         let _ = fs::remove_dir_all(&base);
     }
 }

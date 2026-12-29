@@ -29,6 +29,20 @@ pub(super) const NATIVE_JOBS: &[([u8; 4], &str, u32, &str)] = &[
         0x4B80,
         "aph_collide_static",
     ),
+    // broad-phase collision, one command with both its queries
+    (
+        [0x42, 0x48, 0xD6, 0x02],
+        "3a8d6ed554d2f7557c15b092ff3e3f4e6ff8e9a7838ce151c928d1d222236280",
+        0x1128,
+        "aph_collide_command",
+    ),
+    // narrow-phase collision, one command with its contact tests
+    (
+        NARROW_MESH_GUID,
+        "ceb82f13db5e3ad95ea8180b02398c30e274f691373f733ee2c333594e49a66e",
+        0xF830,
+        "aph_contact_command",
+    ),
     // render matrices, main
     (
         [0x42, 0x44, 0xAA, 0x02],
@@ -36,7 +50,61 @@ pub(super) const NATIVE_JOBS: &[([u8; 4], &str, u32, &str)] = &[
         0x168,
         "aph_render_mats",
     ),
+    // tie render, main
+    (
+        [0x42, 0xF5, 0x82, 0x02],
+        "90e9ad988ec3f02cc9488027d92928db1a206d4f02a762ab4f88b6c98ae87dc9",
+        0x818,
+        "aph_tie_render",
+    ),
+    // moby prerender, main
+    (
+        [0x43, 0x0F, 0x56, 0x02],
+        "e10da1c0c32110503c7f0fde27dd888f12c74c7a32642033a3ec191794508925",
+        0x14A0,
+        "aph_moby_prerender",
+    ),
+    // vertex transform, main
+    (
+        [0x42, 0xCE, 0x3A, 0x02],
+        "c54563089cecb2c91f2cf67fb2e5075544b41f653f6d361b78a8adfdef3b14e8",
+        0x900,
+        "aph_vtx_job",
+    ),
+    // record sort, main
+    (
+        [0x43, 0x19, 0x20, 0x02],
+        "a1df1ef873c6e81fdca542fbd111b18dec69d1a532596ac3cb6dfc1d4de6e845",
+        0x760,
+        "aph_record_sort",
+    ),
+    // water caustics, main
+    (
+        [0x43, 0xFB, 0x64, 0x02],
+        "0f9be891ab4ac641a69b5959112f5366a3e5cfa7439668b88c8448b191b0d406",
+        0x818,
+        "aph_caustics",
+    ),
+    // wavy meshes, main
+    (
+        [0x43, 0x15, 0x0E, 0x02],
+        "014fdadfc557f235e44ee86f3042edf3c33199badbddca42585d4be99a3bd067",
+        0x15A8,
+        "aph_wavy_mesh",
+    ),
+    // particles, main
+    (
+        [0x43, 0x60, 0xB2, 0x02],
+        "f221c1d15d2662686bdba9200971f2e205fbebab13e3b2fffc29e0f1d4f7fb8f",
+        0xD9C0,
+        "aph_particles",
+    ),
 ];
+
+/// The kernels of [`NATIVE_JOBS`] that can leave the rest of a run to the lifted code: any other
+/// answer from `<kernel>_batch` is the address where that goes on. It is a jump, not a call: the
+/// runtime can drop every host frame of an SPU thread, so none may wait for lifted code.
+const HANDS_OVER: &[&str] = &["aph_contact_command"];
 
 /// A loop inside a lifted job function that runs in Rust (crates/engine,
 /// aphelion_engine::jobs). The kernel reproduces the loop's lifted text exactly, so a lift whose
@@ -216,6 +284,14 @@ pub(super) const RECORDED: &[([u8; 4], u32, u32, bool)] = &[
     // triangle cull 0x3D0 (called from 0x1098).
     ([0x42, 0xCE, 0x3A, 0x02], 0x120, 10, false),
     ([0x42, 0xCE, 0x3A, 0x02], 0x3D0, 11, false),
+    // Record sort (job_BA8800), the whole job: crt0 calls the main function 0x760 once.
+    ([0x43, 0x19, 0x20, 0x02], 0x760, 12, true),
+    // Water caustics (job_BA7C00), the whole job: crt0 calls the main function 0x818 once.
+    ([0x43, 0xFB, 0x64, 0x02], 0x818, 13, true),
+    // Wavy meshes (job_B61B00), the whole job: crt0 calls the main function 0x15A8 once.
+    ([0x43, 0x15, 0x0E, 0x02], 0x15A8, 14, true),
+    // Particles (job_B68E80), the whole job: crt0 jumps to the main function 0xD9C0 once.
+    ([0x43, 0x60, 0xB2, 0x02], 0xD9C0, 15, true),
 ];
 
 /// Wrap a lifted job function so the replay recorder sees each run: its entry state, every
@@ -306,8 +382,18 @@ pub(super) fn patch_native_batch(path: &Path, job: &str, entry: u32, kernel: &st
         // The kernel stopped where the job's own checks stop the SPU (a DMA guard, a gather past
         // its buffer): stop the same way (stop 0x3FFF, as in job_B89800 0x1050/0x1080 and job_B63680).
         "    if (aph == 3) { ctx->stop_code = 0x3FFFu; ctx->status = SPU_STATUS_STOPPED_BY_STOP; spu_stop(ctx); return; }".to_string(),
+        if HANDS_OVER.contains(&kernel) {
+            "    if (aph > 3) { ctx->pc = (uint32_t)aph; SPU_TRAMP_OF(ctx) = spu_indirect_branch; return; }".to_string() + eol
+        } else {
+            String::new()
+        } + "    const uint32_t aph_ret = ctx->gpr[0]._u32[0];",
         format!("    {job}_spu_region_{entry:08X}(ctx, 0x{entry:X}u);"),
-        format!("    if (aph == 2) {kernel}_check(ctx, SPU_LS_BASE(ctx), ctx->gpr[0]._u32);"),
+        // A body that goes on in another region has only got as far as the jump: run the rest
+        // before comparing.
+        "    if (aph == 2) {".to_string(),
+        "        if (SPU_TRAMP_OF(ctx)) spu_drain_call(ctx, aph_ret);".to_string(),
+        format!("        {kernel}_check(ctx, SPU_LS_BASE(ctx), ctx->gpr[0]._u32);"),
+        "    }".to_string(),
         "}".to_string(),
     ]
     .join(eol)
@@ -425,6 +511,15 @@ pub(super) const NATIVE_SUB_FUNCS: &[SubFunc<'static>] = &[
         0x13BC8,
         "aph_narrow_box",
         "1c635de74b1bcfd26ca1ae2bd20bac624c8f7bebbe1b8b86d17f96a713ffaf8b",
+    ),
+    // A capsule against a box, whole (0x12B00 through 0x12D78; the kernel also does its call of
+    // 0x11E38, which nothing else calls).
+    (
+        "sub_DBFC80_11580",
+        0x12B00,
+        0x12D78,
+        "aph_narrow_obb",
+        "4c1fd2706df5363e2a4229b4f46b9c5d07c7b13c3c8ad990886e5a0908a1ab64",
     ),
     // The moving sphere against triangles, whole (0x10D30 through 0x11DC4).
     (

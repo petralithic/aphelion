@@ -37,6 +37,15 @@ pub fn read<'a>(d: &'a [u8], sg: &[(u64, u64, u64)], a: u64, n: u64) -> Option<&
     None
 }
 
+/// Where a GUID-headed module is entered, from its start: (header word 6 & 0xFFFF) << 2. None
+/// without the header (four `ila r2`) or when that isn't past it and inside the module.
+pub fn module_entry(raw: &[u8]) -> Option<u32> {
+    let w = be_words(raw.get(..32)?);
+    let headed = w[..4].iter().all(|w| w & 0xFE00_007F == 0x4200_0002);
+    let entry = (w[6] & 0xFFFF) << 2;
+    (headed && entry >= 0x20 && (entry as usize) < raw.len()).then_some(entry)
+}
+
 pub fn be_words(b: &[u8]) -> Vec<u32> {
     b.as_chunks::<4>()
         .0
@@ -174,5 +183,36 @@ pub fn changed_module(raw: &[u8]) -> Result<(u64, u64)> {
             Ok((0x100 + entry as u64, 0x100 + c as u64))
         }
         _ => Err("Changed update module literal boundary differs".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_module_is_entered_where_its_header_says() {
+        let head = |w6: u32| {
+            let w = [
+                0x4332_E002,
+                0x427A_6C82,
+                0x4291_8502,
+                0x431A_B182,
+                0,
+                0,
+                w6,
+                0,
+                0,
+                0,
+            ];
+            w.iter()
+                .flat_map(|w: &u32| w.to_be_bytes())
+                .collect::<Vec<u8>>()
+        };
+        assert_eq!(module_entry(&head(8)), Some(0x20));
+        assert_eq!(module_entry(&head(0x0001_0009)), Some(0x24));
+        assert_eq!(module_entry(&head(7)), None);
+        assert_eq!(module_entry(&head(0x40)), None);
+        assert_eq!(module_entry(&head(8)[4..]), None);
     }
 }

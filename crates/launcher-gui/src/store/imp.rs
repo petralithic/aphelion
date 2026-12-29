@@ -51,8 +51,8 @@ APH_ALL_CUTSCENES_SKIPPABLE=1\r\n";
 const INI_TEMPLATE: &str = "# Aphelion Launcher options (NAME=value)\r\n\
 # Look for a new release on GitHub when the launcher opens (at most every 6 hours): 1 = yes\r\n\
 check_updates=1\r\n\
-# The launcher window while the game runs: minimize, hide or stay\r\n\
-while_playing=minimize\r\n\
+# The launcher once the game runs: close, hide or stay\r\n\
+while_playing=close\r\n\
 # Back up the saves each time Play is pressed: 1 = yes\r\n\
 backup_on_play=1\r\n\
 # How many save backups and old logs to keep\r\n\
@@ -776,7 +776,7 @@ impl Store {
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("pkg"))
         {
-            return Err("A .pkg can't be added as it is. Press Get the files instead: Aphelion gets update 1.20 and opens it. Or install the .pkg in RPCS3 and choose the BCUS98124 folder it makes.".into());
+            return Err("Add the .pkg in set up: Aphelion opens it there.".into());
         }
         // The installed update: PARAM.SFO and USRDIR. Its USRDIR, or dev_hdd0 / dev_hdd0/game
         // above it, also do.

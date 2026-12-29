@@ -35,6 +35,7 @@ use std::process::ExitCode;
 mod direct;
 mod kernels;
 mod leaves;
+mod modules;
 mod policy;
 
 use kernels::*;
@@ -75,6 +76,25 @@ const SUB_IMAGE_ID_BASE: usize = 400;
 const SUB_ANCHOR: u64 = 0x30;
 // Modules found at a second base that have their own lift already.
 const SUB_SKIP: &[(u64, u64)] = &[(0xC17B00, 0xA00), (0xAD8F80, 0x3F580)];
+
+/// Where the 16 bytes are that tell module `i` from the others: the first place from [`SUB_ANCHOR`]
+/// on where no other module has the same.
+///
+/// At a module's usual address the runtime compares these and the function it enters, no more
+/// (spu_channels.c, spu_lookup_fixed). BD5500 and BD6300 share their first function and what is at
+/// [`SUB_ANCHOR`], so with that as both their anchors one ran as the other. BCF400 and BD0480 are
+/// alike for their first 0x373 bytes.
+fn anchor(modules: &[&[u8]], i: usize) -> Result<usize> {
+    let me = modules[i];
+    let own = |a: usize| {
+        let mut others = (modules.iter().enumerate()).filter(|&(j, _)| j != i);
+        others.all(|(_, m)| m.get(a..a + 16) != me.get(a..a + 16))
+    };
+    (SUB_ANCHOR as usize..me.len().saturating_sub(15))
+        .step_by(16)
+        .find(|&a| own(a))
+        .ok_or_else(|| "two job modules are the same".into())
+}
 
 struct Ctx {
     root: PathBuf,
@@ -677,6 +697,9 @@ fn main_sub(
                     .map(|o| o + base),
             );
         }
+        // The entry the header itself names, recorded or not: without it the module's start runs
+        // in the SPU interpreter.
+        hints.extend(spu::module_entry(&raw).map(|o| u64::from(o) + base));
         let mut args = vec!["--reloc".to_string()];
         if !hints.is_empty() {
             args.push("--extra-funcs".into());
@@ -728,6 +751,7 @@ fn main_sub(
         });
     }
     let ok = lift_all(c, &blocks)?;
+    let modules: Vec<&[u8]> = blocks.iter().map(|b| b.raw.as_slice()).collect();
     let (mut decls, mut regs, mut blobs) = (Vec::new(), Vec::new(), Vec::new());
     let mut img = SUB_IMAGE_ID_BASE;
     for step in steps {
@@ -749,12 +773,15 @@ fn main_sub(
                 for f in NATIVE_SUB_FUNCS.iter().filter(|f| f.0 == name.as_str()) {
                     patch_sub_func(&c.spu_dir.join(name).join("spu_recomp.c"), f)?;
                 }
-                direct::patch_direct_exits(&c.spu_dir.join(name).join("spu_recomp.c"), name)?;
+                let path = c.spu_dir.join(name).join("spu_recomp.c");
+                modules::patch(&path, name, &b.raw, b.base)?;
+                direct::patch_direct_exits(&path, name)?;
                 let base = b.base;
+                let anchor = anchor(&modules, block)?;
                 decls.push(format!("extern void {name}_spu_recomp_register(void);"));
                 blobs.push(blob(name, &b.raw));
                 regs.push(format!(
-                    "    spu_begin_image({img}); {name}_spu_recomp_register();\n    spu_register_overlay_image_at({img}, 0x{base:X}, {name}_bytes, {size}, 0x{SUB_ANCHOR:X});\n    spu_mark_overlay_relocatable({img});"
+                    "    spu_begin_image({img}); {name}_spu_recomp_register();\n    spu_register_overlay_image_at({img}, 0x{base:X}, {name}_bytes, {size}, 0x{anchor:X});\n    spu_mark_overlay_relocatable({img});"
                 ));
                 println!(
                     "{name}: size 0x{size:X}, {seen} base(s) seen, {hints} entry hint(s) -> image {img}"
@@ -948,6 +975,25 @@ mod tests {
     }
 
     #[test]
+    fn modules_that_start_alike_are_told_apart_where_they_differ() {
+        // The first function ends at 0x60, as BD5500's and BD6300's do.
+        let shared = vec![7u8; 0x580];
+        let with = |at: usize, x: u8| {
+            let mut m = shared.clone();
+            m[at] = x;
+            m
+        };
+        let (one, two, three) = (with(0x60, 1), with(0x60, 2), with(0x373, 3));
+        let all = [&one[..], &two, &three];
+        let at = |i| super::anchor(&all, i).unwrap();
+        assert_eq!([at(0), at(1), at(2)], [0x60, 0x60, 0x60]);
+        let all = [&one[..], &three, &shared[..0x100]];
+        let at = |i| super::anchor(&all, i).unwrap();
+        assert_eq!([at(0), at(1)], [0x60, 0x370]);
+        assert!(super::anchor(&[&one, &one], 0).is_err());
+    }
+
+    #[test]
     fn a_module_function_is_entered_with_its_frame() {
         let funcs = "void sub_X_spu_func_00010F70(spu_context* SPU_RESTRICT ctx) {\n        x = 1;\n        { SPU_TRAMP_OF(ctx) = sub_X_spu_func_00011000; return; }\n}\n\nvoid sub_X_spu_func_00011000(spu_context* SPU_RESTRICT ctx) {\n        y = 2;\n        SPU_RET(ctx);\n}\n";
         let dir = std::env::temp_dir().join(format!("aph-sub-{}", std::process::id()));
@@ -1095,10 +1141,22 @@ mod tests {
         super::patch_native_batch(&p, "job_B89800", 0x168, "aph_moby_bounds").unwrap();
         let text = std::fs::read_to_string(&p).unwrap();
         assert!(text.contains("const int aph = aph_moby_bounds_batch(ctx, SPU_LS_BASE(ctx), ctx->gpr[0]._u32, ctx->int_enable);"));
-        assert!(text.contains("    if (aph == 1) SPU_RET(ctx);\n    if (aph == 3) { ctx->stop_code = 0x3FFFu; ctx->status = SPU_STATUS_STOPPED_BY_STOP; spu_stop(ctx); return; }\n    job_B89800_spu_region_00000168(ctx, 0x168u);\n    if (aph == 2) aph_moby_bounds_check("));
+        assert!(text.contains("    if (aph == 1) SPU_RET(ctx);\n    if (aph == 3) { ctx->stop_code = 0x3FFFu; ctx->status = SPU_STATUS_STOPPED_BY_STOP; spu_stop(ctx); return; }\n    const uint32_t aph_ret = ctx->gpr[0]._u32[0];\n    job_B89800_spu_region_00000168(ctx, 0x168u);\n    if (aph == 2) {\n        if (SPU_TRAMP_OF(ctx)) spu_drain_call(ctx, aph_ret);\n        aph_moby_bounds_check("));
         assert!(text.ends_with("void other(void) {}\n"));
         // Patched once, the old body is gone, so a second patch is an error, not a double hook.
         assert!(super::patch_native_batch(&p, "job_B89800", 0x168, "aph_moby_bounds").is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_contact_command_can_hand_over_to_the_lifted_code() {
+        let dir = std::env::temp_dir().join(format!("lift-spu-call-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("spu_recomp.c");
+        std::fs::write(&p, "void job_B8A980_spu_func_0000F830(spu_context* SPU_RESTRICT ctx) {\n    job_B8A980_spu_region_0000F830(ctx, 0xF830u);\n}\n").unwrap();
+        super::patch_native_batch(&p, "job_B8A980", 0xF830, "aph_contact_command").unwrap();
+        let text = std::fs::read_to_string(&p).unwrap();
+        assert!(text.contains("spu_stop(ctx); return; }\n    if (aph > 3) { ctx->pc = (uint32_t)aph; SPU_TRAMP_OF(ctx) = spu_indirect_branch; return; }\n    const uint32_t aph_ret = ctx->gpr[0]._u32[0];\n    job_B8A980_spu_region_0000F830(ctx, 0xF830u);"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

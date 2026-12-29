@@ -11,8 +11,8 @@ use aphelion_files::psarc::Psarc;
 use crate::ighw::{Be, Ighw, cmp, table};
 use crate::material;
 use crate::scene::{
-    Environment, Fog, Format, Instance, Kind, LightBox, Mesh, Model, NONE, Scene, Sky, SkyLayer,
-    SkyVertex, Texture, Vertex, Water, oct,
+    Environment, Fog, Format, Instance, Kind, LightBox, Material, Mesh, Model, NONE, Scene, Sky,
+    SkyLayer, SkyVertex, Texture, Vertex, Water, oct,
 };
 
 /// The files a level's static scene comes from.
@@ -90,6 +90,7 @@ pub fn read(f: &Files) -> Result<(Scene, Ids), String> {
         ids.materials.insert(id, s.materials.len() as u32);
         s.materials.push(m);
     }
+    share_maps(&mut s.materials);
     for (section, data, read) in [
         (0x1D300, &f.ties, tie as Read),
         (0x1D500, &f.shrubs, shrub),
@@ -138,6 +139,24 @@ pub fn read(f: &Files) -> Result<(Scene, Ids), String> {
 }
 
 type Read = fn(Ighw, &[u32], &mut Scene);
+
+/// A material can name a texture the level doesn't have under that id, while another material
+/// has the same picture (by the artists' path) under another: Ratchet's body does, and his ears.
+fn share_maps(materials: &mut [Material]) {
+    let known: HashMap<String, u32> = materials
+        .iter()
+        .flat_map(|m| m.map_names.iter().cloned().zip(m.maps))
+        .filter(|(name, map)| !name.is_empty() && *map != NONE)
+        .collect();
+    for m in materials {
+        // The colour map only: the others can be left out on purpose.
+        if m.maps[0] == NONE
+            && let Some(&map) = known.get(&m.map_names[0])
+        {
+            m.maps[0] = map;
+        }
+    }
+}
 
 /// One texture from its bytes: every level that is there. Uncompressed ones are unswizzled into
 /// RGBA; formats no material uses are left out.
@@ -319,7 +338,7 @@ fn indices(s: &mut Scene, d: Be, first: usize, n: usize, vertices: u32) -> (u32,
 
 /// A tie class: section 0x3400 its header (index and vertex counts, the scale of its 16-bit
 /// positions at 0x20), 0x3300 its meshes (64 bytes), 0x3000 its vertices (20 bytes: position,
-/// 0x7fff, two half coordinates, packed normal and tangent) and after them (header 0x18) the
+/// its side and cover, two half coordinates, packed normal and tangent) and after them (header 0x18) the
 /// lightmap coordinates of the meshes that have them, 0x3200 its indices. A mesh with no
 /// lightmap has its place in the instance's baked vertex light where the others have theirs in
 /// the lightmap coordinates.
@@ -339,7 +358,7 @@ fn tie(f: Ighw, used: &[u32], s: &mut Scene) {
         for i in 0..count {
             let o = uv2 + (light + i) * 4;
             if let Some(x) = s.vertices.get_mut(vertex0 + first + i) {
-                x.baked = (light + i) as u32;
+                x.baked |= (light + i) as u32;
                 if lightmapped {
                     x.uv2 = [v.half(o), v.half(o + 2)];
                 }
@@ -364,6 +383,7 @@ fn rigid(r: Be, scale: [f32; 3]) -> Vertex {
         uv: [r.half(8), r.half(10)],
         normal: oct(cmp(r.u32(12))),
         tangent: oct(cmp(r.u32(16))),
+        baked: side_and_cover(r.i16(6)),
         ..Vertex::default()
     }
 }
@@ -400,13 +420,16 @@ fn shrub(f: Ighw, used: &[u32], s: &mut Scene) {
 
 /// A foliage class (a tree's leaf cards): four corners a card (half offsets from its centre and
 /// coordinates, 8 bytes), then the cards (14 bytes: a half centre, a packed normal, flags). Its
-/// header lists five levels of detail as corner ranges; the first is the closest.
+/// header lists five levels of detail as corner ranges; the first is the closest. How bright a
+/// class is against its instances' light goes with the ratio of the numbers at 0x48 and 0x4C:
+/// that fits the two classes compared with the game, but what they are isn't known.
 fn foliage(f: Ighw, used: &[u32], s: &mut Scene) {
     let (mesh0, vertex0) = (s.meshes.len(), s.vertices.len());
     let (d, head) = (f.section(0xA000), f.section(0xA200));
     let cards = head.u32(0x50) as usize;
     let (from, to) = (usize::from(head.u16(0x58)), usize::from(head.u16(0x5A)));
     let (first_vertex, first_index) = (vertex0 as u32, s.indices.len() as u32);
+    let bright = (head.f32(0x48) / head.f32(0x4C).max(1e-3)).clamp(0.1, 8.0);
     for c in from / 4..to / 4 {
         let card = d.sub(cards + c * 14, 14);
         let at = s.vertices.len() as u32 - first_vertex;
@@ -418,6 +441,7 @@ fn foliage(f: Ighw, used: &[u32], s: &mut Scene) {
                 // The corners' second number runs down the screen.
                 uv2: [r.half(0), -r.half(2)],
                 uv: [r.half(4), r.half(6)],
+                baked: (bright * 256.0) as u32,
                 ..Vertex::default()
             });
         }
@@ -539,6 +563,7 @@ fn read_zone(z: Ighw, zone: u32, light: Be, ids: &Ids, s: &mut Scene) {
             colours: colours(light, r.u32(0x54), n, &mut s.colours),
             lightmaps: maps.map(|first| if map >= 0xffff { NONE } else { first + map }),
             light: [1.0; 3],
+            gains: [r.u16(0x66), r.u16(0x64)].map(|g| f32::from(g) / 256.0),
             layer: [NONE; 2],
             zone,
             joints: NONE,
@@ -557,6 +582,7 @@ fn read_zone(z: Ighw, zone: u32, light: Be, ids: &Ids, s: &mut Scene) {
             colours: NONE,
             lightmaps: [NONE; 2],
             light: r.f32s(0x50),
+            gains: [1.0; 2],
             layer: [NONE; 2],
             zone,
             joints: NONE,
@@ -565,10 +591,12 @@ fn read_zone(z: Ighw, zone: u32, light: Be, ids: &Ids, s: &mut Scene) {
     terrain(z, zone, light, maps, ids, s);
     for r in z.section(0x6641).records(80) {
         let [x, y, zz, _] = r.f32s(0);
-        let [hx, _, hz] = r.f32s(16);
+        // The first point is its low corner and the second its whole size: in Krell Canyon the
+        // corner plus the size is the pool mesh's far edge to a tenth of a unit.
+        let [wide, _, deep] = r.f32s(16);
         s.water.push(Water {
-            centre: [x, y, zz],
-            half: [hx, hz],
+            centre: [x + wide * 0.5, y, zz + deep * 0.5],
+            half: [wide * 0.5, deep * 0.5],
             colour: r.f32s(32),
             opacity: r.f32(44),
         });
@@ -603,7 +631,7 @@ fn baked(s: &Scene, m: u32, all: bool) -> u32 {
         .sum()
 }
 
-/// Shrub instances: 64 bytes (position and scale, the world's x and y rows of the rotation, the
+/// Shrub instances: 64 bytes (position and scale, where its own x and y axes point, the
 /// baked light), in groups (section 0x75D0) that name their class.
 fn shrubs(z: Ighw, zone: u32, light: Be, ids: &Ids, s: &mut Scene) {
     let classes: Vec<Option<u32>> = z
@@ -627,6 +655,7 @@ fn shrubs(z: Ighw, zone: u32, light: Be, ids: &Ids, s: &mut Scene) {
                 a[2] * b[0] - a[0] * b[2],
                 a[0] * b[1] - a[1] * b[0],
             ];
+            let col = |k: usize| [a[k], b[k], c[k]];
             let row = |v: [f32; 3], t: f32| [v[0] * scale, v[1] * scale, v[2] * scale, t];
             let model = &s.models[m as usize];
             let (radius, vertices) = (model.radius, model.vertices);
@@ -635,11 +664,11 @@ fn shrubs(z: Ighw, zone: u32, light: Be, ids: &Ids, s: &mut Scene) {
             let d = light.sub(at as usize, vertices as usize);
             s.instances.push(Instance {
                 model: m,
-                transform: [row(a, x), row(b, y), row(c, zz)],
+                transform: [row(col(0), x), row(col(1), y), row(col(2), zz)],
                 sphere: [
-                    x + dot(a, k) * scale,
-                    y + dot(b, k) * scale,
-                    zz + dot(c, k) * scale,
+                    x + dot(col(0), k) * scale,
+                    y + dot(col(1), k) * scale,
+                    zz + dot(col(2), k) * scale,
                     radius * scale,
                 ],
                 colours: if at == NONE || d.len() < vertices as usize {
@@ -651,6 +680,7 @@ fn shrubs(z: Ighw, zone: u32, light: Be, ids: &Ids, s: &mut Scene) {
                 },
                 lightmaps: [NONE; 2],
                 light: r.f32s(0x30),
+                gains: [1.0; 2],
                 layer: [NONE; 2],
                 zone,
                 joints: NONE,
@@ -659,12 +689,20 @@ fn shrubs(z: Ighw, zone: u32, light: Be, ids: &Ids, s: &mut Scene) {
     }
 }
 
+/// A static vertex's fourth position word: its sign is the side its bitangent is on, and the
+/// low 7 bits of its size how much an overlay covers there. As [`Vertex::baked`] keeps it, in
+/// its top byte: the cover (0 to 127), and 128 for the other side.
+const fn side_and_cover(w: i16) -> u32 {
+    ((w.unsigned_abs() & 127) as u32 | if w < 0 { 128 } else { 0 }) << 24
+}
+
 /// Terrain: section 0x6200's pieces (128 bytes: an oriented box, a sphere at 0x30, index and
 /// vertex byte offsets and counts from 0x40, the lightmap at 0x4C, the material's place in the
 /// zone's list 0x71A0 at 0x50 and the position's bias in 1/256 units at 0x70), each with 24-byte
-/// vertices (position, coordinates, lightmap coordinates, normal and tangent). Pieces whose half
-/// word at 0x52 isn't 0xFFFF are painted with a second surface: four more bytes a vertex after
-/// the others are coordinates into the zone's mask (section 0x5700, in `lighting.dat`).
+/// vertices (position, coordinates, lightmap coordinates, normal and tangent). A piece whose half
+/// word at 0x52 isn't 0xFFFF is painted with a second material, that one of the zone's list: four
+/// more bytes a vertex after the others are coordinates into the zone's mask of where it covers
+/// the first (section 0x5700, in `lighting.dat`).
 fn terrain(z: Ighw, zone: u32, light: Be, maps: [u32; 2], ids: &Ids, s: &mut Scene) {
     let materials: Vec<u32> = z
         .section(0x71A0)
@@ -677,18 +715,15 @@ fn terrain(z: Ighw, zone: u32, light: Be, maps: [u32; 2], ids: &Ids, s: &mut Sce
     } else {
         lightmaps(z, 0x5700, light, s)
     };
-    // The game grows moss there out of shells; which texture they use isn't found yet. The
-    // level's own plain green ground stands in for it.
-    let over = s
-        .materials
-        .iter()
-        .find(|m| m.name.ends_with("grass_green"))
-        .map_or(NONE, |m| m.maps[0]);
     for r in z.section(0x6200).records(128) {
         let (mesh0, vertex0) = (s.meshes.len(), s.vertices.len());
         let (at, n) = (r.u32(0x44) as usize, usize::from(r.u16(0x4A)));
         let bias: [f32; 3] = r.f32s(0x70);
-        let painted = r.u16(0x52) != 0xffff && mask != NONE && over != NONE;
+        let over = materials
+            .get(usize::from(r.u16(0x52)))
+            .copied()
+            .unwrap_or(NONE);
+        let painted = mask != NONE && over != NONE;
         s.vertices
             .extend(v.sub(at, n * 24).records(24).map(|d| Vertex {
                 position: std::array::from_fn(|k| (f32::from(d.i16(k * 2)) + bias[k]) / 256.0),
@@ -696,6 +731,7 @@ fn terrain(z: Ighw, zone: u32, light: Be, maps: [u32; 2], ids: &Ids, s: &mut Sce
                 uv2: [d.half(12), d.half(14)],
                 normal: oct(cmp(d.u32(16))),
                 tangent: oct(cmp(d.u32(20))),
+                baked: side_and_cover(d.i16(6)),
                 ..Vertex::default()
             }));
         if painted {
@@ -729,6 +765,7 @@ fn terrain(z: Ighw, zone: u32, light: Be, maps: [u32; 2], ids: &Ids, s: &mut Sce
             colours: NONE,
             lightmaps: maps.map(|first| if map >= 0xffff { NONE } else { first + map }),
             light: [1.0; 3],
+            gains: [r.f32(0x68), 0.0],
             layer: if painted { [mask, over] } else { [NONE; 2] },
             zone,
             joints: NONE,
@@ -736,7 +773,8 @@ fn terrain(z: Ighw, zone: u32, light: Be, maps: [u32; 2], ids: &Ids, s: &mut Sce
     }
 }
 
-/// The level's own settings: section 0x8B00 its light, 0x8100 its fog, and the sky (an IGHW of
+/// The level's own settings: section 0x8B00 its light, 0x8100 its fog and 0x8120
+/// the ramp that grades by distance, and the sky (an IGHW of
 /// its own at section 0x81B0's offset).
 fn region(r: Ighw, texels: &[u8], s: &mut Scene) {
     let g = r.section(0x8B00);
@@ -755,6 +793,8 @@ fn region(r: Ighw, texels: &[u8], s: &mut Scene) {
         start: f.f32(0x50),
         end: f.f32(0x54),
         most: f.f32(0x58),
+        range: f.f32(0x5C),
+        ramp: r.section(0x8120).0.as_chunks::<4>().0.to_vec(),
     };
     let at = r.section(0x81B0);
     let Some(k) = Ighw::new(r.all.sub(at.u32(8) as usize, usize::MAX).0) else {

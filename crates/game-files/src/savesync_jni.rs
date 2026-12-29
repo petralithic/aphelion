@@ -238,3 +238,104 @@ pub extern "system" fn Java_dev_aphelion_acit_SaveSync_attachContext<'c>(
 pub extern "C" fn aph_savesync_menu_api() -> *const std::ffi::c_void {
     std::ptr::from_ref(host::menu::c_api()).cast()
 }
+
+/// `const rsx_nearby_api* aph_savesync_nearby_api(void)`: pairing on the same network
+/// ([`host::menu::nearby_api`]) for the same page. While it looks for devices it holds a Wi-Fi
+/// multicast lock: Android drops the network's announcements without one.
+#[unsafe(no_mangle)]
+pub extern "C" fn aph_savesync_nearby_api() -> *const std::ffi::c_void {
+    #[cfg(target_os = "android")]
+    let api = multicast::api();
+    #[cfg(not(target_os = "android"))]
+    let api = host::menu::nearby_api();
+    std::ptr::from_ref(api).cast()
+}
+
+#[cfg(target_os = "android")]
+mod multicast {
+    use std::ffi::{c_char, c_int};
+    use std::sync::Mutex;
+
+    use aphelion_savesync::host::menu::{CNearby, nearby_api};
+    use jni::objects::{JObject, JValue};
+    use jni::refs::Global;
+    use jni::{Env, JavaVM, jni_sig, jni_str};
+
+    /// The `WifiManager.MulticastLock` held while the page looks for devices.
+    static LOCK: Mutex<Option<Global<JObject<'static>>>> = Mutex::new(None);
+
+    fn acquire(env: &mut Env) -> jni::errors::Result<Option<Global<JObject<'static>>>> {
+        let Some(context) = super::CONTEXT.get() else {
+            return Ok(None);
+        };
+        let service = env.new_string("wifi")?;
+        let wifi = env
+            .call_method(
+                context,
+                jni_str!("getSystemService"),
+                jni_sig!("(Ljava/lang/String;)Ljava/lang/Object;"),
+                &[JValue::Object(&service)],
+            )?
+            .l()?;
+        if wifi.is_null() {
+            return Ok(None);
+        }
+        let tag = env.new_string("aphelion-pair")?;
+        let lock = env
+            .call_method(
+                &wifi,
+                jni_str!("createMulticastLock"),
+                jni_sig!("(Ljava/lang/String;)Landroid/net/wifi/WifiManager$MulticastLock;"),
+                &[JValue::Object(&tag)],
+            )?
+            .l()?;
+        env.call_method(&lock, jni_str!("acquire"), jni_sig!("()V"), &[])?;
+        Ok(Some(env.new_global_ref(lock)?))
+    }
+
+    /// Without the lock (no Wi-Fi, or refused) the other device can still pick this one.
+    fn hold(on: bool) {
+        let Ok(vm) = JavaVM::singleton() else { return };
+        let mut held = LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let r = vm.attach_current_thread(|env| -> jni::errors::Result<()> {
+            if on && held.is_none() {
+                *held = acquire(env)?;
+            } else if !on && let Some(lock) = held.take() {
+                env.call_method(&lock, jni_str!("release"), jni_sig!("()V"), &[])?;
+            }
+            Ok(())
+        });
+        if let Err(e) = r {
+            eprintln!("[savesync] multicast lock: {e}");
+        }
+    }
+
+    unsafe extern "C" fn start(out: *mut c_char, n: c_int) -> c_int {
+        hold(true);
+        // SAFETY: the caller's buffer, passed on as it came.
+        let ok = unsafe { (nearby_api().start)(out, n) };
+        if ok == 0 {
+            hold(false);
+        }
+        ok
+    }
+
+    unsafe extern "C" fn stop() {
+        // SAFETY: it takes nothing.
+        unsafe { (nearby_api().stop)() };
+        hold(false);
+    }
+
+    pub const fn api() -> &'static CNearby {
+        static API: CNearby = CNearby {
+            start,
+            look: nearby_api().look,
+            pick: nearby_api().pick,
+            answer: nearby_api().answer,
+            stop,
+        };
+        &API
+    }
+}

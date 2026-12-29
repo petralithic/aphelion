@@ -1,7 +1,7 @@
 //! The `audio:` summary line: how often the sound broke up in a run, read from the runtime's
 //! own cellAudio reports in game.log.
 //!
-//! The SDL output (Perihelion's cellAudio.c) time-stretches the game's audio, so a late block
+//! The SDL output (Perihelion's audio engine) time-stretches the game's audio, so a late block
 //! is played a little longer instead of leaving a hole. What the player hears as a hitch is
 //! what the stretcher can't hide, and the runtime counts both kinds every 30 s:
 //! - a dropout: the stretcher had nothing new for 85 ms and faded out (an underrun);

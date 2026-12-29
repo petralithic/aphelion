@@ -1,0 +1,38 @@
+[package]
+name = "aphelion-get-update"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+repository.workspace = true
+description = "Update 1.20 for the phone apps: downloaded from Sony's server, made ready and put in place on the phone"
+
+[lib]
+name = "aphelion_update"
+# The Android launcher loads it as libaphelion_update.so (android-build builds it with android-jni).
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+aphelion-game-files = { version = "0.1.0", path = "../game-files" }
+aphelion-game-prep = { version = "0.1.0", path = "../game-prep" }
+jni = { version = "0.22.4", optional = true }
+zeroize = "1.9"
+
+[dev-dependencies]
+# The tests build ios_api.rs too.
+aphelion-game-files = { path = "../game-files", features = ["ios-ffi"] }
+sha2 = "0.11"
+
+[features]
+# The JNI function the launcher's GetUpdate object calls.
+android-jni = ["dep:jni"]
+# The C functions the iPhone and iPad app's Swift shell calls (src/ios_api.rs); the game links them
+# through the engine library.
+ios-ffi = ["aphelion-game-files/ios-ffi"]
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+missing_errors_doc = "allow"
+
+[lints.cargo]
+unused_dependencies = "warn"

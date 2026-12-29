@@ -1,0 +1,483 @@
+Display	Beeld
+Display mode	Weergave
+Borderless fills the screen and lets you switch to other apps quickly. Exclusive takes the screen over.	Randloos vult het scherm en laat je snel naar andere apps gaan. Exclusief neemt het scherm helemaal over.
+Window	Venster
+Borderless	Randloos
+Exclusive	Exclusief
+Window size	Venstergrootte
+You can also drag the window's edge.	Je kunt ook de rand van het venster slepen.
+Automatic	Automatisch
+Screen refresh rate	Verversingssnelheid
+No limit runs the screen at its fastest while you play, and sets it back when you quit.	Geen limiet laat het scherm op zijn snelst werken terwijl je speelt en zet het terug als je stopt.
+As it is set	Zoals ingesteld
+No limit	Geen limiet
+No limit asks for the screen's fastest rate while you play, so slow moments look smoother.	Geen limiet vraagt om de hoogste snelheid van het scherm terwijl je speelt, zodat trage momenten vloeiender lijken.
+On never tears. Low latency reacts fastest but can tear. Variable refresh suits G-Sync, FreeSync and ProMotion.	Aan geeft nooit scheuren. Lage vertraging reageert het snelst, maar kan scheuren geven. Variabele verversing past bij G-Sync, FreeSync en ProMotion.
+On, newest frame	Aan, nieuwste beeld
+On, every frame	Aan, elk beeld
+Variable refresh	Variabele verversing
+Off, low latency	Uit, lage vertraging
+Frame rate	Beeldsnelheid
+No limit is fastest. Match the screen stops at your screen's rate. Steady 30 is for slow devices.	Geen limiet is het snelst. Gelijk aan scherm stopt bij de snelheid ervan. Constant 30 is voor trage apparaten.
+Cooler (60, 45 or 30)	Koeler (60, 45 of 30)
+Steady 30	Constant 30
+Match the screen	Gelijk aan scherm
+Picture shape	Beeldvorm
+Your screen's shape shows more of the world on a wide screen. The others add bars, or stretch the picture.	Die van je scherm toont meer van de wereld op een breed scherm. De andere geven balken of rekken het beeld uit.
+Your screen's	Die van je scherm
+Stretched	Uitgerekt
+Glow beside cutscenes	Gloed naast tussenfilms
+On a wide screen, the bars beside a cutscene glow softly in its colours. Off leaves them black.	Op een breed scherm gloeien de balken naast een tussenfilm zacht mee in de kleuren ervan. Uit laat ze zwart.
+Off	Uit
+On	Aan
+Brightness	Helderheid
+Lighter or darker, for a very bright or dim room. The middle is how the game was made.	Lichter of donkerder, voor een heel lichte of donkere kamer. Het midden is zoals het spel is gemaakt.
+Second screen	Tweede scherm
+Weapons, map and status on the lower screen while you play.	Wapens, kaart en status op het onderste scherm terwijl je speelt.
+Second screen opens on	Tweede scherm begint met
+What the lower screen shows first.	Wat het onderste scherm als eerste toont.
+Weapons	Wapens
+Map	Kaart
+Actions	Acties
+Status	Status
+Clock	Klok
+Dim the second screen	Tweede scherm dimmen
+Darkens the lower screen when you haven't touched it for a while. A touch wakes it.	Maakt het onderste scherm donkerder als je het een tijdje niet hebt aangeraakt. Raak het aan om het te wekken.
+Never	Nooit
+After 30 seconds	Na 30 seconden
+After 1 minute	Na 1 minuut
+After 2 minutes	Na 2 minuten
+After 5 minutes	Na 5 minuten
+FPS counter	FPS-teller
+Frames per second in the corner. Detailed adds graphs and the slowest moments. F3 switches it too.	Beelden per seconde in de hoek. Uitgebreid voegt grafieken en de traagste momenten toe. F3 wisselt dit ook.
+Small	Klein
+Detailed	Uitgebreid
+Graphics	Graphics
+Graphics preset	Grafische kwaliteit
+Sets resolution, texture quality and distant textures together. Original looks as it did on the PS3.	Stelt resolutie, textuurkwaliteit en verre texturen samen in. Origineel ziet eruit zoals op de PS3.
+Low	Laag
+Medium	Gemiddeld
+High	Hoog
+Ultra	Ultra
+Original	Origineel
+Battery saver	Batterijbesparing
+A steady 60 for less power and heat. It decides some of the settings below while it's on.	Constant 60 voor minder verbruik en warmte. Bepaalt een deel van de instellingen hieronder zolang het aan staat.
+Resolution	Resolutie
+How sharp the game is drawn. 100% is the PS3's picture; more needs a faster graphics chip.	Hoe scherp het spel wordt getekend. 100% is het beeld van de PS3; meer vraagt een snellere grafische chip.
+Upscaling	Opschalen
+How the picture is fitted to your screen. Sharp keeps edges crisp; Pixels leaves them blocky.	Hoe het beeld op je scherm wordt gepast. Scherp houdt randen strak; Pixels laat ze blokkerig.
+Smooth	Zacht
+Sharp	Scherp
+Pixels	Pixels
+Sharpness	Scherpte
+How much the sharp upscaling sharpens.	Hoe sterk het scherpe opschalen verscherpt.
+Smooth edges	Gladde randen
+Takes the steps out of slanted edges (FXAA) for very little speed.	Haalt de trapjes uit schuine randen (FXAA) en kost heel weinig snelheid.
+Texture quality	Textuurkwaliteit
+High is everything the game has. Lower uses less memory and looks softer.	Hoog is alles wat het spel heeft. Lager gebruikt minder geheugen en oogt zachter.
+Distant textures	Verre texturen
+Keeps floors and walls sharp into the distance (anisotropic filtering). 4x costs very little.	Houdt vloeren en muren scherp tot in de verte (anisotropische filtering). 4x kost heel weinig.
+Sharper (2x)	Scherper (2x)
+Sharper (4x)	Scherper (4x)
+Sharper (8x)	Scherper (8x)
+Sharpest (16x)	Scherpst (16x)
+Shadow resolution	Schaduwresolutie
+How fine shadows are next to the picture. Higher costs speed and memory.	Hoe fijn schaduwen zijn vergeleken met het beeld. Hoger kost snelheid en geheugen.
+Same (1x)	Gelijk (1x)
+Finer (1.5x)	Fijner (1,5x)
+Finer (2x)	Fijner (2x)
+Finer (3x)	Fijner (3x)
+Finest (4x)	Fijnst (4x)
+Glow around lights	Gloed rond lichten
+The soft glow around bright things. Off is a little faster.	De zachte gloed rond heldere dingen. Uit is iets sneller.
+Sound	Geluid
+Sound effect volume	Volume geluidseffecten
+Weapons, footsteps, the world around you and the menus.	Wapens, voetstappen, de wereld om je heen en de menu's.
+Music volume	Muziekvolume
+The game's music, outside cutscenes.	De muziek van het spel, buiten tussenfilms.
+Speech volume	Spraakvolume
+What people say while you play.	Wat personages zeggen terwijl je speelt.
+Movie volume	Filmvolume
+Everything you hear in cutscenes.	Alles wat je in tussenfilms hoort.
+Audio mode	Audiomodus
+Automatic suits speakers. Headphones places sound around your head.	Automatisch past bij luidsprekers. Koptelefoon plaatst het geluid rond je hoofd.
+Headphones	Koptelefoon
+Controls	Besturing
+Control layout	Besturingsindeling
+The game's own layouts: which stick moves and which looks, and what the shoulders do.	De indelingen van het spel zelf: welke stick beweegt en welke kijkt, en wat de schoudertoetsen doen.
+Classic	Klassiek
+Default	Standaard
+Shooter	Shooter
+Keys and mouse buttons	Toetsen en muisknoppen
+Pick the key or mouse button for everything you can do.	Kies de toets of muisknop voor alles wat je kunt doen.
+Controller buttons	Controllertoetsen
+Pick the button for everything you can do.	Kies de toets voor alles wat je kunt doen.
+Touch layout	Touch-indeling
+Which buttons are on the screen, how big they are and where.	Welke knoppen op het scherm staan, hoe groot ze zijn en waar.
+Fire button	Vuurtoets
+The button that fires. The other one takes the wrench, on every controller.	De toets waarmee je vuurt. De andere krijgt de moersleutel, op elke controller.
+Bumpers and triggers	Bumpers en triggers
+Swapped, the triggers do what L1 and R1 do and the bumpers what L2 and R2 do.	Bij Omgewisseld doen de triggers wat L1 en R1 doen en de bumpers wat L2 en R2 doen.
+Standard	Standaard
+Swapped	Omgewisseld
+Camera speed	Camerasnelheid
+How fast the camera turns with the stick.	Hoe snel de camera draait met de stick.
+Look left and right	Links en rechts kijken
+Inverted, pushing the stick left turns the camera right.	Bij Omgekeerd draait de camera naar rechts als je de stick naar links duwt.
+Normal	Normaal
+Inverted	Omgekeerd
+Look up and down	Omhoog en omlaag kijken
+Inverted, pushing the stick up tilts the camera down.	Bij Omgekeerd kantelt de camera omlaag als je de stick omhoog duwt.
+Left and right on hoverboots	Links/rechts op hoverboots
+The game has its own setting for the camera on the hoverboots and while you strafe.	Het spel heeft een eigen instelling voor de camera op de hoverboots en bij zijwaarts lopen.
+Up and down on hoverboots	Op/neer op hoverboots
+Quick select pause	Pauze bij snelkeuze
+The game stands still while the weapon ring is open.	Het spel staat stil zolang de wapenring open is.
+Vibration	Trilling
+How strongly the controller shakes.	Hoe sterk de controller trilt.
+What the PS5 controller can do beyond a normal one: its triggers, speaker and light.	Wat de PS5-controller meer kan dan een gewone: de triggers, de luidspreker en het licht.
+Keyboard and mouse	Toetsenbord en muis
+Play with a keyboard and mouse. Click in the game to turn the camera with the mouse.	Speel met toetsenbord en muis. Klik in het spel om de camera met de muis te draaien.
+Mouse sensitivity	Muisgevoeligheid
+How far the camera turns when you move the mouse.	Hoe ver de camera draait als je de muis beweegt.
+Mouse up and down	Muis omhoog en omlaag
+Inverted, moving the mouse up tilts the camera down.	Bij Omgekeerd kantelt de camera omlaag als je de muis omhoog beweegt.
+Click for one shot	Klik voor één schot
+With an automatic weapon, a click is one aimed shot and holding keeps firing.	Met een automatisch wapen is een klik één gericht schot; ingedrukt houden blijft vuren.
+Force Touch trackpad	Force Touch-trackpad
+A light click aims or fires once, a deep click fires fully, and the trackpad taps back.	Licht klikken richt of vuurt één keer, diep klikken vuurt voluit, en de trackpad tikt terug.
+DualSense extras	DualSense-extra's
+Turns on everything below. Connect it by USB: sound and haptics start the next time you play.	Zet alles hieronder aan. Sluit hem aan via USB: geluid en haptiek beginnen de volgende keer dat je speelt.
+Adaptive triggers	Adaptieve triggers
+The triggers push back, differently for each weapon.	De triggers duwen terug, bij elk wapen anders.
+Trigger strength	Triggersterkte
+How hard the triggers push back.	Hoe hard de triggers terugduwen.
+Half-pull actions	Acties bij half indrukken
+A shot comes at the trigger's click, and a half pull does something of the weapon's own.	Een schot komt bij de klik van de trigger, en half indrukken doet iets eigens van het wapen.
+Controller speaker	Controllerluidspreker
+Some of the game's sounds come from the controller.	Sommige geluiden van het spel komen uit de controller.
+Speaker volume	Luidsprekervolume
+How loud the controller's speaker is.	Hoe hard de luidspreker van de controller klinkt.
+Haptic feedback	Haptische feedback
+You feel the game's sounds in your hands. Off is normal vibration.	Je voelt de geluiden van het spel in je handen. Uit is gewone trilling.
+Haptic strength	Haptische sterkte
+How strong the haptic feedback is.	Hoe sterk de haptische feedback is.
+Light bar	Lichtbalk
+The controller lights up in Ratchet's orange.	De controller licht op in het oranje van Ratchet.
+Motion	Beweging
+The game can use how you tilt the controller.	Het spel kan gebruiken hoe je de controller kantelt.
+Keys and mouse	Toetsen en muis
+Move forward	Vooruit
+Move back	Achteruit
+Move left	Naar links
+Move right	Naar rechts
+Walk	Wandelen
+Half speed while you hold it.	Halve snelheid zolang je hem ingedrukt houdt.
+Jump	Springen
+Also says yes in the game's menus.	Betekent ook ja in de menu's van het spel.
+Fire	Vuren
+Fires the weapon in your hand.	Vuurt het wapen in je hand af.
+Aim and strafe	Richten en zijwaarts
+Keeps facing your target while you move.	Blijft naar je doelwit kijken terwijl je beweegt.
+Swing the wrench	Moersleutel zwaaien
+Throw the wrench	Moersleutel gooien
+Boosts and drops on hoverboots too.	Ook voor versnellen en neerduiken op hoverboots.
+Look around	Rondkijken
+Choose a weapon	Wapen kiezen
+Hold it for the weapon ring.	Houd ingedrukt voor de wapenring.
+Sprint	Sprinten
+Hold it to run faster.	Houd ingedrukt om sneller te rennen.
+Right stick click	Klik rechterstick
+What the game does with R3.	Wat het spel met R3 doet.
+Circle button	Cirkeltoets
+What the game does with Circle. Also goes back in its menus.	Wat het spel met cirkel doet. Gaat ook terug in de menu's.
+Pause	Pauze
+D-pad up	Richtingstoets omhoog
+D-pad down	Richtingstoets omlaag
+D-pad left	Richtingstoets links
+D-pad right	Richtingstoets rechts
+Camera up	Camera omhoog
+The mouse turns the camera too.	De muis draait de camera ook.
+Camera down	Camera omlaag
+Camera left	Camera links
+Camera right	Camera rechts
+Weapon ring: top	Wapenring: boven
+Only while the weapon ring is open.	Alleen zolang de wapenring open is.
+Weapon ring: top right	Wapenring: rechtsboven
+Weapon ring: right	Wapenring: rechts
+Weapon ring: bottom right	Wapenring: rechtsonder
+Weapon ring: bottom	Wapenring: onder
+Weapon ring: bottom left	Wapenring: linksonder
+Weapon ring: left	Wapenring: links
+Weapon ring: top left	Wapenring: linksboven
+Weapon ring: one back	Wapenring: één terug
+Weapon ring: one on	Wapenring: één verder
+Weapon ring: page before	Wapenring: vorige pagina
+Weapon ring: next page	Wapenring: volgende pagina
+Clicking the left stick.	De linkerstick indrukken.
+Touch controls	Touch-besturing
+Automatic hides them while a controller is connected.	Automatisch verbergt deze zolang er een controller is verbonden.
+Always	Altijd
+Button size	Knopgrootte
+Bigger buttons are easier to hit and cover more of the game.	Grotere knoppen zijn makkelijker te raken en bedekken meer van het spel.
+Button opacity	Dekking knoppen
+How clearly the buttons show over the game.	Hoe duidelijk de knoppen over het spel te zien zijn.
+Move toward the middle	Naar het midden
+Brings the buttons in from the screen's sides, for a shorter reach.	Haalt de knoppen weg van de zijkanten van het scherm, zodat je minder ver hoeft te reiken.
+At the edges	Aan de randen
+A little	Een beetje
+Halfway	Halverwege
+Far in	Ver naar binnen
+Raise the lower buttons	Onderste knoppen hoger
+Lifts the lower buttons and the sticks from the bottom of the screen.	Tilt de onderste knoppen en de sticks op vanaf de onderkant van het scherm.
+At the bottom	Onderaan
+Higher	Hoger
+Highest	Hoogst
+Touch camera speed	Camerasnelheid touch
+How far the camera turns when you drag on the right of the screen.	Hoe ver de camera draait als je rechts over het scherm sleept.
+Fire and aim button	Vuur- en richtknop
+Hold it to fire, and slide the same thumb to aim.	Houd ingedrukt om te vuren en schuif met dezelfde duim om te richten.
+Hidden	Verborgen
+Shown	Zichtbaar
+Left stick	Linkerstick
+Double-tap and hold it to sprint. On the hoverboots, push it all the way to boost.	Dubbeltik en houd vast om te sprinten. Duw hem op de hoverboots helemaal door om te versnellen.
+Right stick	Rechterstick
+Hidden, dragging anywhere on the right still turns the camera.	Bij Verborgen draait slepen aan de rechterkant nog steeds de camera.
+D-pad	Richtingstoetsen
+The shortcuts to weapons and gadgets.	De snelkoppelingen naar wapens en gadgets.
+Shoulder buttons	Schoudertoetsen
+L1, L2, R1 and R2 at the screen's sides.	L1, L2, R1 en R2 aan de zijkanten van het scherm.
+Shoulder button order	Volgorde schoudertoetsen
+Which pair is in the top corners.	Welk paar in de bovenhoeken staat.
+L2 and R2 on top	L2 en R2 boven
+L1 and R1 on top	L1 en R1 boven
+Stick clicks	Stickklikken
+L3 and R3, under the shoulder buttons.	L3 en R3, onder de schoudertoetsen.
+Select and Start	Select en Start
+The two small buttons at the top. Hidden, Android's Back button still opens the settings.	De twee kleine knoppen bovenaan. Bij Verborgen opent de Terug-knop van Android nog steeds de instellingen.
+Gameplay	Gameplay
+Photo mode	Fotomodus
+Stops time, moves the camera and saves a clean picture. F2 or Select + R3 opens it too.	Zet de tijd stil, beweegt de camera en bewaart een schone foto. F2 of Select + R3 opent dit ook.
+Skip to the next part	Naar het volgende deel
+Works on Torren IV, Molonoth's hoverboots and two Great Clock visits. It saves there, without the bolts you pass.	Werkt op Torren IV, bij de hoverboots van Molonoth en bij twee bezoeken aan de Grote Klok. Slaat daar op, zonder de bouten die je overslaat.
+Difficulty	Moeilijkheid
+How tough enemies are and how much they hurt. Changing it may affect which trophies you can get.	Hoe taai vijanden zijn en hoeveel schade ze doen. Wijzigen kan invloed hebben op welke trofeeën je kunt krijgen.
+Casual	Rustig
+Hard	Moeilijk
+Help text	Helptekst
+Reminds you what the buttons do as you play.	Herinnert je tijdens het spelen aan wat de toetsen doen.
+Weapon upgrade alerts	Wapenupgrademeldingen
+Stops to show what a weapon can do when it goes up a level.	Stopt om te laten zien wat een wapen kan als het een niveau stijgt.
+Language	Taal
+What people say and what you read.	Wat personages zeggen en wat je leest.
+Your system's	Die van je systeem
+Field of view	Gezichtsveld
+How wide the camera sees. Wider shows more around Ratchet.	Hoe breed de camera kijkt. Breder toont meer rond Ratchet.
+Camera distance	Camera-afstand
+How far behind Ratchet the camera stays.	Hoe ver de camera achter Ratchet blijft.
+How much faster Ratchet runs while you hold the left stick in, or Left Shift.	Hoeveel sneller Ratchet rent zolang je de linkerstick of Shift links ingedrukt houdt.
+25% faster	25% sneller
+50% faster	50% sneller
+75% faster	75% sneller
+Twice as fast	Twee keer zo snel
+Long-range shots	Langeafstandsschoten
+Bullets reach far enemies. Damage stays the same. Off is the game's own range.	Kogels bereiken verre vijanden. De schade blijft gelijk. Uit is het bereik van het spel zelf.
+Skip movies	Films overslaan
+START pauses a movie. On, the pause also offers to skip it.	START pauzeert een film. Bij Aan kun je de film in de pauze ook overslaan.
+Easier hoverboot trial	Makkelijkere hoverbootproef
+On Molonoth: no time limit, and 10 flares to find instead of 23.	Op Molonoth: geen tijdslimiet, en 10 fakkels om te vinden in plaats van 23.
+With touch	Bij touch
+Skip any cutscene	Elke tussenfilm overslaan
+Also the ones the game doesn't let you skip.	Ook de films die je van het spel niet mag overslaan.
+Start at	Beginnen bij
+Where the game takes you when you open it.	Waar het spel je heen brengt als je het opent.
+Logos	Logo's
+Title screen	Titelscherm
+Main menu	Hoofdmenu
+Last save	Laatste save
+Land anywhere in space	Overal landen in de ruimte
+Land on any planet or moon, not only the ones the game marks.	Land op elke planeet of maan, niet alleen op die het spel aangeeft.
+Show helmet	Helm tonen
+Off shows Ratchet's head and ears, whatever armor he wears.	Uit toont het hoofd en de oren van Ratchet, welk pantser hij ook draagt.
+Tools of Destruction discount	Korting Tools of Destruction
+Cheaper weapons, as on a PS3 that had Tools of Destruction.	Goedkopere wapens, zoals op een PS3 met Tools of Destruction.
+Power pack	Powerpakket
+The pre-order bonus: more health, the CryoMine Glove early and an armor look.	De pre-orderbonus: meer gezondheid, de CryoMine Glove eerder en een pantseruiterlijk.
+Zurkon companion	Zurkon als metgezel
+Mr. Zurkon comes out by himself in a fight while you have ammo for him.	Mr. Zurkon komt in een gevecht vanzelf tevoorschijn zolang je munitie voor hem hebt.
+Zurkon stays	Zurkon blijft
+How long he stays out.	Hoe lang hij blijft.
+As in the game	Zoals in het spel
+Until the fight ends	Tot het gevecht eindigt
+Zurkon shots	Schoten van Zurkon
+How much he shoots before he leaves.	Hoeveel hij schiet voordat hij vertrekt.
+While ammo lasts	Zolang er munitie is
+Zurkons at once	Zurkons tegelijk
+Each one uses ammo.	Elke Zurkon verbruikt munitie.
+Accessibility	Toegankelijkheid
+Subtitles	Ondertiteling
+Shows what people say, in play and in cutscenes.	Toont wat personages zeggen, tijdens het spelen en in tussenfilms.
+Menu text size	Tekstgrootte menu
+How big the letters in this menu are.	Hoe groot de letters in dit menu zijn.
+Large	Groot
+Largest	Grootst
+Aim assist	Richthulp
+How hard shots are pulled toward enemies. Automatic helps more on a touch screen.	Hoe sterk schoten naar vijanden worden getrokken. Automatisch helpt meer op een touchscreen.
+The game's own	Die van het spel
+Light	Licht
+Strong	Sterk
+Very strong	Heel sterk
+Aim	Richten
+Hold the button to aim, or press it once to start and again to stop.	Houd de toets ingedrukt om te richten, of druk één keer om te beginnen en nog eens om te stoppen.
+Hold	Vasthouden
+Press	Drukken
+Look	Kijken
+Hold the button to look around, or press it once to start and again to stop.	Houd de toets ingedrukt om rond te kijken, of druk één keer om te beginnen en nog eens om te stoppen.
+Hold the button to keep firing, or press it once to start and again to stop.	Houd de toets ingedrukt om te blijven vuren, of druk één keer om te beginnen en nog eens om te stoppen.
+Wrench	Moersleutel
+Hold the button, or press it once to start and again to stop.	Houd de toets ingedrukt, of druk één keer om te beginnen en nog eens om te stoppen.
+Sprinting	Sprinten
+Hold the button to sprint, or press it once to start and again to stop.	Houd de toets ingedrukt om te sprinten, of druk één keer om te beginnen en nog eens om te stoppen.
+Saves	Saves
+Back up and sync	Back-up en synchronisatie
+Keep your saves on your other devices too.	Bewaar je saves ook op je andere apparaten.
+Trophies	Trofeeën
+The ones you have and the ones to go.	Welke je hebt en welke je nog kunt halen.
+Advanced	Geavanceerd
+Prepare graphics	Graphics voorbereiden
+Getting effects ready before you play takes a while the first time and avoids stutter later.	Effecten klaarzetten voordat je speelt duurt de eerste keer even en voorkomt later haperingen.
+Before playing	Voor het spelen
+While playing	Tijdens het spelen
+Prepare graphics now	Graphics nu voorbereiden
+Gets everything ready now, while the game goes on.	Zet alles nu klaar, terwijl het spel doorgaat.
+Smooth texture steps	Vloeiende textuurstappen
+Without it you can see a line on floors and walls where they turn blurry further away.	Zonder dit zie je soms een lijn op vloeren en muren waar ze verderop wazig worden.
+Texture memory	Textuurgeheugen
+How much memory textures may use. Less can cause stutter.	Hoeveel geheugen texturen mogen gebruiken. Minder kan haperingen geven.
+128 MB	128 MB
+256 MB	256 MB
+384 MB	384 MB
+512 MB	512 MB
+640 MB	640 MB
+1 GB	1 GB
+2 GB	2 GB
+Even frame pacing	Gelijkmatig beeldritme
+Turn it on if movement looks jerky though the FPS counter says 60. Turn it off if the frame rate drops.	Zet dit aan als beweging schokkerig oogt terwijl de FPS-teller 60 aangeeft. Zet het uit als de beeldsnelheid daalt.
+Processor use	Processorgebruik
+Maximum can be a little faster on a desktop. On a phone or laptop it mostly makes heat.	Maximaal kan op een desktop iets sneller zijn. Op een telefoon of laptop geeft het vooral warmte.
+Efficient	Zuinig
+Maximum	Maximaal
+Steady speed when hot	Constant tempo bij hitte
+Slower at first, but the device doesn't slow down as it heats up.	Eerst langzamer, maar het apparaat vertraagt niet als het warm wordt.
+Discord status	Discord-status
+Shows your friends on Discord where you are in the game.	Laat je vrienden op Discord zien waar je bent in het spel.
+Performance recording	Prestaties vastleggen
+Writes frame rates and heat to a file while the second screen is on.	Schrijft beeldsnelheid en warmte naar een bestand zolang het tweede scherm aan is.
+Cheats	Cheats
+Bolts, weapons, god mode and travel. No skill points or trophies while they're on.	Bouten, wapens, godmodus en reizen. Geen vaardigheidspunten of trofeeën zolang ze aan staan.
+Open the cheats	Cheats openen
+Bolts, weapons, god mode and travel.	Bouten, wapens, godmodus en reizen.
+Save the log	Logboek opslaan
+Puts what the game has noted down so far in your Downloads, to send with a report.	Zet wat het spel tot nu toe heeft genoteerd in je map Downloads, om mee te sturen met een melding.
+Measure performance	Prestaties meten
+Notes where the time goes, for a report. The game is slower while it's on.	Noteert waar de tijd heen gaat, voor een melding. Het spel is trager zolang dit aan staat.
+More in settings.txt	Meer in settings.txt
+A few settings for testing are only in that file, next to your saves. Each one is explained there.	Een paar testinstellingen staan alleen in dat bestand, naast je saves. Ze worden daar allemaal uitgelegd.
+Quit	Stoppen
+Paused	Gepauzeerd
+Settings	Instellingen
+Resume	Hervatten
+Skip cutscene	Tussenfilm overslaan
+Custom	Aangepast
+None	Geen
+Quit game	Spel afsluiten
+Restart game	Spel herstarten
+Apply and restart	Toepassen en herstarten
+Reset this page	Deze pagina herstellen
+Reset this row	Deze regel herstellen
+Press again	Druk nog eens
+Press one...	Druk er een in...
+Nothing does this now.	Niets doet dit nu.
+Changes after a restart.	Verandert na een herstart.
+It can be changed once a game is loaded.	Dit kun je wijzigen zodra er een spel is geladen.
+Every setting on {} goes back to how the game comes. Press again.	Alle instellingen bij {} worden teruggezet naar de standaardwaarden. Druk nog eens.
+Every setting on this page goes back to how the game comes.	Alle instellingen op deze pagina worden teruggezet naar de standaardwaarden.
+Also used for {}.	Ook gebruikt voor {}.
+{} and {}	{} en {}
+{} or {}	{} of {}
+Press a key or mouse button for {}, or wait to leave it.	Druk op een toets of muisknop voor {}, of wacht om het zo te laten.
+Press a button on the controller for {}, or wait to leave it.	Druk op een toets van de controller voor {}, of wacht om het zo te laten.
+less than a minute ago	minder dan een minuut geleden
+{} minute ago	{} minuut geleden
+{} minutes ago	{} minuten geleden
+{} hour ago	{} uur geleden
+{} hours ago	{} uur geleden
+{} day ago	{} dag geleden
+{} days ago	{} dagen geleden
+No save yet	Nog geen save
+Last save {}	Laatste save {}
+{}: press again	{}: druk nog eens
+There is no save yet. Press again to restart.	Er is nog geen save. Druk nog eens om te herstarten.
+There is no save yet: you would start over.	Er is nog geen save: je zou opnieuw beginnen.
+You'll be back at your last save, {}.	Je gaat terug naar je laatste save, {}.
+Next time you'll be back at your last save, {}.	De volgende keer ga je terug naar je laatste save, {}.
+Your last save was {}. Press again to restart.	Je laatste save was {}. Druk nog eens om te herstarten.
+{} change is waiting. {}	{} wijziging wacht. {}
+{} changes are waiting. {}	{} wijzigingen wachten. {}
+Left click	Linkermuisknop
+Right click	Rechtermuisknop
+Middle click	Middelste muisknop
+Mouse 4	Muis 4
+Mouse 5	Muis 5
+Wheel up	Wiel omhoog
+Wheel down	Wiel omlaag
+Back	Terug
+Change	Wijzigen
+Select	Kiezen
+Remove, add	Verwijderen, toevoegen
+Touchpad	Touchpad
+Paddle 1	Paddle 1
+Paddle 2	Paddle 2
+Paddle 3	Paddle 3
+Paddle 4	Paddle 4
+Battery saver decides this while it's on.	Batterijbesparing bepaalt dit zolang het aan staat.
+Reset page	Pagina herstellen
+Restart. {}	Herstarten. {}
+Start	Start
+Extra	Extra
+Not on this level	Niet in dit level
+Close the menu	Sluit het menu
+No log	Geen logboek
+Saved to Downloads	Opgeslagen in Downloads
+Couldn't save	Opslaan mislukt
+No skill points or trophies while cheats are on	Geen vaardigheidspunten of trofeeën zolang cheats aan staan
+Bolts to add	Bouten om toe te voegen
+Add bolts	Bouten toevoegen
+Weapon	Wapen
+Add a level to it	Eén level hoger
+Max out every weapon	Alle wapens op maximum
+Reset every weapon to level 1	Alle wapens naar level 1
+God mode	Godmodus
+Teleport	Teleporteren
+Destination	Bestemming
+Go there	Ga erheen
+No weapons with levels yet	Nog geen wapens met levels
+Added	Toegevoegd
+One level up	Eén level hoger
+No weapon picked	Geen wapen gekozen
+Done	Klaar
+On the way	Onderweg
+Looking	Zoeken
+{} of {}	{} van {}
+Ready	Klaar
+Skipped	Overgeslagen
+Play a while first	Speel eerst even
+Display at {} Hz	Scherm op {} Hz
+60 fps can't be shown evenly at {} Hz: without G-Sync/FreeSync, motion judders.	60 fps loopt niet gelijkmatig op {} Hz: zonder G-Sync/FreeSync schokt de beweging.
+Turn on G-Sync/FreeSync, or set the display to 60, 120 or 240 Hz {}.	Zet G-Sync/FreeSync aan, of zet het scherm op 60, 120 of 240 Hz {}.
+in Windows display settings	in de beeldscherminstellingen van Windows
+in System Settings > Displays	in Systeeminstellingen > Beeldschermen
+in the system display settings	in de beeldscherminstellingen van het systeem
+Frame rate uneven?	Beeldsnelheid ongelijkmatig?
+Even frame pacing, in Settings under Advanced, can even it out.	Gelijkmatig beeldritme (Instellingen > Geavanceerd) helpt.
+It can lower the frame rate when the GPU is busy.	Dit kan de beeldsnelheid verlagen als de GPU het druk heeft.

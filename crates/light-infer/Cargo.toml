@@ -14,7 +14,7 @@ path = "src/main.rs"
 [dependencies]
 aphelion-files = { package = "aphelion-game-files", path = "../game-files" }
 png = "0.18.1"
-perihelion-mesh = { git = "https://github.com/petralithic/perihelion", rev = "fa0958ae59586f40868c6e3208a1ddbc0e9575ae" }
+perihelion-mesh = { git = "https://github.com/petralithic/perihelion", rev = "a44d6423ad2873ed9ede6daf8c86e96a0de2f3c9" }
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }

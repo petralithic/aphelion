@@ -199,6 +199,8 @@ pub enum Recorded {
         dkey: Option<PathBuf>,
     },
     Zip(PathBuf),
+    /// The `PS3_GAME` folder it was copied from.
+    Folder(PathBuf),
 }
 
 /// A path as [`SOURCE`] stores it: on Unix its own bytes, which need not be UTF-8.
@@ -218,12 +220,12 @@ fn bytes_path(b: &[u8]) -> PathBuf {
 }
 
 impl Recorded {
-    /// The image or zip itself.
+    /// The image, zip or folder itself.
     #[must_use]
     pub fn path(&self) -> &Path {
         match self {
             Self::Iso { image, .. } => image,
-            Self::Zip(zip) => zip,
+            Self::Zip(path) | Self::Folder(path) => path,
         }
     }
 }
@@ -246,6 +248,7 @@ pub fn recorded_as(game_root: &Path) -> Option<Recorded> {
             dkey: field("dkey").map(|k| game_root.join(k)),
         })
         .or_else(|| field("zip").map(Recorded::Zip))
+        .or_else(|| field("folder").map(Recorded::Folder))
 }
 
 /// After an import: the record made in its staging folder replaces the last game's, and the
@@ -273,6 +276,7 @@ pub fn record_source(game_root: &Path, what: &Recorded) -> io::Result<()> {
             t
         }
         Recorded::Zip(zip) => line("zip", zip),
+        Recorded::Folder(dir) => line("folder", dir),
     };
     write_replacing(&game_root.join(SOURCE), &text)
 }
@@ -298,7 +302,8 @@ pub fn recorded_source(
             let z = GameZip::open(open(&zip)?).map_err(|e| format!("{}: {e}", zip.display()))?;
             Ok(Some(Box::new(z)))
         }
-        None => Ok(None),
+        // A folder rebuilds nothing: its files are the ones that were copied.
+        Some(Recorded::Folder(_)) | None => Ok(None),
     }
 }
 

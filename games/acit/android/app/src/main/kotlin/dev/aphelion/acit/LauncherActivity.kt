@@ -43,7 +43,6 @@ class LauncherActivity : Activity() {
     internal lateinit var store: Store
     internal lateinit var root: FrameLayout
     internal val ui = Handler(Looper.getMainLooper())
-    @Volatile internal var cancel = false
     internal var flow: PlayFlow? = null         /* Play was pressed: the preparations before the game opens */
     internal var starting: StartingView? = null /* covers the launcher from Play until the game's window does */
     private var again = false                  /* Play was pressed again while a cancelled start winds down */
@@ -84,6 +83,11 @@ class LauncherActivity : Activity() {
      * display): set by each screen that can be rebuilt as it is; null on progress screens (a copy running). */
     internal var redraw: Runnable? = null
     internal var working: StartingView? = null   /* the progress screen of a copy */
+    internal var updateLine: TextView? = null    /* Set up: how far the update is, and what was last drawn of it */
+    internal var updateBar: Bar? = null
+    internal var updateShown: Any? = null
+    private val updateLater = Runnable { carryOnWithUpdate() }
+    internal val updateRedraw = Runnable { updateChanged() }
     internal var builtWide = false
     internal var builtShape = 0
 
@@ -144,6 +148,9 @@ class LauncherActivity : Activity() {
         if (!store.settingsFile().exists()) applyPreset(PRESETS[recommendedPreset()])
         showHome()
         if (!busy) Thread({ Importer.cleanupInterruptedCopy(store.base) { busy } }, "launcher-import-cleanup").start()
+        now = this
+        CopyProgress.current?.show(this)   /* a copy that outlived the launcher before this one */
+        later?.let { later = null; it() }
         if (b == null) relaunchIfAsked(intent)   /* made again later, it still has the intent of a restart long done */
     }
 
@@ -223,11 +230,7 @@ class LauncherActivity : Activity() {
         val view = showStarting("A Crack in Time", "Checking your game")
         val f = PlayFlow(object : PlayFlow.Steps {
             override fun oldGameGone() = waitForOldGame { ui.post { view.say("The last game is still saving") } }
-            override fun status(): String {
-                val wanted = GameProgram.wanted(assets)
-                val file = if (wanted == null) null else GameProgram.problem(GameProgram.folder(filesDir), wanted)
-                return if (file == null) store.gameStatus() else file.ifEmpty { "The game file isn't added yet." }
-            }
+            override fun status() = playStatus()
             override fun check() = GameCheck.cached(this@LauncherActivity, store.gameRoot(), store.eboot(), store.update())
             override fun settleSync() = sync.settle(SYNC_WAIT_MS)
             override fun backUp() = store.backUpForPlay()
@@ -416,6 +419,15 @@ class LauncherActivity : Activity() {
         }.start()
     }
 
+    /** The notification long work is followed and cancelled by: asked for once, when there first is some. */
+    internal fun askToNotify() {
+        if (Build.VERSION.SDK_INT < 33 || checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == android.content.pm.PackageManager.PERMISSION_GRANTED) return
+        val asked = getPreferences(MODE_PRIVATE)
+        if (asked.getBoolean("notify", false)) return
+        asked.edit().putBoolean("notify", true).apply()
+        requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIFY)
+    }
+
     @Deprecated("Activity result API")
     @Suppress("DEPRECATION")
     override fun onActivityResult(req: Int, res: Int, data: Intent?) {
@@ -435,7 +447,21 @@ class LauncherActivity : Activity() {
             REQ_ISO -> {
                 try { contentResolver.takePersistableUriPermission(u, data.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) { }
                 /* Peeked off the UI thread: a cloud provider can be slow to open. */
-                Thread { val zip = isZip(u); ui.post { if (!gone()) { if (zip) runZip(u) else runIso(u, null) } } }.start()
+                Thread {
+                    val kind = kindOf(u)
+                    ui.post {
+                        if (gone()) return@post
+                        when (kind) {
+                            FolderScan.Kind.ZIP -> runZip(u)
+                            FolderScan.Kind.KEY -> toast("That is only the disc's key", "Choose the disc image first, the .iso. If it needs the key, Aphelion asks for it then, and this .zip will do.")
+                            FolderScan.Kind.SEVEN_ZIP, FolderScan.Kind.RAR -> toast("Unpack it first", FolderScan.unpackFirst(kind))
+                            FolderScan.Kind.PACKAGE -> runPackage(u)
+                            FolderScan.Kind.PROGRAM -> importEboot(u)
+                            FolderScan.Kind.LOCKED -> toast("That file is locked", FolderScan.LOCKED)
+                            null -> runIso(u, null)
+                        }
+                    }
+                }.start()
             }
             REQ_DKEY -> {
                 val iso = pendingIso
@@ -519,7 +545,7 @@ class LauncherActivity : Activity() {
         flow?.let { it.cancelled = true; again = false }   /* the player left before the game opened */
         super.onStop()
     }
-    override fun onDestroy() { stopCompanionPreview(); discardEboot(); if (!busy) discardMigration(); super.onDestroy() }
+    override fun onDestroy() { stopCompanionPreview(); discardEboot(); if (!busy) discardMigration(); if (now === this) now = null; super.onDestroy() }
 
     override fun onSaveInstanceState(state: Bundle) {
         pendingIso?.let { state.putString("pendingIso", it.toString()) }
@@ -550,6 +576,8 @@ class LauncherActivity : Activity() {
             dm.registerDisplayListener(l, ui)
         }
         resumed = true
+        Works.ensure(this)
+        carryOnWithUpdate()
         looks = 0
         comeBack()
         if (justMade) justMade = false   /* onCreate has shown Home and is reading the files */
@@ -560,8 +588,15 @@ class LauncherActivity : Activity() {
     /** On a second screen the launcher stays resumed beside the game: this is how it hears that the game has gone. */
     override fun onTopResumedActivityChanged(top: Boolean) { super.onTopResumedActivityChanged(top); if (top && resumed) comeBack() }
 
+    /** An update that was cut short goes on while the launcher is open, now or when GitHub's pause is over. */
+    internal fun carryOnWithUpdate() {
+        ui.removeCallbacks(updateLater)
+        if (resumed && !gone()) GetUpdate.carryOn(this)?.let { ui.postDelayed(updateLater, it + 500) }
+    }
+
     override fun onPause() {
         resumed = false
+        ui.removeCallbacks(updateLater)
         levels.stop()
         ui.removeCallbacks(lookAgain)
         val im = getSystemService(INPUT_SERVICE) as InputManager?
@@ -588,6 +623,16 @@ class LauncherActivity : Activity() {
     }
 
     companion object {
+        /** The launcher there is, if any: long work may outlive the one that started it. The main thread sets it. */
+        @Volatile internal var now: LauncherActivity? = null
+        private var later: (LauncherActivity.() -> Unit)? = null
+
+        /** What long work ended on: for the launcher there is, or the next one opened. Call on the main thread. */
+        internal fun report(act: LauncherActivity.() -> Unit) {
+            val a = now
+            if (a != null && !a.gone()) a.act() else later = act
+        }
+
         /** Restart Game: the game process's pid; the game starts again once it has exited. */
         const val EXTRA_RELAUNCH_AFTER_PID = "relaunchAfterPid"
 
@@ -609,9 +654,12 @@ internal const val REQ_SAVE_OUT = 4; internal const val REQ_SAVE_IN = 5; interna
 internal const val REQ_EBOOT = 7; internal const val REQ_ISO = 8; internal const val REQ_DKEY = 9
 internal const val REQ_MIGRATION = 10; internal const val REQ_GAME_UPDATE = 13
 internal const val REQ_NEW_GAME = 14; internal const val REQ_NEW_UPDATE = 15; internal const val REQ_GAME_FILE = 16
+private const val REQ_NOTIFY = 17
 
 /* A copy into the app is running (static: it outlives a recreated launcher in
  * this process). Its screen has no way out but Stop: Start, Back and a
  * return to the launcher leave it alone, and a leftover PS3_GAME.incoming is
  * only cleared while none runs. */
 @Volatile internal var busy = false
+/** Stop was pressed on that copy. */
+@Volatile internal var cancel = false

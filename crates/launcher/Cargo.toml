@@ -1,6 +1,6 @@
 [package]
 name = "aphelion-launcher"
-version = "1.0.2"
+version = "1.0.4"
 edition = "2024"
 license.workspace = true
 repository.workspace = true
@@ -19,7 +19,7 @@ flate2 = "1.1"
 libc = "0.2"
 lzma-rust2 = { version = "0.27", default-features = false, features = ["std", "xz", "optimization"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
-perihelion-compiler = { git = "https://github.com/petralithic/perihelion", rev = "fa0958ae59586f40868c6e3208a1ddbc0e9575ae" }
+perihelion-compiler = { git = "https://github.com/petralithic/perihelion", rev = "a44d6423ad2873ed9ede6daf8c86e96a0de2f3c9" }
 sha2 = "0.11"
 tar = "0.4"
 tiny_http = "0.12.0"

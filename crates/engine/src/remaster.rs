@@ -33,6 +33,7 @@ pub struct Feature {
 /// Every remaster effect, in the order a menu lists them.
 pub const FEATURES: &[&Feature] = &[
     &crate::texpack::TEXTURES,
+    &crate::texpack::TRACED_LIGHT,
     &crate::shaders::MATERIALS_NORMAL,
     &crate::shaders::MATERIALS_ROUGH,
     &crate::shaders::MATERIALS_METAL,
@@ -96,6 +97,7 @@ pub const FEATURES: &[&Feature] = &[
     &crate::shaders::DOF,
     &crate::shaders::HIT_FX,
     &crate::shaders::CUTSCENE_FRAME,
+    &crate::shaders::DEEP_AIR,
     &crate::meshpack::MESH_PACK,
     &crate::meshpack::VIRTUAL_GEOMETRY,
     &crate::meshpack::DENSE_FOLIAGE,
@@ -218,8 +220,9 @@ pub fn toggle(why: &str) -> Look {
 }
 
 /// Effects Battery saver (`APH_BATTERY_SAVER=1`, Settings > Performance) keeps off whatever
-/// their own switch says: ray tracing (with its sun GI, which [`rt_defaults`] then leaves out)
-/// and the full-screen passes that cost GPU time every frame for little visible gain at 60 FPS.
+/// their own switch says: ray tracing (with its sun GI, which [`rt_defaults`] then leaves out),
+/// the full-screen passes and screen copies that cost GPU time for little visible gain at 60 FPS,
+/// and the extra geometry. Everything Automatic sheds when hot ([`crate::thermal::SHED`]) is here.
 /// The look stays the player's: Classic runs none of these anyway.
 pub const BATTERY_SAVER_OFF: &[&str] = &[
     "rt_shadows",
@@ -235,6 +238,18 @@ pub const BATTERY_SAVER_OFF: &[&str] = &[
     "lens_flare",
     "ssr",
     "ambient_occlusion",
+    "contact_shadows",
+    "fog_scatter",
+    "wide_bloom",
+    // FXAA stays on in its place: TAA draws moving things again for their motion.
+    "taa",
+    "heat_haze",
+    "blast_volumes",
+    "blast_shadows",
+    "blast_heat",
+    "fur",
+    "dense_foliage",
+    "virtual_geometry",
 ];
 
 /// Whether Battery saver is on (`APH_BATTERY_SAVER=1`).
@@ -704,6 +719,13 @@ mod tests {
             assert_eq!(with_battery_saver(k, Override::On, true), Override::Off);
             assert_eq!(with_battery_saver(k, Override::On, false), Override::On);
         }
+        // What is too costly for a hot device is too costly for a battery.
+        for k in crate::thermal::SHED {
+            assert!(BATTERY_SAVER_OFF.contains(k), "{k} stays on");
+        }
+        // One anti-aliasing stays: the cheap one.
+        assert!(BATTERY_SAVER_OFF.contains(&crate::shaders::TAA.key));
+        assert!(!BATTERY_SAVER_OFF.contains(&crate::shaders::FXAA.key));
         assert!(BATTERY_SAVER_OFF.contains(&crate::shaders::RT_SHADOWS.key));
         assert!(!rt_defaults_wanted(
             with_battery_saver("rt_shadows", Override::On, true),

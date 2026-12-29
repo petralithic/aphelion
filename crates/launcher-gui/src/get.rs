@@ -4,7 +4,7 @@
 //! (`app/get_ui.rs`). Opening the two locked files is a piece of its own, behind [`Prepare`]:
 //! without one ([`prepare`] is `None`) set up asks for the files, as it always did.
 
-use game_prep::{Error, Result, Step, Tick, download, keys, prepare as open_files, system};
+use game_prep::{Error, Result, Step, Tick, download, keys, prepare as open_files, system, words};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
@@ -21,7 +21,12 @@ pub trait Prepare: Send + Sync {
     /// The keys, asked for once a run and kept in memory only. `waiting` is told how long the
     /// server asked to wait, and answers false to stop.
     fn keys(&self, waiting: &mut dyn FnMut(Duration) -> bool) -> Result<Zeroizing<String>>;
-    /// The update's files and its program in `into`, all checked.
+    /// `dir` is the installed update, whole, with its program still locked.
+    fn is_installed(&self, dir: &Path) -> bool {
+        open_files::is_installed(dir)
+    }
+    /// The update's files and its program in `into`, all checked. `pkg` is the package, or the
+    /// folder of [`Prepare::is_installed`].
     fn update(&self, pkg: &Path, keys: &str, into: &Path, tick: &mut Tick<'_>) -> Result<()>;
     /// `libsre.prx` out of the system software, in `into`. A version no game has been played
     /// with is refused with [`Error::Failed`], in words for the player.
@@ -36,7 +41,11 @@ impl Prepare for Ours {
         keys::fetch(waiting)
     }
     fn update(&self, pkg: &Path, keys: &str, into: &Path, tick: &mut Tick<'_>) -> Result<()> {
-        open_files::update(pkg, keys, into, tick)
+        if pkg.is_dir() {
+            open_files::installed(pkg, keys, into, tick)
+        } else {
+            open_files::update(pkg, keys, into, tick)
+        }
     }
     fn library(&self, pup: &Path, keys: &str, into: &Path, tick: &mut Tick<'_>) -> Result<PathBuf> {
         open_files::library(pup, keys, into, tick)
@@ -58,6 +67,9 @@ pub struct Want {
     pub work: PathBuf,
     /// The folder holding `PS3_GAME`.
     pub game: PathBuf,
+    /// Where the update's folder is, if the player added one: nothing is downloaded for its program
+    /// when that is in there, locked.
+    pub installed: PathBuf,
     /// The system software the player pointed at, instead of the disc's.
     pub system: Option<PathBuf>,
     pub update: bool,
@@ -84,7 +96,7 @@ pub enum End {
 impl End {
     pub fn text(&self) -> &str {
         match self {
-            Self::Stopped => "Stopped. What was downloaded is kept.",
+            Self::Stopped => words::STOPPED,
             Self::Again(t, _)
             | Self::Wait(t, _)
             | Self::System(t)
@@ -193,27 +205,17 @@ impl Job {
 const CARRY_ON: &str = "Carry on";
 
 fn cant_prepare() -> End {
-    End::Again(
-        "The files are here, but Aphelion couldn't prepare them. Try again, or add them yourself."
-            .into(),
-        "Try again",
-    )
+    End::Again(words::CANT_PREPARE.into(), "Try again")
 }
 
 fn from_sony(e: Error) -> End {
     let again = |t: &str| End::Again(t.into(), CARRY_ON);
     match e {
         Error::Cancelled => End::Stopped,
-        Error::Offline => {
-            again("Couldn't reach Sony's servers. Check the connection, then carry on.")
-        }
-        Error::Interrupted => again(
-            "The download from Sony's servers kept stopping. Carry on goes on from where it was.",
-        ),
+        Error::Offline => again(words::SONY_OFFLINE),
+        Error::Interrupted => again(words::SONY_CUT),
         Error::DiskFull => End::Again(e.to_string(), "Try again"),
-        Error::Gone => End::ByHand(
-            "Sony's servers don't have update 1.20 any more. Add the files yourself.".into(),
-        ),
+        Error::Gone => End::ByHand(words::SONY_GONE.into()),
         e => again(&e.to_string()),
     }
 }
@@ -237,14 +239,10 @@ fn from_rpcs3(e: Error) -> End {
     let again = |t: &str| End::Again(t.into(), CARRY_ON);
     match e {
         Error::Cancelled => End::Stopped,
-        Error::Offline | Error::Interrupted => again(
-            "Couldn't reach GitHub, where RPCS3's public source code is. Check the connection, then carry on.",
-        ),
+        Error::Offline | Error::Interrupted => again(words::GITHUB_OFFLINE),
         Error::Busy(asked) => wait(asked),
         e @ Error::Redirected => again(&e.to_string()),
-        _ => End::Newer(
-            "RPCS3's public source code has changed, and this Aphelion can't read the keys from it. A newer Aphelion probably can: look for one, or add the files yourself.".into(),
-        ),
+        _ => End::Newer(words::KEYS_CHANGED.into()),
     }
 }
 
@@ -297,10 +295,6 @@ fn full(want: &Want) -> End {
     )
 }
 
-const fn megabytes(b: u64) -> u64 {
-    (b + 500_000) / 1_000_000
-}
-
 /// The whole run, in order. Nothing is asked of GitHub until there is something to open.
 fn run(
     want: &Want,
@@ -315,16 +309,9 @@ fn run(
             done as f32 / total as f32
         };
         match step {
-            Step::DownloadUpdate => shared.say(
-                format!(
-                    "Downloading update 1.20, {} of {} MB",
-                    megabytes(done),
-                    megabytes(total)
-                ),
-                part * 0.6,
-            ),
+            Step::DownloadUpdate => shared.say(words::downloading(done, total), part * 0.6),
             Step::ReadDisc => shared.say("Reading the PS3 system software from your disc", 0.65),
-            Step::UnlockUpdate => shared.say("Preparing the update", 0.75),
+            Step::UnlockUpdate => shared.say(words::PREPARING_UPDATE, 0.75),
             Step::UnlockLibrary => shared.say("Preparing the PS3 system file", 0.9),
         }
     };
@@ -333,7 +320,9 @@ fn run(
     for d in ["update", "library"] {
         std::fs::create_dir_all(ready.join(d)).map_err(|e| from_disk(e.into()))?;
     }
-    let pkg = if want.update {
+    let pkg = if want.update && how.is_installed(&want.installed) {
+        Some(want.installed.clone())
+    } else if want.update {
         Some(how.download(&want.work, &mut tick).map_err(from_sony)?)
     } else {
         None
@@ -372,14 +361,11 @@ fn open(
     got: &mut Got,
 ) -> std::result::Result<(), End> {
     const KEYS_AT: f32 = 0.7;
-    if !shared.say("Reading the keys from RPCS3's public source code", KEYS_AT) {
+    if !shared.say(words::READING_KEYS, KEYS_AT) {
         return Err(End::Stopped);
     }
     let keys = how
-        .keys(&mut |left| {
-            let line = format!("GitHub asked for a short wait: {} s", left.as_secs().max(1));
-            shared.say(line, KEYS_AT)
-        })
+        .keys(&mut |left| shared.say(words::short_wait(left), KEYS_AT))
         .map_err(from_rpcs3)?;
     if let Some(pkg) = pkg {
         let into = ready.join("update");
@@ -416,13 +402,17 @@ pub mod tests {
     use std::fs;
     use std::sync::atomic::AtomicU32;
 
+    /// The update's program as it is installed, made up.
+    pub const LOCKED: &[u8] = b"SCE\0 the update's";
+
     #[derive(Default)]
     pub struct Fake {
         pub download: Mutex<Option<Error>>,
         pub keys: Mutex<Option<Error>>,
         pub update: Mutex<Option<Error>>,
         pub library: Mutex<Option<Error>>,
-        /// Downloads stay under way, at 9 of 15 MB, until this is false.
+        /// Downloads stay under way, at 9 of 15 MB, until this is false; so does opening an
+        /// installed update, which downloads nothing.
         pub hold: AtomicBool,
         pub asked_keys: AtomicU32,
     }
@@ -434,6 +424,11 @@ pub mod tests {
     impl Prepare for Fake {
         fn download(&self, dir: &Path, tick: &mut Tick<'_>) -> Result<PathBuf> {
             wanted(&self.download)?;
+            // The player's own, made up as well.
+            let given = dir.join(download::UPDATE_120.name);
+            if given.is_file() {
+                return Ok(given);
+            }
             while tick(Step::DownloadUpdate, 9_100_000, 14_615_824) {
                 if !self.hold.load(Ordering::Relaxed) {
                     let p = dir.join("u.pkg");
@@ -449,8 +444,21 @@ pub mod tests {
             wanted(&self.keys)?;
             Ok(Zeroizing::new("made up".into()))
         }
+        fn is_installed(&self, dir: &Path) -> bool {
+            fs::read(dir.join("USRDIR/EBOOT.BIN")).is_ok_and(|b| b == LOCKED)
+        }
         fn update(&self, pkg: &Path, _: &str, into: &Path, tick: &mut Tick<'_>) -> Result<()> {
-            assert_eq!(fs::read(pkg)?, b"package");
+            if pkg.is_dir() {
+                assert!(self.is_installed(pkg));
+                while self.hold.load(Ordering::Relaxed) {
+                    if !tick(Step::UnlockUpdate, 0, 0) {
+                        return Err(Error::Cancelled);
+                    }
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            } else {
+                assert_eq!(fs::read(pkg)?, b"package");
+            }
             tick(Step::UnlockUpdate, 0, 0);
             wanted(&self.update)?;
             fs::create_dir_all(into.join("USRDIR"))?;
@@ -518,6 +526,7 @@ pub mod tests {
         let want = Want {
             work: work.clone(),
             game: work.clone(),
+            installed: work.clone(),
             system: None,
             update: true,
             library: false,

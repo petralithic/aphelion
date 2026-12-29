@@ -311,6 +311,10 @@ fn android_kit(
             "aphelion-game-files",
             ["--lib", "--features", "android-jni"],
         ),
+        (
+            "aphelion-get-update",
+            ["--lib", "--features", "android-jni"],
+        ),
     ] {
         run(Command::new("cargo")
             .args([
@@ -333,7 +337,11 @@ fn android_kit(
             ))?;
     }
     let target = env::var_os("CARGO_TARGET_DIR").map_or_else(|| repo.join("target"), PathBuf::from);
-    for f in ["libaphelion_engine.a", "libaphelion_files.so"] {
+    for f in [
+        "libaphelion_engine.a",
+        "libaphelion_files.so",
+        "libaphelion_update.so",
+    ] {
         copy(
             &target.join("aarch64-linux-android/release").join(f),
             &kit.join("android").join(f),

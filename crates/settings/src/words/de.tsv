@@ -1,0 +1,483 @@
+Display	Anzeige
+Display mode	Anzeigemodus
+Borderless fills the screen and lets you switch to other apps quickly. Exclusive takes the screen over.	Randlos füllt den Bildschirm und lässt dich schnell zu anderen Apps wechseln. Exklusiv belegt den Bildschirm ganz.
+Window	Fenster
+Borderless	Randlos
+Exclusive	Exklusiv
+Window size	Fenstergröße
+You can also drag the window's edge.	Du kannst auch am Fensterrand ziehen.
+Automatic	Automatisch
+Screen refresh rate	Bildwiederholrate
+No limit runs the screen at its fastest while you play, and sets it back when you quit.	Ohne Limit nutzt beim Spielen die höchste Rate des Bildschirms und stellt sie beim Beenden zurück.
+As it is set	Wie eingestellt
+No limit	Ohne Limit
+No limit asks for the screen's fastest rate while you play, so slow moments look smoother.	Ohne Limit fordert beim Spielen die höchste Rate des Bildschirms an. So wirken langsame Momente flüssiger.
+On never tears. Low latency reacts fastest but can tear. Variable refresh suits G-Sync, FreeSync and ProMotion.	Ein verhindert Bildrisse. Geringe Latenz reagiert am schnellsten, kann aber Risse zeigen. Variable Rate passt zu G-Sync, FreeSync und ProMotion.
+On, newest frame	Ein, neuestes Bild
+On, every frame	Ein, jedes Bild
+Variable refresh	Variable Rate
+Off, low latency	Aus, geringe Latenz
+Frame rate	Bildrate
+No limit is fastest. Match the screen stops at your screen's rate. Steady 30 is for slow devices.	Ohne Limit ist am schnellsten. Wie Bildschirm hört bei dessen Rate auf. Konstant 30 ist für langsame Geräte.
+Cooler (60, 45 or 30)	Kühler (60, 45 oder 30)
+Steady 30	Konstant 30
+Match the screen	Wie Bildschirm
+Picture shape	Bildformat
+Your screen's shape shows more of the world on a wide screen. The others add bars, or stretch the picture.	Wie dein Bildschirm zeigt auf breiten Bildschirmen mehr von der Welt. Die anderen fügen Balken hinzu oder strecken das Bild.
+Your screen's	Wie dein Bildschirm
+Stretched	Gestreckt
+Glow beside cutscenes	Leuchten neben Filmszenen
+On a wide screen, the bars beside a cutscene glow softly in its colours. Off leaves them black.	Auf breiten Bildschirmen leuchten die Balken neben Filmszenen sanft in deren Farben. Bei Aus bleiben sie schwarz.
+Off	Aus
+On	Ein
+Brightness	Helligkeit
+Lighter or darker, for a very bright or dim room. The middle is how the game was made.	Heller oder dunkler, für sehr helle oder dunkle Räume. Die Mitte entspricht dem Original.
+Second screen	Zweiter Bildschirm
+Weapons, map and status on the lower screen while you play.	Waffen, Karte und Status beim Spielen auf dem unteren Bildschirm.
+Second screen opens on	Zweiter Bildschirm zeigt
+What the lower screen shows first.	Was der untere Bildschirm zuerst zeigt.
+Weapons	Waffen
+Map	Karte
+Actions	Aktionen
+Status	Status
+Clock	Uhr
+Dim the second screen	Zweiten Schirm dimmen
+Darkens the lower screen when you haven't touched it for a while. A touch wakes it.	Dunkelt den unteren Bildschirm ab, wenn du ihn eine Weile nicht berührst. Eine Berührung weckt ihn.
+Never	Nie
+After 30 seconds	Nach 30 Sekunden
+After 1 minute	Nach 1 Minute
+After 2 minutes	Nach 2 Minuten
+After 5 minutes	Nach 5 Minuten
+FPS counter	FPS-Anzeige
+Frames per second in the corner. Detailed adds graphs and the slowest moments. F3 switches it too.	Bilder pro Sekunde in der Ecke. Detailliert zeigt auch Kurven und die langsamsten Momente. F3 schaltet ebenfalls um.
+Small	Klein
+Detailed	Detailliert
+Graphics	Grafik
+Graphics preset	Grafikvorgabe
+Sets resolution, texture quality and distant textures together. Original looks as it did on the PS3.	Stellt Auflösung, Texturqualität und ferne Texturen zusammen ein. Original sieht aus wie auf der PS3.
+Low	Niedrig
+Medium	Mittel
+High	Hoch
+Ultra	Ultra
+Original	Original
+Battery saver	Akku-Sparmodus
+A steady 60 for less power and heat. It decides some of the settings below while it's on.	Konstante 60 bei weniger Verbrauch und Wärme. Bestimmt einige der Einstellungen unten, solange er an ist.
+Resolution	Auflösung
+How sharp the game is drawn. 100% is the PS3's picture; more needs a faster graphics chip.	Wie scharf das Spiel gezeichnet wird. 100% ist das Bild der PS3; mehr braucht einen schnelleren Grafikchip.
+Upscaling	Hochskalierung
+How the picture is fitted to your screen. Sharp keeps edges crisp; Pixels leaves them blocky.	Wie das Bild an deinen Bildschirm angepasst wird. Scharf hält Kanten klar; Pixel lässt sie eckig.
+Smooth	Weich
+Sharp	Scharf
+Pixels	Pixel
+Sharpness	Schärfe
+How much the sharp upscaling sharpens.	Wie stark die scharfe Hochskalierung nachschärft.
+Smooth edges	Kantenglättung
+Takes the steps out of slanted edges (FXAA) for very little speed.	Entfernt Treppchen an schrägen Kanten (FXAA) und kostet kaum Tempo.
+Texture quality	Texturqualität
+High is everything the game has. Lower uses less memory and looks softer.	Hoch ist alles, was das Spiel bietet. Weniger braucht weniger Speicher und wirkt weicher.
+Distant textures	Ferne Texturen
+Keeps floors and walls sharp into the distance (anisotropic filtering). 4x costs very little.	Hält Böden und Wände bis in die Ferne scharf (anisotrope Filterung). 4x kostet sehr wenig.
+Sharper (2x)	Schärfer (2x)
+Sharper (4x)	Schärfer (4x)
+Sharper (8x)	Schärfer (8x)
+Sharpest (16x)	Am schärfsten (16x)
+Shadow resolution	Schattenauflösung
+How fine shadows are next to the picture. Higher costs speed and memory.	Wie fein Schatten im Vergleich zum Bild sind. Mehr kostet Tempo und Speicher.
+Same (1x)	Gleich (1x)
+Finer (1.5x)	Feiner (1,5x)
+Finer (2x)	Feiner (2x)
+Finer (3x)	Feiner (3x)
+Finest (4x)	Am feinsten (4x)
+Glow around lights	Leuchten um Lichter
+The soft glow around bright things. Off is a little faster.	Der sanfte Schein um helle Dinge. Aus ist etwas schneller.
+Sound	Ton
+Sound effect volume	Effektlautstärke
+Weapons, footsteps, the world around you and the menus.	Waffen, Schritte, die Welt um dich herum und die Menüs.
+Music volume	Musiklautstärke
+The game's music, outside cutscenes.	Die Musik des Spiels, außerhalb von Filmszenen.
+Speech volume	Sprachlautstärke
+What people say while you play.	Was beim Spielen gesprochen wird.
+Movie volume	Filmlautstärke
+Everything you hear in cutscenes.	Alles, was du in Filmszenen hörst.
+Audio mode	Audiomodus
+Automatic suits speakers. Headphones places sound around your head.	Automatisch passt zu Lautsprechern. Kopfhörer verteilt den Ton rund um deinen Kopf.
+Headphones	Kopfhörer
+Controls	Steuerung
+Control layout	Steuerungsschema
+The game's own layouts: which stick moves and which looks, and what the shoulders do.	Die Schemas des Spiels: welcher Stick bewegt, welcher umschaut und was die Schultertasten tun.
+Classic	Klassisch
+Default	Standard
+Shooter	Shooter
+Keys and mouse buttons	Tasten und Maustasten
+Pick the key or mouse button for everything you can do.	Wähle für jede Aktion die Taste oder Maustaste.
+Controller buttons	Controller-Tasten
+Pick the button for everything you can do.	Wähle für jede Aktion die Taste.
+Touch layout	Touch-Layout
+Which buttons are on the screen, how big they are and where.	Welche Tasten auf dem Bildschirm sind, wie groß und wo.
+Fire button	Feuertaste
+The button that fires. The other one takes the wrench, on every controller.	Mit dieser Taste feuerst du. Die andere übernimmt den Schraubenschlüssel, auf jedem Controller.
+Bumpers and triggers	L1/R1 und L2/R2
+Swapped, the triggers do what L1 and R1 do and the bumpers what L2 and R2 do.	Bei Getauscht tun L2 und R2, was sonst L1 und R1 tun, und umgekehrt.
+Standard	Standard
+Swapped	Getauscht
+Camera speed	Kameratempo
+How fast the camera turns with the stick.	Wie schnell sich die Kamera mit dem Stick dreht.
+Look left and right	Blick links/rechts
+Inverted, pushing the stick left turns the camera right.	Bei Umgekehrt dreht der Stick nach links die Kamera nach rechts.
+Normal	Normal
+Inverted	Umgekehrt
+Look up and down	Blick hoch/runter
+Inverted, pushing the stick up tilts the camera down.	Bei Umgekehrt neigt der Stick nach oben die Kamera nach unten.
+Left and right on hoverboots	Hoverboots: links/rechts
+The game has its own setting for the camera on the hoverboots and while you strafe.	Das Spiel hat eine eigene Kameraeinstellung für die Hoverboots und für Seitwärtsschritte.
+Up and down on hoverboots	Hoverboots: hoch/runter
+Quick select pause	Pause bei Schnellauswahl
+The game stands still while the weapon ring is open.	Das Spiel steht still, solange der Waffenring offen ist.
+Vibration	Vibration
+How strongly the controller shakes.	Wie stark der Controller vibriert.
+What the PS5 controller can do beyond a normal one: its triggers, speaker and light.	Was der PS5-Controller mehr kann als ein normaler: Trigger, Lautsprecher und Licht.
+Keyboard and mouse	Tastatur und Maus
+Play with a keyboard and mouse. Click in the game to turn the camera with the mouse.	Spiele mit Tastatur und Maus. Klicke ins Spiel, um die Kamera mit der Maus zu drehen.
+Mouse sensitivity	Mausempfindlichkeit
+How far the camera turns when you move the mouse.	Wie weit sich die Kamera dreht, wenn du die Maus bewegst.
+Mouse up and down	Maus hoch/runter
+Inverted, moving the mouse up tilts the camera down.	Bei Umgekehrt neigt die Maus nach oben die Kamera nach unten.
+Click for one shot	Klick für Einzelschuss
+With an automatic weapon, a click is one aimed shot and holding keeps firing.	Bei automatischen Waffen ist ein Klick ein gezielter Schuss, Halten feuert weiter.
+Force Touch trackpad	Force Touch-Trackpad
+A light click aims or fires once, a deep click fires fully, and the trackpad taps back.	Leichter Klick zielt oder feuert einmal, fester Klick feuert voll, und das Trackpad antwortet spürbar.
+DualSense extras	DualSense-Extras
+Turns on everything below. Connect it by USB: sound and haptics start the next time you play.	Schaltet alles darunter ein. Per USB verbinden: Ton und Haptik starten beim nächsten Spielen.
+Adaptive triggers	Adaptive Trigger
+The triggers push back, differently for each weapon.	Die Trigger leisten Widerstand, je nach Waffe anders.
+Trigger strength	Triggerstärke
+How hard the triggers push back.	Wie stark die Trigger dagegenhalten.
+Half-pull actions	Halb gedrückt
+A shot comes at the trigger's click, and a half pull does something of the weapon's own.	Der Schuss kommt am Druckpunkt des Triggers, halb gedrückt macht jede Waffe etwas Eigenes.
+Controller speaker	Controller-Lautsprecher
+Some of the game's sounds come from the controller.	Einige Klänge des Spiels kommen aus dem Controller.
+Speaker volume	Lautsprecherlautstärke
+How loud the controller's speaker is.	Wie laut der Lautsprecher des Controllers ist.
+Haptic feedback	Haptisches Feedback
+You feel the game's sounds in your hands. Off is normal vibration.	Du spürst die Klänge des Spiels in den Händen. Aus ist normale Vibration.
+Haptic strength	Haptikstärke
+How strong the haptic feedback is.	Wie stark das haptische Feedback ist.
+Light bar	Leuchtleiste
+The controller lights up in Ratchet's orange.	Der Controller leuchtet in Ratchets Orange.
+Motion	Bewegung
+The game can use how you tilt the controller.	Das Spiel kann nutzen, wie du den Controller neigst.
+Keys and mouse	Tasten und Maus
+Move forward	Vorwärts
+Move back	Rückwärts
+Move left	Nach links
+Move right	Nach rechts
+Walk	Gehen
+Half speed while you hold it.	Halbes Tempo, solange du hältst.
+Jump	Springen
+Also says yes in the game's menus.	Bestätigt auch in den Menüs des Spiels.
+Fire	Feuern
+Fires the weapon in your hand.	Feuert die Waffe in deiner Hand.
+Aim and strafe	Zielen und seitwärts
+Keeps facing your target while you move.	Du bleibst beim Bewegen dem Ziel zugewandt.
+Swing the wrench	Schlagen
+Throw the wrench	Schlüssel werfen
+Boosts and drops on hoverboots too.	Auf den Hoverboots auch Schub und Fallen.
+Look around	Umsehen
+Choose a weapon	Waffe wählen
+Hold it for the weapon ring.	Halten für den Waffenring.
+Sprint	Sprinten
+Hold it to run faster.	Halten, um schneller zu laufen.
+Right stick click	Rechter Stick: Klick
+What the game does with R3.	Was das Spiel mit R3 macht.
+Circle button	Kreis-Taste
+What the game does with Circle. Also goes back in its menus.	Was das Spiel mit der Kreis-Taste macht. In Menüs geht sie auch zurück.
+Pause	Pause
+D-pad up	Steuerkreuz hoch
+D-pad down	Steuerkreuz runter
+D-pad left	Steuerkreuz links
+D-pad right	Steuerkreuz rechts
+Camera up	Kamera hoch
+The mouse turns the camera too.	Die Maus dreht die Kamera auch.
+Camera down	Kamera runter
+Camera left	Kamera links
+Camera right	Kamera rechts
+Weapon ring: top	Waffenring: oben
+Only while the weapon ring is open.	Nur solange der Waffenring offen ist.
+Weapon ring: top right	Waffenring: oben rechts
+Weapon ring: right	Waffenring: rechts
+Weapon ring: bottom right	Waffenring: unten rechts
+Weapon ring: bottom	Waffenring: unten
+Weapon ring: bottom left	Waffenring: unten links
+Weapon ring: left	Waffenring: links
+Weapon ring: top left	Waffenring: oben links
+Weapon ring: one back	Waffenring: eins zurück
+Weapon ring: one on	Waffenring: eins weiter
+Weapon ring: page before	Waffenring: Seite zurück
+Weapon ring: next page	Waffenring: Seite vor
+Clicking the left stick.	Klick auf den linken Stick.
+Touch controls	Touch-Steuerung
+Automatic hides them while a controller is connected.	Automatisch blendet sie aus, solange ein Controller verbunden ist.
+Always	Immer
+Button size	Tastengröße
+Bigger buttons are easier to hit and cover more of the game.	Größere Tasten sind leichter zu treffen und verdecken mehr vom Spiel.
+Button opacity	Tastendeckkraft
+How clearly the buttons show over the game.	Wie deutlich die Tasten über dem Spiel zu sehen sind.
+Move toward the middle	Zur Mitte rücken
+Brings the buttons in from the screen's sides, for a shorter reach.	Rückt die Tasten von den Seiten nach innen, damit du sie leichter erreichst.
+At the edges	Am Rand
+A little	Ein wenig
+Halfway	Halb
+Far in	Weit innen
+Raise the lower buttons	Untere Tasten anheben
+Lifts the lower buttons and the sticks from the bottom of the screen.	Hebt die unteren Tasten und die Sticks vom unteren Bildschirmrand ab.
+At the bottom	Ganz unten
+Higher	Höher
+Highest	Am höchsten
+Touch camera speed	Touch-Kameratempo
+How far the camera turns when you drag on the right of the screen.	Wie weit sich die Kamera dreht, wenn du rechts über den Bildschirm wischst.
+Fire and aim button	Feuer- und Zieltaste
+Hold it to fire, and slide the same thumb to aim.	Halte sie zum Feuern und ziele, indem du denselben Daumen bewegst.
+Hidden	Ausgeblendet
+Shown	Eingeblendet
+Left stick	Linker Stick
+Double-tap and hold it to sprint. On the hoverboots, push it all the way to boost.	Doppelt tippen und halten, um zu sprinten. Auf den Hoverboots gibt volles Drücken Schub.
+Right stick	Rechter Stick
+Hidden, dragging anywhere on the right still turns the camera.	Bei Ausgeblendet dreht Wischen auf der rechten Seite weiterhin die Kamera.
+D-pad	Steuerkreuz
+The shortcuts to weapons and gadgets.	Die Schnellzugriffe auf Waffen und Gadgets.
+Shoulder buttons	Schultertasten
+L1, L2, R1 and R2 at the screen's sides.	L1, L2, R1 und R2 an den Seiten des Bildschirms.
+Shoulder button order	Folge der Schultertasten
+Which pair is in the top corners.	Welches Paar in den oberen Ecken liegt.
+L2 and R2 on top	L2 und R2 oben
+L1 and R1 on top	L1 und R1 oben
+Stick clicks	Stick-Klicks
+L3 and R3, under the shoulder buttons.	L3 und R3, unter den Schultertasten.
+Select and Start	Select und Start
+The two small buttons at the top. Hidden, Android's Back button still opens the settings.	Die zwei kleinen Tasten oben. Bei Ausgeblendet öffnet die Zurück-Taste von Android weiterhin die Einstellungen.
+Gameplay	Gameplay
+Photo mode	Fotomodus
+Stops time, moves the camera and saves a clean picture. F2 or Select + R3 opens it too.	Hält die Zeit an, bewegt die Kamera und speichert ein klares Bild. Auch mit F2 oder Select + R3.
+Skip to the next part	Zum nächsten Abschnitt
+Works on Torren IV, Molonoth's hoverboots and two Great Clock visits. It saves there, without the bolts you pass.	Geht auf Torren IV, bei Molonoths Hoverboots und zwei Besuchen in der Großen Uhr. Speichert dort, ohne die ausgelassenen Bolts.
+Difficulty	Schwierigkeit
+How tough enemies are and how much they hurt. Changing it may affect which trophies you can get.	Wie zäh Gegner sind und wie viel Schaden sie machen. Ein Wechsel kann beeinflussen, welche Trophäen du bekommst.
+Casual	Leicht
+Hard	Schwer
+Help text	Hilfetexte
+Reminds you what the buttons do as you play.	Erinnert dich beim Spielen daran, was die Tasten tun.
+Weapon upgrade alerts	Waffen-Upgrade-Hinweise
+Stops to show what a weapon can do when it goes up a level.	Hält an und zeigt, was eine Waffe kann, wenn sie eine Stufe aufsteigt.
+Language	Sprache
+What people say and what you read.	Was gesprochen wird und was du liest.
+Your system's	Wie dein System
+Field of view	Sichtfeld
+How wide the camera sees. Wider shows more around Ratchet.	Wie weit die Kamera sieht. Weiter zeigt mehr rund um Ratchet.
+Camera distance	Kameraabstand
+How far behind Ratchet the camera stays.	Wie weit die Kamera hinter Ratchet bleibt.
+How much faster Ratchet runs while you hold the left stick in, or Left Shift.	Wie viel schneller Ratchet läuft, solange du den linken Stick oder die linke Umschalttaste gedrückt hältst.
+25% faster	25% schneller
+50% faster	50% schneller
+75% faster	75% schneller
+Twice as fast	Doppelt so schnell
+Long-range shots	Weitschüsse
+Bullets reach far enemies. Damage stays the same. Off is the game's own range.	Schüsse erreichen ferne Gegner. Der Schaden bleibt gleich. Aus ist die Reichweite des Spiels.
+Skip movies	Filme überspringen
+START pauses a movie. On, the pause also offers to skip it.	START pausiert einen Film. Bei Ein kannst du ihn in der Pause auch überspringen.
+Easier hoverboot trial	Leichtere Hoverboot-Prüfung
+On Molonoth: no time limit, and 10 flares to find instead of 23.	Auf Molonoth: kein Zeitlimit und 10 statt 23 Leuchtfackeln zu finden.
+With touch	Bei Touch
+Skip any cutscene	Alle Szenen überspringbar
+Also the ones the game doesn't let you skip.	Auch die, die du im Spiel nicht überspringen kannst.
+Start at	Starten bei
+Where the game takes you when you open it.	Wohin dich das Spiel beim Öffnen bringt.
+Logos	Logos
+Title screen	Titelbildschirm
+Main menu	Hauptmenü
+Last save	Letzter Spielstand
+Land anywhere in space	Im All überall landen
+Land on any planet or moon, not only the ones the game marks.	Lande auf jedem Planeten oder Mond, nicht nur auf den markierten.
+Show helmet	Helm zeigen
+Off shows Ratchet's head and ears, whatever armor he wears.	Aus zeigt Ratchets Kopf und Ohren, egal welche Rüstung er trägt.
+Tools of Destruction discount	Tools of Destruction-Rabatt
+Cheaper weapons, as on a PS3 that had Tools of Destruction.	Günstigere Waffen, wie auf einer PS3 mit Tools of Destruction.
+Power pack	Power-Paket
+The pre-order bonus: more health, the CryoMine Glove early and an armor look.	Der Vorbestellerbonus: mehr Gesundheit, früher der CryoMine Glove und ein Rüstungslook.
+Zurkon companion	Zurkon als Begleiter
+Mr. Zurkon comes out by himself in a fight while you have ammo for him.	Mr. Zurkon kommt im Kampf von selbst heraus, solange du Munition für ihn hast.
+Zurkon stays	Zurkon bleibt
+How long he stays out.	Wie lange er draußen bleibt.
+As in the game	Wie im Spiel
+Until the fight ends	Bis der Kampf endet
+Zurkon shots	Zurkons Schüsse
+How much he shoots before he leaves.	Wie viel er schießt, bevor er geht.
+While ammo lasts	Solange Munition da ist
+Zurkons at once	Zurkons gleichzeitig
+Each one uses ammo.	Jeder verbraucht Munition.
+Accessibility	Barrierefreiheit
+Subtitles	Untertitel
+Shows what people say, in play and in cutscenes.	Zeigt das Gesprochene, im Spiel und in Filmszenen.
+Menu text size	Menü-Textgröße
+How big the letters in this menu are.	Wie groß die Schrift in diesem Menü ist.
+Large	Groß
+Largest	Am größten
+Aim assist	Zielhilfe
+How hard shots are pulled toward enemies. Automatic helps more on a touch screen.	Wie stark Schüsse zu Gegnern gelenkt werden. Automatisch hilft auf Touchscreens mehr.
+The game's own	Wie im Spiel
+Light	Schwach
+Strong	Stark
+Very strong	Sehr stark
+Aim	Zielen
+Hold the button to aim, or press it once to start and again to stop.	Taste zum Zielen halten oder einmal drücken zum Starten und erneut zum Beenden.
+Hold	Halten
+Press	Drücken
+Look	Umsehen
+Hold the button to look around, or press it once to start and again to stop.	Taste zum Umsehen halten oder einmal drücken zum Starten und erneut zum Beenden.
+Hold the button to keep firing, or press it once to start and again to stop.	Taste für Dauerfeuer halten oder einmal drücken zum Starten und erneut zum Beenden.
+Wrench	Schraubenschlüssel
+Hold the button, or press it once to start and again to stop.	Taste halten oder einmal drücken zum Starten und erneut zum Beenden.
+Sprinting	Sprinten
+Hold the button to sprint, or press it once to start and again to stop.	Taste zum Sprinten halten oder einmal drücken zum Starten und erneut zum Beenden.
+Saves	Spielstände
+Back up and sync	Sichern und abgleichen
+Keep your saves on your other devices too.	Nutze deine Spielstände auch auf deinen anderen Geräten.
+Trophies	Trophäen
+The ones you have and the ones to go.	Die, die du hast, und die, die noch fehlen.
+Advanced	Erweitert
+Prepare graphics	Grafik vorbereiten
+Getting effects ready before you play takes a while the first time and avoids stutter later.	Effekte vor dem Spielen vorzubereiten dauert beim ersten Mal etwas, vermeidet aber später Ruckler.
+Before playing	Vor dem Spielen
+While playing	Beim Spielen
+Prepare graphics now	Grafik jetzt vorbereiten
+Gets everything ready now, while the game goes on.	Bereitet jetzt alles vor, während das Spiel weiterläuft.
+Smooth texture steps	Weiche Texturstufen
+Without it you can see a line on floors and walls where they turn blurry further away.	Ohne das siehst du auf Böden und Wänden eine Linie, ab der sie in der Ferne unscharf werden.
+Texture memory	Texturspeicher
+How much memory textures may use. Less can cause stutter.	Wie viel Speicher Texturen nutzen dürfen. Weniger kann Ruckler verursachen.
+128 MB	128 MB
+256 MB	256 MB
+384 MB	384 MB
+512 MB	512 MB
+640 MB	640 MB
+1 GB	1 GB
+2 GB	2 GB
+Even frame pacing	Gleichmäßige Bildfolge
+Turn it on if movement looks jerky though the FPS counter says 60. Turn it off if the frame rate drops.	Schalte es ein, wenn Bewegungen ruckeln, obwohl die FPS-Anzeige 60 zeigt. Schalte es aus, wenn die Bildrate sinkt.
+Processor use	Prozessornutzung
+Maximum can be a little faster on a desktop. On a phone or laptop it mostly makes heat.	Maximal kann am Desktop-PC etwas schneller sein. Auf Handy oder Laptop bringt es vor allem Wärme.
+Efficient	Effizient
+Maximum	Maximal
+Steady speed when hot	Konstantes Tempo bei Hitze
+Slower at first, but the device doesn't slow down as it heats up.	Anfangs langsamer, dafür wird das Gerät nicht langsamer, wenn es warm wird.
+Discord status	Discord-Status
+Shows your friends on Discord where you are in the game.	Zeigt deinen Freunden auf Discord, wo du im Spiel bist.
+Performance recording	Leistungsaufzeichnung
+Writes frame rates and heat to a file while the second screen is on.	Schreibt Bildraten und Wärme in eine Datei, solange der zweite Bildschirm an ist.
+Cheats	Cheats
+Bolts, weapons, god mode and travel. No skill points or trophies while they're on.	Bolts, Waffen, Gottmodus und Reisen. Keine Skill-Punkte oder Trophäen, solange sie an sind.
+Open the cheats	Cheats öffnen
+Bolts, weapons, god mode and travel.	Bolts, Waffen, Gottmodus und Reisen.
+Save the log	Protokoll speichern
+Puts what the game has noted down so far in your Downloads, to send with a report.	Legt die bisherigen Aufzeichnungen des Spiels in deine Downloads, zum Mitschicken bei einer Meldung.
+Measure performance	Leistung messen
+Notes where the time goes, for a report. The game is slower while it's on.	Hält für eine Meldung fest, was Zeit kostet. Das Spiel ist langsamer, solange es an ist.
+More in settings.txt	Mehr in settings.txt
+A few settings for testing are only in that file, next to your saves. Each one is explained there.	Einige Testeinstellungen gibt es nur in dieser Datei neben deinen Spielständen. Jede wird dort erklärt.
+Quit	Beenden
+Paused	Pause
+Settings	Einstellungen
+Resume	Fortsetzen
+Skip cutscene	Szene überspringen
+Custom	Angepasst
+None	Keine
+Quit game	Spiel beenden
+Restart game	Spiel neu starten
+Apply and restart	Anwenden und neu starten
+Reset this page	Seite zurücksetzen
+Reset this row	Zeile zurücksetzen
+Press again	Erneut drücken
+Press one...	Taste drücken...
+Nothing does this now.	Derzeit nicht belegt.
+Changes after a restart.	Ändert sich nach einem Neustart.
+It can be changed once a game is loaded.	Änderbar, sobald ein Spielstand geladen ist.
+Every setting on {} goes back to how the game comes. Press again.	Alle Einstellungen unter {} werden auf Standard zurückgesetzt. Erneut drücken.
+Every setting on this page goes back to how the game comes.	Alle Einstellungen auf dieser Seite werden auf Standard zurückgesetzt.
+Also used for {}.	Auch benutzt für {}.
+{} and {}	{} und {}
+{} or {}	{} oder {}
+Press a key or mouse button for {}, or wait to leave it.	Drücke eine Taste oder Maustaste für {} oder warte, um nichts zu ändern.
+Press a button on the controller for {}, or wait to leave it.	Drücke eine Taste am Controller für {} oder warte, um nichts zu ändern.
+less than a minute ago	vor weniger als einer Minute
+{} minute ago	vor {} Minute
+{} minutes ago	vor {} Minuten
+{} hour ago	vor {} Stunde
+{} hours ago	vor {} Stunden
+{} day ago	vor {} Tag
+{} days ago	vor {} Tagen
+No save yet	Noch kein Spielstand
+Last save {}	Zuletzt gespeichert {}
+{}: press again	{}: erneut drücken
+There is no save yet. Press again to restart.	Es gibt noch keinen Spielstand. Zum Neustart erneut drücken.
+There is no save yet: you would start over.	Es gibt noch keinen Spielstand: Du würdest von vorn beginnen.
+You'll be back at your last save, {}.	Du kehrst zu deinem letzten Spielstand zurück, {}.
+Next time you'll be back at your last save, {}.	Nächstes Mal startest du bei deinem letzten Spielstand, {}.
+Your last save was {}. Press again to restart.	Zuletzt gespeichert {}. Zum Neustart erneut drücken.
+{} change is waiting. {}	{} Änderung steht aus. {}
+{} changes are waiting. {}	{} Änderungen stehen aus. {}
+Left click	Linksklick
+Right click	Rechtsklick
+Middle click	Mittelklick
+Mouse 4	Maus 4
+Mouse 5	Maus 5
+Wheel up	Mausrad hoch
+Wheel down	Mausrad runter
+Back	Zurück
+Change	Ändern
+Select	Auswählen
+Remove, add	Entfernen, hinzufügen
+Touchpad	Touchpad
+Paddle 1	Paddle 1
+Paddle 2	Paddle 2
+Paddle 3	Paddle 3
+Paddle 4	Paddle 4
+Battery saver decides this while it's on.	Der Akku-Sparmodus bestimmt das, solange er an ist.
+Reset page	Seite zurücksetzen
+Restart. {}	Neu starten. {}
+Start	Start
+Extra	Extra
+Not on this level	Nicht in diesem Level
+Close the menu	Schließ das Menü
+No log	Kein Protokoll
+Saved to Downloads	In Downloads gespeichert
+Couldn't save	Speichern fehlgeschlagen
+No skill points or trophies while cheats are on	Keine Skill-Punkte oder Trophäen, solange Cheats an sind
+Bolts to add	Bolts hinzufügen: Anzahl
+Add bolts	Bolts hinzufügen
+Weapon	Waffe
+Add a level to it	Eine Stufe höher
+Max out every weapon	Alle Waffen auf Maximum
+Reset every weapon to level 1	Alle Waffen auf Stufe 1
+God mode	Gottmodus
+Teleport	Teleport
+Destination	Ziel
+Go there	Dorthin
+No weapons with levels yet	Noch keine Waffen mit Stufen
+Added	Hinzugefügt
+One level up	Eine Stufe höher
+No weapon picked	Keine Waffe gewählt
+Done	Fertig
+On the way	Unterwegs
+Looking	Suche läuft
+{} of {}	{} von {}
+Ready	Fertig
+Skipped	Übersprungen
+Play a while first	Spiel erst eine Weile
+Display at {} Hz	Bildschirm mit {} Hz
+60 fps can't be shown evenly at {} Hz: without G-Sync/FreeSync, motion judders.	60 fps laufen bei {} Hz nicht gleichmäßig: Ohne G-Sync/FreeSync ruckeln Bewegungen.
+Turn on G-Sync/FreeSync, or set the display to 60, 120 or 240 Hz {}.	Schalte G-Sync/FreeSync ein oder stelle den Bildschirm {} auf 60, 120 oder 240 Hz.
+in Windows display settings	in den Windows-Anzeigeeinstellungen
+in System Settings > Displays	unter Systemeinstellungen > Displays
+in the system display settings	in den Anzeigeeinstellungen des Systems
+Frame rate uneven?	Ungleichmäßige Bildrate?
+Even frame pacing, in Settings under Advanced, can even it out.	Gleichmäßige Bildfolge (Einstellungen > Erweitert) hilft.
+It can lower the frame rate when the GPU is busy.	Bei ausgelasteter GPU kann die Bildrate dadurch sinken.
