@@ -3,6 +3,9 @@
 //! it doesn't or a result left the block's range ([`run`]). Both give the SPU's words, so the
 //! kernels' code is the same for each.
 
+use std::array::from_fn;
+
+use super::fields::{from_uint, to_int, to_uint};
 use super::simd::{self, V};
 use super::spu_ops::{Loose, W, fcgt_ieee, fcgt_v, zip};
 use perihelion_runtime::spu::float::{self, Fpu};
@@ -30,6 +33,21 @@ pub fn ld(ls: *mut u8, a: u32) -> W {
 pub fn st(ls: *mut u8, a: u32, q: W) {
     // SAFETY: as in `ld`.
     unsafe { Ls::from_ptr(ls) }.set_q(a, Q(q));
+}
+
+/// The quadword at `a`, for code inside [`simd::wide!`].
+#[inline(always)]
+pub fn load(ls: *mut u8, a: u32) -> V {
+    Loose::ld(ls, a)
+}
+
+/// `x` as the quadword at `a`, for code inside [`simd::wide!`].
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+#[inline(always)]
+pub fn put(ls: *mut u8, a: u32, x: V) {
+    let a = (a & (LS_SIZE as u32 - 1) & !15) as usize;
+    // SAFETY: 16 bytes at a 16-aligned address under LS_SIZE in the store behind `ls`.
+    unsafe { simd::store(ls.add(a), simd::rev(x)) };
 }
 
 /// The SPU's ops on four lanes. `gt` is fcgt for the block's results and normal constants
@@ -78,7 +96,7 @@ macro_rules! run {
     ($fpu:expr, |$o:ident| $body:expr, else $exact:expr) => {{
         let fast = $crate::jobs::simd::truncates()
             .then(|| {
-                $crate::jobs::simd::wide(|| {
+                $crate::jobs::simd::wide!({
                     let $o = &mut $crate::jobs::spu_ops::Loose::new();
                     let r = $body;
                     $o.in_range().then_some(r)
@@ -196,7 +214,7 @@ impl Lanes for Fpu {
         super::spu_ops::fcgt(a, b)
     }
     fn sel(m: W, yes: W, no: W) -> W {
-        std::array::from_fn(|i| (yes[i] & m[i]) | (no[i] & !m[i]))
+        from_fn(|i| (yes[i] & m[i]) | (no[i] & !m[i]))
     }
     fn and(a: W, b: W) -> W {
         zip(a, b, |x, y| x & y)
@@ -227,102 +245,344 @@ impl Lanes for Fpu {
         ld(ls, a)
     }
     fn tr(q: [W; 4]) -> [W; 4] {
-        std::array::from_fn(|k| q.map(|w| w[k]))
+        from_fn(|k| q.map(|w| w[k]))
     }
 }
 
-impl Lanes for Loose {
-    type V = V;
-    #[inline(always)]
-    fn dup(x: u32) -> V {
-        simd::dup(x)
+/// Functions of an expression each, inlined wherever they are called.
+macro_rules! ops {
+    ($($(#[$at:meta])* $vis:vis fn $name:ident $(<const $n:ident: i32>)?($($arg:tt)*)
+        $(-> $to:ty)? = $body:expr;)*) => {$(
+        $(#[$at])*
+        #[inline(always)]
+        $vis fn $name $(<const $n: i32>)?($($arg)*) $(-> $to)? {
+            $body
+        }
+    )*};
+}
+
+/// [`Lanes`] on the host's vectors, for a type with the float ops.
+macro_rules! host_lanes {
+    ($block:ty) => {
+        impl Lanes for $block {
+            type V = V;
+            ops! {
+                fn dup(x: u32) -> V = simd::dup(x);
+                fn v(w: W) -> V = simd::v(w);
+                fn w(x: V) -> W = simd::w(x);
+                fn fa(&mut self, a: V, b: V) -> V = Self::fa(self, a, b);
+                fn fs(&mut self, a: V, b: V) -> V = Self::fs(self, a, b);
+                fn fm(&mut self, a: V, b: V) -> V = Self::fm(self, a, b);
+                fn fma(&mut self, a: V, b: V, c: V) -> V = Self::fma(self, a, b, c);
+                fn fnms(&mut self, a: V, b: V, c: V) -> V = Self::fnms(self, a, b, c);
+                fn gt(a: V, b: V) -> V = fcgt_ieee(a, b);
+                fn gt_spu(a: V, b: V) -> V = fcgt_v(a, b);
+                fn sel(m: V, yes: V, no: V) -> V = simd::sel(m, yes, no);
+                fn and(a: V, b: V) -> V = simd::and(a, b);
+                fn or(a: V, b: V) -> V = simd::or(a, b);
+                fn xor(a: V, b: V) -> V = simd::xor(a, b);
+                fn shr<const N: i32>(a: V) -> V = simd::shr::<N>(a);
+                fn flush(x: V) -> V = simd::flush(x);
+                fn recip(x: V) -> V = frest_fi(simd::flush(x));
+                fn rsqrt(x: V) -> V = frsqest_fi(simd::flush(x));
+                fn flat(x: V) -> V = simd::fzero(x);
+                fn need_zero(&mut self, m: V, x: V) = Self::need_zero(self, m, x);
+                fn tr(q: [V; 4]) -> [V; 4] = simd::transpose(q);
+            }
+            #[inline(always)]
+            #[allow(clippy::not_unsafe_ptr_arg_deref)]
+            fn ld(ls: *mut u8, a: u32) -> V {
+                let a = (a & (LS_SIZE as u32 - 1) & !15) as usize;
+                // SAFETY: 16 bytes at a 16-aligned address under LS_SIZE in the store behind `ls`.
+                simd::rev(unsafe { simd::load(ls.add(a)) })
+            }
+        }
+    };
+}
+host_lanes!(Loose);
+host_lanes!(Bare);
+
+/// [`Loose`] without its check, for work whose inputs show beforehand that nothing leaves the range
+/// ([`within!`]).
+pub struct Bare;
+
+impl Bare {
+    ops! {
+        fn fa(&mut self, a: V, b: V) -> V = simd::fadd(a, b);
+        fn fs(&mut self, a: V, b: V) -> V = simd::fsub(a, b);
+        fn fm(&mut self, a: V, b: V) -> V = simd::fmul(a, b);
+        fn fma(&mut self, a: V, b: V, c: V) -> V = simd::fmadd(a, b, c);
+        fn fnms(&mut self, a: V, b: V, c: V) -> V = simd::fnmadd(a, b, c);
+        /// It has no range to be out of: for reciprocals of numbers that may be 0, use [`Loose`].
+        fn need_zero(&mut self, _: V, _: V) = unreachable!("a block without a check");
     }
-    #[inline(always)]
-    fn v(w: W) -> V {
-        simd::v(w)
+}
+
+/// The size of the SPU float `x`, more than any limit for those past the host's range.
+pub fn size(x: u32) -> f64 {
+    let x = x & !SIGN;
+    if x >= f32::MAX.to_bits() {
+        f64::INFINITY
+    } else {
+        f64::from(f32::from_bits(x))
     }
-    #[inline(always)]
-    fn w(x: V) -> W {
-        simd::w(x)
+}
+
+/// The largest size of `all`.
+pub fn largest(all: &[u32]) -> f64 {
+    size(all.iter().fold(0, |most, x| most.max(x & !SIGN)))
+}
+
+/// Under the largest float by more than the roundings of a sum of bounds.
+pub const LIMIT: f64 = 1e38;
+
+/// `body` on a [`Bare`] block when `most`, a bound of every float op's result in it, is under
+/// [`LIMIT`] and the host truncates, or else on `fpu`'s exact ops.
+macro_rules! within {
+    ($fpu:expr, $most:expr, |$o:ident| $body:expr) => {{
+        if $crate::jobs::simd::truncates() && $most < $crate::jobs::lanes::LIMIT {
+            $crate::jobs::simd::wide!({
+                let $o = &mut $crate::jobs::lanes::Bare;
+                $body
+            })
+        } else {
+            let $o = &mut { $fpu };
+            $body
+        }
+    }};
+}
+pub(crate) use within;
+
+/// [`Cast::picked`]'s bytes for each `which`.
+static PICKED: [[[u8; 4]; 4]; 16] = {
+    let mut all = [[[0, 1, 2, 3]; 4]; 16];
+    let mut which = 0;
+    while which < 16 {
+        let (mut lane, mut n) = (0, 0);
+        while lane < 4 {
+            if which >> lane & 1 == 1 {
+                let at = 4 * lane as u8;
+                all[which][n] = [at, at + 1, at + 2, at + 3];
+                n += 1;
+            }
+            lane += 1;
+        }
+        which += 1;
     }
+    all
+};
+
+/// Floats made whole numbers and bytes.
+pub trait Cast: Lanes {
+    /// Four words of `from`, from `i` on.
     #[inline(always)]
-    fn fa(&mut self, a: V, b: V) -> V {
-        Self::fa(self, a, b)
+    fn of(from: &[u32], i: usize) -> Self::V {
+        Self::v(from[i..i + 4].try_into().unwrap())
     }
+    /// Puts `x` in `to`, from `i` on.
     #[inline(always)]
-    fn fs(&mut self, a: V, b: V) -> V {
-        Self::fs(self, a, b)
+    fn to(x: Self::V, to: &mut [u32], i: usize) {
+        to[i..i + 4].copy_from_slice(&Self::w(x));
     }
+    /// The four from `N` on of `a` and then `b`.
     #[inline(always)]
-    fn fm(&mut self, a: V, b: V) -> V {
-        Self::fm(self, a, b)
+    fn after<const N: i32>(a: Self::V, b: Self::V) -> Self::V {
+        let all = [Self::w(a), Self::w(b)];
+        Self::v(from_fn(|i| all.as_flattened()[i + N as usize]))
     }
+    /// Each word moved `N` bits to the left.
     #[inline(always)]
-    fn fma(&mut self, a: V, b: V, c: V) -> V {
-        Self::fma(self, a, b, c)
+    fn shl<const N: i32>(a: Self::V) -> Self::V {
+        Self::v(Self::w(a).map(|x| x << N))
     }
+    /// cflts by 0: cut to a signed word, the nearest when it doesn't fit.
+    fn whole(x: Self::V) -> Self::V;
+    /// cflts by 24, right in the highest byte.
+    fn parts(x: Self::V) -> Self::V;
+    /// cfltu by 31, and of that the highest byte.
+    fn high_byte(x: Self::V) -> Self::V;
+    /// cfltu by 32 and cuflt by 32: from 0 to just under 1, a multiple of 2^-32.
+    fn share(x: Self::V) -> Self::V;
+    /// `x`'s signs, and after each `with`'s bits a place down.
     #[inline(always)]
-    fn fnms(&mut self, a: V, b: V, c: V) -> V {
-        Self::fnms(self, a, b, c)
+    fn signs(x: Self::V, with: Self::V) -> Self::V {
+        Self::or(Self::and(x, Self::dup(SIGN)), Self::shr::<1>(with))
     }
+    /// The highest bytes of `a`'s words and then of `b`'s, the first in the lowest.
     #[inline(always)]
-    fn gt(a: V, b: V) -> V {
-        fcgt_ieee(a, b)
+    fn high_bytes(a: Self::V, b: Self::V) -> u64 {
+        let all = [Self::w(a), Self::w(b)];
+        u64::from_le_bytes(from_fn(|i| (all.as_flattened()[i] >> 24) as u8))
     }
+    /// The highest bytes of `a`'s words and of `b`'s, in turn.
     #[inline(always)]
-    fn gt_spu(a: V, b: V) -> V {
-        fcgt_v(a, b)
+    fn tops(a: [Self::V; 2], b: [Self::V; 2]) -> [u8; 16] {
+        let all = [a, b].map(|x| x.map(Self::w));
+        from_fn(|i| (all[i % 2].as_flattened()[i / 2] >> 24) as u8)
     }
+    /// The lanes whose bits are set in `which`, the first in the lowest, and then any.
     #[inline(always)]
-    fn sel(m: V, yes: V, no: V) -> V {
-        simd::sel(m, yes, no)
+    fn picked(x: Self::V, which: usize) -> Self::V {
+        let x = Self::w(x);
+        Self::v(PICKED[which & 15].map(|at| x[usize::from(at[0] / 4)]))
     }
+    /// `a`'s and `b`'s words in turn: the first two of each, and the last two.
     #[inline(always)]
-    fn and(a: V, b: V) -> V {
-        simd::and(a, b)
+    fn zip(a: Self::V, b: Self::V) -> [Self::V; 2] {
+        let (a, b) = (Self::w(a), Self::w(b));
+        [[a[0], b[0], a[1], b[1]], [a[2], b[2], a[3], b[3]]].map(Self::v)
     }
+    /// The first and third words of `a` and then of `b`, and the others.
     #[inline(always)]
-    fn or(a: V, b: V) -> V {
-        simd::or(a, b)
+    fn unzip(a: Self::V, b: Self::V) -> [Self::V; 2] {
+        let (a, b) = (Self::w(a), Self::w(b));
+        [[a[0], a[2], b[0], b[2]], [a[1], a[3], b[1], b[3]]].map(Self::v)
     }
-    #[inline(always)]
-    fn xor(a: V, b: V) -> V {
-        simd::xor(a, b)
+}
+
+impl Cast for Fpu {
+    fn whole(x: W) -> W {
+        x.map(|x| to_int(x, 0))
     }
-    #[inline(always)]
-    fn shr<const N: i32>(a: V) -> V {
-        simd::shr::<N>(a)
+    fn parts(x: W) -> W {
+        x.map(|x| to_int(x, 24))
     }
-    #[inline(always)]
-    fn flush(x: V) -> V {
-        simd::flush(x)
+    fn high_byte(x: W) -> W {
+        x.map(|x| to_uint(x, 31) >> 24)
     }
-    #[inline(always)]
-    fn recip(x: V) -> V {
-        frest_fi(simd::flush(x))
+    fn share(x: W) -> W {
+        // A 32-bit fraction, of which a float keeps the first 24 bits.
+        x.map(|x| (f32::from_bits(from_uint(to_uint(x, 32))) / 4_294_967_296.0).to_bits())
     }
-    #[inline(always)]
-    fn rsqrt(x: V) -> V {
-        frsqest_fi(simd::flush(x))
+}
+
+/// [`Cast`] for [`Bare`], whose results are never past the host's range, and may be -0.
+#[cfg(target_arch = "aarch64")]
+mod casts {
+    use super::{Bare, Cast, PICKED, V, simd};
+    use core::arch::aarch64::*;
+
+    // SAFETY (every unsafe block here): NEON is part of the aarch64 baseline, and the intrinsics
+    // touch no memory but an entry of `PICKED`, which is 16 bytes.
+
+    ops! {
+        fn f(x: V) -> float32x4_t = unsafe { vreinterpretq_f32_u32(x) };
+        /// The higher halves of `a`'s words and then of `b`'s.
+        fn halves(a: V, b: V) -> uint16x8_t =
+            unsafe { vuzp2q_u16(vreinterpretq_u16_u32(a), vreinterpretq_u16_u32(b)) };
     }
-    #[inline(always)]
-    fn flat(x: V) -> V {
-        simd::fzero(x)
+
+    impl Cast for Bare {
+        ops! {
+            fn after<const N: i32>(a: V, b: V) -> V = unsafe { vextq_u32::<N>(a, b) };
+            fn shl<const N: i32>(a: V) -> V = simd::shl::<N>(a);
+            fn whole(x: V) -> V = simd::to_i32(x);
+            fn parts(x: V) -> V = unsafe { vreinterpretq_u32_s32(vcvtq_n_s32_f32::<24>(f(x))) };
+            fn high_byte(x: V) -> V = simd::shr::<24>(unsafe { vcvtq_n_u32_f32::<31>(f(x)) });
+            fn share(x: V) -> V = unsafe {
+                vreinterpretq_u32_f32(vcvtq_n_f32_u32::<32>(vcvtq_n_u32_f32::<32>(f(x))))
+            };
+            fn signs(x: V, with: V) -> V = unsafe { vsriq_n_u32::<1>(x, with) };
+            fn high_bytes(a: V, b: V) -> u64 = unsafe {
+                vget_lane_u64::<0>(vreinterpret_u64_u8(vshrn_n_u16::<8>(halves(a, b))))
+            };
+            fn tops([a, b]: [V; 2], [c, d]: [V; 2]) -> [u8; 16] = unsafe {
+                core::mem::transmute(vsriq_n_u16::<8>(halves(c, d), halves(a, b)))
+            };
+            fn picked(x: V, which: usize) -> V = unsafe {
+                let at = vld1q_u8(PICKED[which & 15].as_ptr().cast());
+                vreinterpretq_u32_u8(vqtbl1q_u8(vreinterpretq_u8_u32(x), at))
+            };
+            fn zip(a: V, b: V) -> [V; 2] = unsafe { [vzip1q_u32(a, b), vzip2q_u32(a, b)] };
+            fn unzip(a: V, b: V) -> [V; 2] = unsafe { [vuzp1q_u32(a, b), vuzp2q_u32(a, b)] };
+        }
     }
+}
+
+/// [`Cast`] for [`Bare`], as above.
+#[cfg(not(target_arch = "aarch64"))]
+mod casts {
+    #[cfg(target_arch = "x86_64")]
+    use super::PICKED;
+    use super::{Bare, Cast, SIGN, V, simd};
+    #[cfg(target_arch = "x86_64")]
+    use core::arch::x86_64::*;
+
+    /// `x` cut to 0 and `top`: a float's words are in its order from 0 up.
     #[inline(always)]
-    fn need_zero(&mut self, m: V, x: V) {
-        Self::need_zero(self, m, x);
+    fn clamp(x: V, top: u32) -> V {
+        let x = simd::and(x, simd::gt_i(x, simd::dup(0)));
+        simd::sel(simd::gt_i(x, simd::dup(top)), simd::dup(top), x)
     }
-    #[inline(always)]
-    #[allow(clippy::not_unsafe_ptr_arg_deref)]
-    fn ld(ls: *mut u8, a: u32) -> V {
-        let a = (a & (LS_SIZE as u32 - 1) & !15) as usize;
-        // SAFETY: 16 bytes at a 16-aligned address under LS_SIZE in the store behind `ls`.
-        simd::rev(unsafe { simd::load(ls.add(a)) })
+
+    #[cfg(target_arch = "x86_64")]
+    ops! {
+        /// The higher halves of `a`'s words and then of `b`'s.
+        fn halves(a: V, b: V) -> V =
+            // SAFETY: as below.
+            unsafe { _mm_packs_epi32(_mm_srai_epi32::<16>(a), _mm_srai_epi32::<16>(b)) };
     }
+
+    /// `x` times `by`, cut to signed words.
     #[inline(always)]
-    fn tr(q: [V; 4]) -> [V; 4] {
-        simd::transpose(q)
+    fn times(x: V, by: f32) -> V {
+        simd::to_i32(simd::fmul(x, simd::dup(by.to_bits())))
+    }
+
+    impl Cast for Bare {
+        ops! {
+            fn shl<const N: i32>(a: V) -> V = simd::shl::<N>(a);
+            // The host gives the lowest word for all that don't fit.
+            fn whole(x: V) -> V =
+                simd::xor(simd::to_i32(x), simd::gt_i(x, simd::dup(2_147_483_520.0_f32.to_bits())));
+            fn high_byte(x: V) -> V = times(clamp(x, 0x3FFF_FFFF), 128.0);
+        }
+        #[inline(always)]
+        fn parts(x: V) -> V {
+            // The nearest to 128 and -128 that fit.
+            let sign = simd::and(x, simd::dup(SIGN));
+            let size = clamp(simd::xor(x, sign), 0x42FF_FFFF);
+            times(simd::or(size, sign), 16_777_216.0)
+        }
+        #[inline(always)]
+        fn share(x: V) -> V {
+            // From 2^-9 up all of a float's bits are multiples of 2^-32. Under it, adding 2^-9 cuts
+            // off those that aren't.
+            let least = simd::dup(0x3B00_0000);
+            let x = clamp(x, 0x3F7F_FFFF);
+            let cut = simd::fsub(simd::fadd(x, least), least);
+            simd::sel(simd::gt_i(least, x), cut, x)
+        }
+
+        // SAFETY (every unsafe block here): the start-up check asks for SSSE3 (`simd::wide!`), and
+        // the intrinsics touch no memory but an entry of `PICKED`, which is 16 bytes.
+        #[cfg(target_arch = "x86_64")]
+        ops! {
+            fn after<const N: i32>(a: V, b: V) -> V = match N {
+                1 => unsafe { _mm_alignr_epi8::<4>(b, a) },
+                2 => unsafe { _mm_alignr_epi8::<8>(b, a) },
+                _ => unsafe { _mm_alignr_epi8::<12>(b, a) },
+            };
+            fn high_bytes(a: V, b: V) -> u64 = unsafe {
+                let high = _mm_packs_epi32(_mm_srai_epi32::<24>(a), _mm_srai_epi32::<24>(b));
+                _mm_cvtsi128_si64(_mm_packs_epi16(high, high)).cast_unsigned()
+            };
+            fn tops([a, b]: [V; 2], [c, d]: [V; 2]) -> [u8; 16] = unsafe {
+                let high = _mm_set1_epi16(0xFF00_u16.cast_signed());
+                let others = _mm_and_si128(halves(c, d), high);
+                core::mem::transmute(_mm_or_si128(_mm_srli_epi16::<8>(halves(a, b)), others))
+            };
+            fn picked(x: V, which: usize) -> V = unsafe {
+                _mm_shuffle_epi8(x, _mm_loadu_si128(PICKED[which & 15].as_ptr().cast()))
+            };
+            fn zip(a: V, b: V) -> [V; 2] =
+                unsafe { [_mm_unpacklo_epi32(a, b), _mm_unpackhi_epi32(a, b)] };
+            fn unzip(a: V, b: V) -> [V; 2] = unsafe {
+                let (a, b) = (_mm_castsi128_ps(a), _mm_castsi128_ps(b));
+                let [odd, even] = [_mm_shuffle_ps::<0x88>(a, b), _mm_shuffle_ps::<0xDD>(a, b)];
+                [_mm_castps_si128(odd), _mm_castps_si128(even)]
+            };
+        }
     }
 }
 
@@ -411,9 +671,9 @@ mod tests {
                 g.next() & !0x7F80_0000,
                 g.next() | 0x7F80_0000,
             ];
-            let got = simd::wide(|| simd::w(frest_fi(simd::v(x))));
+            let got = simd::wide!(simd::w(frest_fi(simd::v(x))));
             assert_eq!(got, x.map(|y| float::fi(y, float::frest(y))), "{x:08X?}");
-            let got = simd::wide(|| simd::w(frsqest_fi(simd::v(x))));
+            let got = simd::wide!(simd::w(frsqest_fi(simd::v(x))));
             assert_eq!(got, x.map(|y| float::fi(y, float::frsqest(y))), "{x:08X?}");
         }
     }

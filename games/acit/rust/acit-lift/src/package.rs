@@ -153,11 +153,20 @@ pub fn perihelion(root: &Path, setup: &str) -> Result<PathBuf> {
 /// The runtime's documentation, which stays out of a kit.
 pub const RUNTIME_DOCS: &str = "ps3recomp/docs/";
 
+/// What a kit carries of Perihelion's checkout. The game's CMake can read nothing else of it.
+const PERIHELION_FILES: [&str; 5] = [
+    "ps3recomp",
+    "crates/compiler",
+    "Cargo.toml",
+    "Cargo.lock",
+    "LICENSE",
+];
+
 /// kit/source: the repository's build inputs and Perihelion's runtime, no game files.
 pub fn kit_source(repo: &Path, perihelion: &Path, kit: &Path) -> Result<()> {
     let n = tracked(
         repo,
-        &["games/acit"],
+        &["games/acit", "games/nexus", "games/tod", "games/qfb"],
         &[
             "games/acit/launcher/",
             "games/acit/assets/",
@@ -167,13 +176,7 @@ pub fn kit_source(repo: &Path, perihelion: &Path, kit: &Path) -> Result<()> {
     )?;
     let m = tracked(
         perihelion,
-        &[
-            "ps3recomp",
-            "crates/compiler",
-            "Cargo.toml",
-            "Cargo.lock",
-            "LICENSE",
-        ],
+        &PERIHELION_FILES,
         // No build reads the runtime's documentation, and some of it is other people's.
         &[RUNTIME_DOCS],
         &kit.join("source/games/acit/tools/perihelion"),
@@ -195,7 +198,7 @@ pub fn hle_table(perihelion: &Path, kit: &Path) -> Result<()> {
 }
 
 /// The acit-lift tools `aphelion build` runs (crates/launcher/src/build/kit.rs).
-pub const KIT_TOOLS: [&str; 7] = [
+pub const KIT_TOOLS: [&str; 8] = [
     "patch-lift",
     "lift-spu-jobs",
     "lift-stamp",
@@ -203,6 +206,8 @@ pub const KIT_TOOLS: [&str; 7] = [
     "check-lift-hooks",
     "lift-libsre",
     "android-build",
+    // The other games' lift.
+    "pipeline",
 ];
 
 /// Perihelion's own Markdown (`tools/perihelion/ps3recomp/docs/*.md`, such as PPU_RECOMP.md)
@@ -359,7 +364,7 @@ mod refuse_tests {
         };
         let (files, program) = (
             read("crates/game-prep/src/expected.rs"),
-            read("crates/game-files/src/eboot.rs"),
+            read("crates/game-files/src/update.rs") + &read("crates/games/src/lib.rs"),
         );
         for (name, hash) in UPDATE_FILES {
             let there = if name == "eboot.elf" {
@@ -422,5 +427,98 @@ mod refuse_tests {
         fs::write(docs.join("ppu_recomp_000.c"), "").unwrap();
         assert!(refuse_game_files(&d).is_err());
         fs::remove_dir_all(&d).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The Perihelion paths `cmake` names through `${PS3RECOMP_DIR}`, from the checkout's root.
+    fn perihelion_paths(cmake: &str) -> Vec<String> {
+        let code = cmake.lines().map(|l| l.split('#').next().unwrap_or(""));
+        code.flat_map(|l| l.split("${PS3RECOMP_DIR}/").skip(1))
+            .map(|rest| {
+                let end = rest.find(['"', ' ', ')', ';']).unwrap_or(rest.len());
+                let mut path = vec!["ps3recomp"];
+                for part in rest[..end].split('/') {
+                    if part == ".." {
+                        path.pop();
+                    } else {
+                        path.push(part);
+                    }
+                }
+                path.join("/")
+            })
+            .collect()
+    }
+
+    fn in_a_kit(path: &str) -> bool {
+        !path.starts_with(RUNTIME_DOCS)
+            && PERIHELION_FILES
+                .iter()
+                .any(|f| path == *f || path.starts_with(&format!("{f}/")))
+    }
+
+    /// A checkout has all of Perihelion, so only a kit's build would miss the file.
+    #[test]
+    fn cmake_reads_only_perihelion_files_a_kit_carries() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut named = 0;
+        for dir in [
+            "game",
+            "windows",
+            "linux",
+            "ios",
+            "android/app/src/main/cpp",
+        ] {
+            for e in fs::read_dir(root.join(dir)).unwrap().flatten() {
+                let file = e.path();
+                let name = e.file_name().to_string_lossy().into_owned();
+                if name != "CMakeLists.txt" && !name.ends_with(".cmake") {
+                    continue;
+                }
+                for path in perihelion_paths(&fs::read_to_string(&file).unwrap()) {
+                    assert!(
+                        in_a_kit(&path),
+                        "{} reads {path}, which no kit carries",
+                        file.display()
+                    );
+                    named += 1;
+                }
+            }
+        }
+        assert!(named > 5, "found only {named} paths");
+        // The line that broke every kit.
+        let bad = r#"file(STRINGS "${PS3RECOMP_DIR}/../crates/runtime/src/spu/mod.rs" x)"#;
+        assert_eq!(perihelion_paths(bad), ["crates/runtime/src/spu/mod.rs"]);
+        assert!(!in_a_kit("crates/runtime/src/spu/mod.rs"));
+    }
+
+    /// The feature lists of the game's own engines (`game-entry`) in a packager's source.
+    fn engine_features(source: &str) -> Vec<&str> {
+        source
+            .split('"')
+            .filter(|s| s.split(',').any(|f| f == "game-entry"))
+            .collect()
+    }
+
+    /// Without `glslang` the engine builds and links, but the Vulkan backend does not start. The
+    /// game's CMake adds it by itself; a kit's engines are built from these lists.
+    #[test]
+    fn every_engine_of_a_kit_translates_shaders() {
+        let translates = |list: &str| list.split(',').any(|f| f == "glslang");
+        for (name, source, engines) in [
+            ("package-pc.rs", include_str!("bin/package-pc.rs"), 4),
+            // One list for all of them.
+            ("package-macos.rs", include_str!("bin/package-macos.rs"), 1),
+        ] {
+            let lists = engine_features(source);
+            assert!(lists.len() >= engines, "{name}: found only {lists:?}");
+            for list in lists {
+                assert!(translates(list), "{name}: {list} has no glslang");
+            }
+        }
+        assert!(!translates("touch-sdl,game-entry,cpu-compat"));
     }
 }

@@ -12,7 +12,9 @@
 //! <files>/log.txt                        written only if <files>/debug exists
 //! ```
 
+pub mod busy;
 pub mod plan;
+pub mod power;
 
 #[cfg(target_os = "android")]
 pub mod log;
@@ -28,7 +30,8 @@ mod imp {
     use crate::boot::sys::elog;
     use std::ffi::{CStr, CString, c_char, c_int, c_void};
     use std::path::PathBuf;
-    use std::sync::{Mutex, OnceLock};
+    #[cfg(feature = "android-pgo-gen")]
+    use std::sync::OnceLock;
 
     unsafe extern "C" {
         fn SDL_SetHint(name: *const c_char, value: *const c_char) -> c_int;
@@ -84,64 +87,6 @@ mod imp {
             // SAFETY: the launch runs before the game's threads; the log pump reads no variables.
             unsafe { std::env::set_var(k, v) };
         }
-    }
-
-    /// The heat state for the `[perf]` line: Android's thermal status (0 none .. 6 shutdown, API
-    /// 30) and headroom (1.0 = throttling starts, API 31), through libandroid when it has them.
-    extern "C" fn perf_extra() -> *const c_char {
-        type Acquire = unsafe extern "C" fn() -> *mut c_void;
-        type Status = unsafe extern "C" fn(*mut c_void) -> c_int;
-        type Headroom = unsafe extern "C" fn(*mut c_void, c_int) -> f32;
-        struct Thermal {
-            mgr: usize,
-            status: Status,
-            headroom: Option<Headroom>,
-        }
-        static THERMAL: OnceLock<Option<Thermal>> = OnceLock::new();
-        static TEXT: Mutex<Option<CString>> = Mutex::new(None);
-        let t = THERMAL.get_or_init(|| {
-            // SAFETY: dlopen and dlsym by name; each found symbol has the NDK's signature.
-            unsafe {
-                let lib = libc::dlopen(c"libandroid.so".as_ptr(), libc::RTLD_NOW);
-                if lib.is_null() {
-                    return None;
-                }
-                let sym = |n: &CStr| libc::dlsym(lib, n.as_ptr());
-                let acquire = sym(c"AThermal_acquireManager");
-                let status = sym(c"AThermal_getCurrentThermalStatus");
-                let headroom = sym(c"AThermal_getThermalHeadroom");
-                if acquire.is_null() || status.is_null() {
-                    return None;
-                }
-                let mgr = std::mem::transmute::<*mut c_void, Acquire>(acquire)();
-                (!mgr.is_null()).then(|| Thermal {
-                    mgr: mgr as usize,
-                    status: std::mem::transmute::<*mut c_void, Status>(status),
-                    headroom: (!headroom.is_null())
-                        .then(|| std::mem::transmute::<*mut c_void, Headroom>(headroom)),
-                })
-            }
-        });
-        let mut text = TEXT
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let s = t.as_ref().map_or_else(String::new, |t| {
-            let mgr = t.mgr as *mut c_void;
-            // SAFETY: the manager from AThermal_acquireManager, kept for the process.
-            let (st, h) = unsafe { ((t.status)(mgr), t.headroom.map_or(-1.0, |f| f(mgr, 0))) };
-            if h >= 0.0 {
-                format!(" thermal_status={st} thermal_headroom={h:.2}")
-            } else {
-                format!(" thermal_status={st}")
-            }
-        });
-        // The text stays until the next call, which is the next [perf] line.
-        text.insert(CString::new(s).unwrap_or_default()).as_ptr()
-    }
-
-    /// The `[perf]` line's heat state, for the frame clock to register.
-    pub fn perf_extra_fn() -> unsafe extern "C" fn() -> *const c_char {
-        perf_extra
     }
 
     /// Profile-guided build, first stage (`APH_ANDROID_PGO=gen`): the counters to a file every
@@ -237,10 +182,9 @@ mod imp {
         let _ = std::fs::create_dir(base.join("settings"));
         default_env("APH_SETTINGS_FILE", base.join("settings/settings.txt"));
         default_env("APH_HLE_SPURS", "1");
-        default_env("PS3RECOMP_VK_GUEST_PROGRAMS", "1");
         default_env("PS3RECOMP_VK_WINDOW", "1");
         default_env("PS3RECOMP_VK_FULLSCREEN", "1");
-        default_env("PS3_TITLE", "Ratchet & Clank: A Crack in Time");
+        default_env("PS3_TITLE", crate::boot::game::BOOT.title);
         // Translated shaders and driver pipelines kept across runs (the first sight of new
         // scenery otherwise stalls the render thread for seconds), and what each pipeline's
         // shader text came from, so the launcher's Prepare shaders can regenerate it.
@@ -249,28 +193,14 @@ mod imp {
         default_env("RSX_PIPELINE_LIST", base.join("pipelinelist.bin"));
         default_env("RSX_PROGRAM_LIST", base.join("programlist.bin"));
 
-        // KEY=VALUE files, later ones winning: env.txt (old builds), the launcher's
-        // settings/settings.txt (the player's settings, the Windows settings.txt's names) and
-        // launch.env (what the launcher sets up for this run: mods, a game folder used in place).
-        for name in ["env.txt", "settings/settings.txt", "launch.env"] {
-            let Ok(text) = std::fs::read(base.join(name)) else {
-                continue;
-            };
-            for line in String::from_utf8_lossy(&text).lines() {
-                let Some((k, v)) = plan::setting(line) else {
-                    continue;
-                };
-                if k.is_empty() || k.contains('\0') || v.contains('\0') {
-                    continue;
-                }
-                // SAFETY: as in default_env.
-                unsafe { std::env::set_var(k, v) };
-                let mut shown = v.len().min(200);
-                while !v.is_char_boundary(shown) {
-                    shown -= 1;
-                }
-                elog!("[settings] {name}: {k}={}", &v[..shown]);
+        for (name, k, v) in plan::settings(|name| std::fs::read(base.join(name)).ok()) {
+            // SAFETY: as in default_env.
+            unsafe { std::env::set_var(&k, &v) };
+            let mut shown = v.len().min(200);
+            while !v.is_char_boundary(shown) {
+                shown -= 1;
             }
+            elog!("[settings] {name}: {k}={}", &v[..shown]);
         }
 
         threads::cpu_policy();

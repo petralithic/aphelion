@@ -1,6 +1,6 @@
 //! `[mem]` once a minute (Windows): what a long session holds. The process's private bytes,
 //! working set and OS handles (a host leak shows as a climb), the lines SPU reservations have
-//! marked for the PPU's locked store path (spu_coherency.c never unmarks them) with the rate of
+//! marked for the PPU's locked store path (`spu::coherency` never unmarks them) with the rate of
 //! writes into them, and the Vulkan image pool's live bytes against its blocks (fragmentation).
 
 use std::ffi::{c_uint, c_ulong};

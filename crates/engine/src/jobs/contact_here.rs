@@ -23,6 +23,7 @@ use perihelion_runtime::spu::ls::{LS_SIZE, Ls, Mfc, cmd};
 use perihelion_runtime::spu::private::mfc::{GETLLAR, PUTLLC};
 
 use super::broad_cmd::{self, LINE_EA, Lane};
+use super::fields::LockMfc;
 use super::narrow_cmd::{self, COMMAND, CONTROL, LINE, MIRROR, RESULT, Ran};
 use super::{GUARD, stop, window_clear};
 
@@ -414,10 +415,16 @@ impl<L: Lane, G: Guest> Mfc for Inside<'_, '_, L, G> {
     fn wait_all(&mut self, _: u32) {}
 }
 
-impl<L: Lane, G: Guest> Lane for Inside<'_, '_, L, G> {
-    fn atomic_status(&mut self) -> u32 {
+impl<L: Lane, G: Guest> LockMfc for Inside<'_, '_, L, G> {
+    fn atomic_stat(&mut self) -> u32 {
         self.status
     }
+    fn clock(&mut self) -> u32 {
+        self.lane.clock()
+    }
+}
+
+impl<L: Lane, G: Guest> Lane for Inside<'_, '_, L, G> {
     fn wait_for_line(&mut self) {
         unreachable!("nobody else changes the line");
     }
@@ -468,10 +475,15 @@ mod tests {
             }
             fn wait_all(&mut self, _: u32) {}
         }
-        impl Lane for Puts {
-            fn atomic_status(&mut self) -> u32 {
+        impl LockMfc for Puts {
+            fn atomic_stat(&mut self) -> u32 {
                 0
             }
+            fn clock(&mut self) -> u32 {
+                0
+            }
+        }
+        impl Lane for Puts {
             fn wait_for_line(&mut self) {}
         }
         const C: u32 = 0x205D_F780;

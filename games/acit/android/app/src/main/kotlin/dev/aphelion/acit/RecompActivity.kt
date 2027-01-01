@@ -27,6 +27,10 @@ class RecompActivity : SDLActivity() {
     private var safe: IntArray? = null
     private var cutouts = arrayOf(Rect(), Rect())
     private var previousDisplayModeId: Int? = null
+    /** The player lets the game pick the refresh rate. */
+    @Volatile private var screenIsOurs = false
+    /** The mode asked for last, 0 for none. */
+    @Volatile private var askedModeId = 0
 
     /** The game's program from the player's game file; null when it is inside this app. */
     private val program by lazy { GameProgram.library(this) }
@@ -83,7 +87,7 @@ class RecompActivity : SDLActivity() {
     /** The launcher's starting screen again over the still black game, until the game's first frame. */
     private fun coverUntilFirstFrame() {
         if (firstFrameShown) return   /* the activity made again while the game runs */
-        val cover = StartingView(this, "A Crack in Time", "Loading the game", intent.getStringExtra(EXTRA_NOTE))
+        val cover = StartingView(this, Store(this).game.name, "Loading the game", intent.getStringExtra(EXTRA_NOTE))
         addContentView(cover, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         cover.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
             override fun onPreDraw(): Boolean {
@@ -122,6 +126,9 @@ class RecompActivity : SDLActivity() {
             .putExtra(LauncherActivity.EXTRA_RELAUNCH_AFTER_PID, android.os.Process.myPid()))
         true
     } catch (_: RuntimeException) { false }
+
+    /** The battery for the game's log (crates/engine boot/android/power.rs calls this by name, from a thread of its own). */
+    fun powerNow(): String = PowerNow.read(this)
 
     private fun pushSafeInset(v: View) {
         val s = safe ?: return
@@ -179,6 +186,7 @@ class RecompActivity : SDLActivity() {
     private fun applyPreferredDisplayMode(store: Store) {
         val bestMode = DisplayPicker.parseBestMode(store.setting("APH_BEST_MODE", "0"))
         if (!bestMode && store.setting("APH_REFRESH", "max") == "system") return
+        screenIsOurs = true
         try {
             @Suppress("DEPRECATION")
             val d = (if (Build.VERSION.SDK_INT >= 30) display else windowManager.defaultDisplay) ?: return
@@ -190,6 +198,7 @@ class RecompActivity : SDLActivity() {
                 DisplayPicker.pickFastestAtCurrentSize(modes, cur)
             } ?: return
             if (previousDisplayModeId == null) previousDisplayModeId = cur.modeId
+            askedModeId = target.modeId
             window.attributes = window.attributes.apply { preferredDisplayModeId = target.modeId }
             Log.i(
                 "acit",
@@ -199,6 +208,33 @@ class RecompActivity : SDLActivity() {
         } catch (e: RuntimeException) {
             Log.w("acit", "display mode: $e")
         }
+    }
+
+    /**
+     * The game's frame rate changed (engine android_restart.rs, from the game's own thread): asks for the refresh rate
+     * that shows it evenly, unless the player keeps the screen as it is. Returns the rate the screen runs at now, 0
+     * when unknown; Android switches in its own time, so the game asks again.
+     */
+    fun fitScreen(cap: Int): Int = try {
+        @Suppress("DEPRECATION")
+        val d = if (Build.VERSION.SDK_INT >= 30) display else windowManager.defaultDisplay
+        if (d == null) 0 else {
+            val cur = DisplayPicker.modeInfoOf(d.mode)
+            if (screenIsOurs) {
+                val target = DisplayPicker.pickFitting(d.supportedModes.map { DisplayPicker.modeInfoOf(it) }, cur, cap)
+                if (target.modeId != askedModeId && (askedModeId != 0 || target.modeId != cur.modeId)) {
+                    askedModeId = target.modeId
+                    runOnUiThread {
+                        if (previousDisplayModeId == null) previousDisplayModeId = cur.modeId
+                        window.attributes = window.attributes.apply { preferredDisplayModeId = target.modeId }
+                        Log.i("acit", "display mode: asked for ${target.refreshRate} Hz to fit frame rate $cap")
+                    }
+                }
+            }
+            Math.round(cur.refreshRate)
+        }
+    } catch (e: RuntimeException) {
+        Log.w("acit", "display mode: $e"); 0
     }
 
     private fun restoreDisplayMode() {
@@ -241,6 +277,8 @@ class RecompActivity : SDLActivity() {
 
     override fun onStop() {
         companion?.stop()
+        /* the player may not come back: what is left to sync goes from the launcher's process */
+        if (!intent.getBooleanExtra(EXTRA_PREPARE, false)) SyncJob.ask(this)
         super.onStop()
     }
 

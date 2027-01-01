@@ -13,7 +13,7 @@ use crate::{Result, invalid};
 pub const MAX_BYTES: u64 = 512 << 20;
 /// USA BCUS98124 update 1.20's program, the one the lift is built from (the only version
 /// Aphelion plays).
-pub const KNOWN_SHA256: &str = "dd304912f85cb9afc344f4a0d4e071d05a08b2af8de216d458b26060417549ad";
+pub const KNOWN_SHA256: &str = aphelion_games::ACIT.program_sha256;
 
 /// Copies `source` into a pending file in `directory`, checks it and returns it with its SHA-256
 /// (lowercase hex). The pending file is removed if anything fails.

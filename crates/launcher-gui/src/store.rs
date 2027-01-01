@@ -6,6 +6,8 @@
 //!   Aphelion.app / .exe  the launcher (profile.rs)
 //!   launcher.ini              the launcher's own options
 //!   builds/v65/               ACIT (+ README.txt, version.txt) per installed build
+//!   builds/vNN-u120/local.txt one of our own, put in by `local-build` (src/bin); local-builds/
+//!                             has its copy and the backups
 //!   builds/release.txt        the release last installed through the launcher
 //!   .update/                  a release being downloaded and unpacked; removed after
 //!   data/settings.txt         game settings: NAME=value; the in-game menu and the launcher
@@ -14,11 +16,17 @@
 //!   data/cache/               shader and pipeline caches
 //!   data/log.txt              the last session's log; earlier ones in data/logs/
 //!   data/sync/                save sync's pairing; saves it replaced in data/save-backups/
+//!   data/EBOOT.elf            the disc's program, opened (one beside its EBOOT.BIN works too)
+//!   data/dev_hdd1/            the game's own cache, unless it is in game/
+//!   data/levels-checked.txt   the levels already checked in a folder of the player's
 //!   data/update/              update 1.20 (PARAM.SFO, USRDIR, EBOOT.elf)
 //!   data/libsre.prx           the firmware library `aphelion build` lifts with the game
-//!   game/                     the game, when it was copied in (else GAME= points at it)
+//!   game/                     the game, when it was copied in (else GAME= points at a folder of
+//!                             the player's, which is only read)
 //!   mods/<id>/mod.json        mods: files/ mirrors the game folder (PS3_GAME/USRDIR/...)
 //!   backups/                  save backups, one per Play
+//!   nexus/, tod/, qfb/        another game's data, game, builds, mods and backups, from when
+//!                             its files are first added
 //! ```
 
 use crate::profile::GameProfile;
@@ -179,8 +187,13 @@ impl Store {
     pub fn game_copy(&self) -> PathBuf {
         self.root.join("game")
     }
-    pub fn pending_elf(&self) -> PathBuf {
+    /// The disc's program, opened: ours, never put into the player's folder.
+    pub fn own_elf(&self) -> PathBuf {
         self.data().join("EBOOT.elf")
+    }
+    /// The levels checked in a folder that is the player's.
+    pub fn level_record(&self) -> PathBuf {
+        self.data().join("levels-checked.txt")
     }
     pub fn update_dir(&self) -> PathBuf {
         self.data().join("update")

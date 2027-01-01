@@ -1,6 +1,6 @@
 # Aphelion 1.0
 
-These notes cover all of 1.0. What changed since: [1.0.1](RELEASE-NOTES-1.0.1.md), [1.0.2](RELEASE-NOTES-1.0.2.md), [1.0.4](RELEASE-NOTES-1.0.4.md).
+These notes cover all of 1.0. What changed since: [1.0.1](RELEASE-NOTES-1.0.1.md), [1.0.2](RELEASE-NOTES-1.0.2.md), [1.0.4](RELEASE-NOTES-1.0.4.md), [1.1.0](RELEASE-NOTES-1.1.0.md).
 
 Aphelion plays Ratchet & Clank Future: A Crack in Time (USA, BCUS98124, update 1.20) as a native game on macOS, Windows, Linux, Android and iPhone or iPad. It's built on Perihelion, a static recompiler for PlayStation 3 games: the launcher turns your own copy of the game into a program for your computer, so the release contains no game code or data and no PlayStation keys. While setting up it downloads update 1.20 from Sony's servers, and reads the keys that update and one system file on your disc need from the public source code of the emulator RPCS3 on GitHub. Setup is in [INSTALL.md](INSTALL.md).
 

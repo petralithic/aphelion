@@ -1,6 +1,7 @@
 //! How much of the world and of each view an emitter covers: the second table's functions at 20
 //! (one particle, or the emitter's box), 40 (up to eight particles) and 44 (up to eight lines).
 
+use crate::jobs::simd::map;
 use perihelion_runtime::spu::Q;
 use perihelion_runtime::spu::float::Fpu;
 use perihelion_runtime::spu::ls::Ls;
@@ -44,7 +45,7 @@ fn around<L: Lanes>(o: &mut L, state: [W; 6], scale: W, m: [W; 4]) -> (W, W) {
     let m = m.map(L::v);
     let [px, py, pz, _] = words::<L>(o.fm(L::v(place), L::v(scale)));
     let place = by(o, [px, py, pz, ONE], m);
-    let [x, y, z] = [x, y, z].map(|v| by(o, v, m));
+    let [x, y, z] = map!([x, y, z], |v| by(o, v, m));
     let c = centre.map(L::dup);
     let v = o.fm(x, c[0]);
     let v = o.fma(y, c[1], v);
@@ -54,8 +55,8 @@ fn around<L: Lanes>(o: &mut L, state: [W; 6], scale: W, m: [W; 4]) -> (W, W) {
     let (x, y, z) = (o.fm(x, h[0]), o.fm(y, h[1]), o.fm(z, h[2]));
     let (more, less) = (o.fa(v, x), o.fs(v, x));
     let sides = [o.fa(more, y), o.fs(more, y), o.fs(less, y), o.fa(less, y)];
-    let up = sides.map(|s| o.fa(s, z));
-    let down = sides.map(|s| o.fs(s, z));
+    let up = map!(sides, |s| o.fa(s, z));
+    let down = map!(sides, |s| o.fs(s, z));
     let (mut low, mut high) = (up[0], up[0]);
     for x in [down[0], up[1], down[1], up[3], down[3], up[2], down[2]] {
         low = L::sel(L::gt_spu(low, x), x, low);
@@ -350,7 +351,7 @@ fn group_on_screen<L: Lanes>(
                 let out = by(o, signed, sprite);
                 let out = o.fm(out, by_this);
                 let out = by(o, L::w(out), camera);
-                let [top, bottom] = ends.map(|at| {
+                let [top, bottom] = map!(ends, |at| {
                     let at = o.fs(at, corner);
                     let at = by(o, L::w(at), camera);
                     shown(o, at, out, v.near)
@@ -511,7 +512,7 @@ fn lines_on_screen<L: Lanes>(
     for (size, i) in g.living() {
         let out = by(o, [size ^ SIGN, size, SIGN, 0], sprite);
         let out = by(o, L::w(out), camera);
-        let [a, b] = [g.places, others].map(|at| {
+        let [a, b] = map!([g.places, others], |at| {
             let at = by(o, ls.q(at.wrapping_add(16 * i)).0, world);
             let at = o.fs(at, corner);
             by(o, L::w(at), camera)
@@ -529,7 +530,7 @@ fn lines_on_screen<L: Lanes>(
         } else {
             close
         };
-        let [near_box, far_box] = [close, far].map(|at| {
+        let [near_box, far_box] = map!([close, far], |at| {
             let by = L::recip(depth(at));
             let (more, less) = (o.fa(at, out), o.fs(at, out));
             [o.fm(less, by), o.fm(more, by)].map(L::flush)

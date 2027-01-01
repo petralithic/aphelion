@@ -99,7 +99,90 @@ pub(super) const NATIVE_JOBS: &[([u8; 4], &str, u32, &str)] = &[
         0xD9C0,
         "aph_particles",
     ),
+    // physics, main
+    (
+        [0x43, 0x3D, 0x36, 0x02],
+        "b9690bbadb35f173836d7283470b571c22338e48d7d6645e29e80e7d5f199f6d",
+        0xB288,
+        "aph_physics",
+    ),
+    // moving parts, main
+    (
+        [0x43, 0xBA, 0xE6, 0x02],
+        "7c2a79292f59ba289ba5701b1db4b6f9875e577a8ed9130c9dc7762d89a26a77",
+        0x1380,
+        "aph_joints",
+    ),
+    // dust in the air, main
+    (
+        [0x43, 0x9E, 0x4A, 0x02],
+        "e9a7a8c7d45ce3bef466ee101b68f1b238629da75af430b90fa1b3c243f01c73",
+        0xE50,
+        "aph_dust",
+    ),
+    // animation, main
+    (
+        [0x42, 0xA6, 0xE0, 0x02],
+        "e2371e9679eee84497d218b399ac03e1c617f59ab756366f4291f9f78925b4f5",
+        0x3078,
+        "aph_skeleton",
+    ),
+    // cloth and other loose parts, main
+    (
+        [0x43, 0x7E, 0x50, 0x02],
+        "72d07df5132f9d55fcdd631f8e51d4f56cf1d365a10d3ca0ced3f9a7253e7806",
+        0x3778,
+        "aph_cloth",
+    ),
+    // blended shapes and moving textures, main
+    (
+        [0x43, 0x46, 0xCE, 0x02],
+        "1e07e53bb3de0ca15c59c1c41ef8f0bd22d96ee9d229003aa0329297654203ad",
+        0x1DC8,
+        "aph_shapes",
+    ),
+    // effects with programs of their own, main
+    (
+        [0x43, 0x1A, 0xFA, 0x02],
+        "c07b53fae8a436a4d6ff067b3b46cdb3d2c7a2591e1415ccc57bdbfd57497a2f",
+        0x1E8,
+        "aph_effects",
+    ),
+    // which ragdolls and objects physics works out together, main
+    (
+        [0x43, 0xF5, 0xDC, 0x02],
+        "4acd09326680c1b541d414ceab6a1941bfa390935b30b7da2e57f3b5ff3218fc",
+        0x5610,
+        "aph_groups",
+    ),
+    // which way the things that walk go, main
+    (
+        [0x43, 0x72, 0xFE, 0x02],
+        "ffc6791ed4c6aa941921ee30860a61d66c729dc05d793546f3f16c9531ea4a42",
+        0x4B58,
+        "aph_walkers",
+    ),
+    // the sea, main
+    (
+        [0x42, 0x06, 0x14, 0x02],
+        "b4cc93c68f98d909148fccb4e0a9affea91ba4ad5d87d0f48d6c300fbdcf4bcc",
+        0x1_1E78,
+        "aph_sea",
+    ),
 ];
+
+/// The same for the game's SPU programs that are ELF images: the start of their lift's folder, their
+/// number among [`ELF_OVERLAYS`], the SHA-256 of their code, the function and the kernel.
+pub(super) const NATIVE_IMAGES: &[(&str, usize, &str, u32, &str)] = &[
+    // the sound's voices, up to eight (nextsynth)
+    ("spu_0001_at_", 0, NEXTSYNTH, 0x83F8, "aph_voices"),
+    // its last step
+    ("spu_0001_at_", 0, NEXTSYNTH, 0x8960, "aph_output"),
+    // the reverb, but for how it is started and saved (lr1)
+    ("spu_0002_at_", 1, REVERB, 0xC3E0, "aph_reverb"),
+];
+const NEXTSYNTH: &str = "3777cc31da011b1e23080376466a7278ea576bd96d01c509988d45541cd78571";
+const REVERB: &str = "d1b9e6c64da6744c633ee529371c6b503ab88d994df9aaeb259f35d81675eeba";
 
 /// The kernels of [`NATIVE_JOBS`] that can leave the rest of a run to the lifted code: any other
 /// answer from `<kernel>_batch` is the address where that goes on. It is a jump, not a call: the
@@ -253,6 +336,12 @@ pub(super) fn patch_native_loop(
     acit_lift::write(path, &out)
 }
 
+/// The same for the game's SPU programs that are ELF images, by the start of their lift's folder.
+pub(super) const RECORDED_IMAGES: &[(&str, u32, u32)] = &[
+    ("spu_0001_at_", 0x4080, 26), // the sound's voices (nextsynth), the whole job
+    ("spu_0002_at_", 0x4080, 27), // its reverb (lr1), the whole job
+];
+
 /// Job functions the replay recorder can capture (`APH_RECORD`, crates/engine/src/record.rs):
 /// the first word of the job's GUID header, the function and the recorder's job number
 /// (`aphelion_engine::replay::Job`), and whether the run goes on through the function's tail
@@ -292,6 +381,27 @@ pub(super) const RECORDED: &[([u8; 4], u32, u32, bool)] = &[
     ([0x43, 0x15, 0x0E, 0x02], 0x15A8, 14, true),
     // Particles (job_B68E80), the whole job: crt0 jumps to the main function 0xD9C0 once.
     ([0x43, 0x60, 0xB2, 0x02], 0xD9C0, 15, true),
+    // Physics (job_B39700), the whole job: the main function 0xB288.
+    ([0x43, 0x3D, 0x36, 0x02], 0xB288, 16, true),
+    // Moving parts (job_B87D00), the whole job: crt0 jumps to the main function 0x1380 once.
+    ([0x43, 0xBA, 0xE6, 0x02], 0x1380, 17, true),
+    // Dust in the air (job_B5E400), the whole job: crt0 jumps to the main function 0xE50 once.
+    ([0x43, 0x9E, 0x4A, 0x02], 0xE50, 18, true),
+    // Animation (job_BB3980), the whole job: crt0 jumps to the main function 0x3078 once.
+    ([0x42, 0xA6, 0xE0, 0x02], 0x3078, 19, true),
+    // Cloth (job_B55980), the whole job: crt0 jumps to the main function 0x3778 once.
+    ([0x43, 0x7E, 0x50, 0x02], 0x3778, 20, true),
+    // Shapes (job_BAEB80), the whole job: crt0 jumps to the main function 0x1DC8 once.
+    ([0x43, 0x46, 0xCE, 0x02], 0x1DC8, 21, true),
+    // Effects with programs of their own (job_BA9700), the whole job: crt0 calls the main function
+    // 0x1E8 once.
+    ([0x43, 0x1A, 0xFA, 0x02], 0x1E8, 22, true),
+    // Physics groups (job_B25480), the whole job: crt0 jumps to the main function 0x5610 once.
+    ([0x43, 0xF5, 0xDC, 0x02], 0x5610, 23, true),
+    // Which way things walk (job_B18180), the whole job: crt0 jumps to 0x4B58 once.
+    ([0x43, 0x72, 0xFE, 0x02], 0x4B58, 24, true),
+    // The sea (job_B04E80), the whole job: crt0 jumps to the main function 0x11E78 once.
+    ([0x42, 0x06, 0x14, 0x02], 0x11E78, 25, true),
 ];
 
 /// Wrap a lifted job function so the replay recorder sees each run: its entry state, every
@@ -365,15 +475,27 @@ pub(super) fn patch_native_batch(path: &Path, job: &str, entry: u32, kernel: &st
     ]
     .join(eol)
         + eol;
-    if !acit_lift::contains(&text, old.as_bytes()) {
+    // A function with no other way in has its body right there: it moves to a function of its own.
+    let whole = !acit_lift::contains(&text, old.as_bytes());
+    let taken = acit_lift::contains(&text, format!("{kernel}_batch(").as_bytes());
+    let end = format!("{eol}}}{eol}");
+    let body = find(&text, head.as_bytes(), 0)
+        .and_then(|s| Some((s, find(&text, end.as_bytes(), s)? + end.len())));
+    let Some((start, stop)) = body.filter(|_| !taken) else {
         return Err(format!(
             "{job}: function 0x{entry:X} has changed: review patch_native_batch"
         ));
-    }
+    };
+    let lifted = format!("{job}_spu_lifted_{entry:08X}");
+    let run = if whole {
+        format!("    {lifted}(ctx);")
+    } else {
+        format!("    {job}_spu_region_{entry:08X}(ctx, 0x{entry:X}u);")
+    };
     let new = [
         format!("extern int {kernel}_batch(void*, uint8_t*, uint32_t*, uint32_t);"),
         format!("extern void {kernel}_check(void*, const uint8_t*, const uint32_t*);"),
-        head,
+        head.clone(),
         "    /* Aphelion: this function runs in Rust (crates/engine/src/bridge.rs). */".to_string(),
         format!(
             "    const int aph = {kernel}_batch(ctx, SPU_LS_BASE(ctx), ctx->gpr[0]._u32, ctx->int_enable);"
@@ -387,7 +509,7 @@ pub(super) fn patch_native_batch(path: &Path, job: &str, entry: u32, kernel: &st
         } else {
             String::new()
         } + "    const uint32_t aph_ret = ctx->gpr[0]._u32[0];",
-        format!("    {job}_spu_region_{entry:08X}(ctx, 0x{entry:X}u);"),
+        run,
         // A body that goes on in another region has only got as far as the jump: run the rest
         // before comparing.
         "    if (aph == 2) {".to_string(),
@@ -398,10 +520,22 @@ pub(super) fn patch_native_batch(path: &Path, job: &str, entry: u32, kernel: &st
     ]
     .join(eol)
         + eol;
-    acit_lift::write(
-        path,
-        &acit_lift::replace_first(&text, old.as_bytes(), new.as_bytes()),
-    )
+    if !whole {
+        return acit_lift::write(
+            path,
+            &acit_lift::replace_first(&text, old.as_bytes(), new.as_bytes()),
+        );
+    }
+    let head_end = start + head.len();
+    let own = format!("static void {lifted}(spu_context* SPU_RESTRICT ctx) {{");
+    let parts = [
+        &text[..start],
+        own.as_bytes(),
+        &text[head_end..stop],
+        new.as_bytes(),
+        &text[stop..],
+    ];
+    acit_lift::write(path, &parts.concat())
 }
 
 /// A whole lifted leaf function in Rust, entered at its wrapper: the first word of the job's
@@ -475,7 +609,7 @@ pub(super) const NATIVE_SUB_FUNCS: &[SubFunc<'static>] = &[
         0x10D30,
         0x10E80,
         "aph_narrow_tris",
-        "ffe4234e9916d3b2bcd8da6314cd289e5562503ccf01369a18d8857c3a2f74a5",
+        "154b6216a0ac6493334027a7eb22f3d8fde66d88c91ecfe290d1ccf6f6299823",
     ),
     // The capsule-against-triangle test, whole (0x11190 through 0x114F8; its end 0x11450 is the
     // next entry's kernel, which this one calls). Listed before that entry, which changes 0x11450.
@@ -484,7 +618,7 @@ pub(super) const NATIVE_SUB_FUNCS: &[SubFunc<'static>] = &[
         0x11190,
         0x114F8,
         "aph_narrow_tri",
-        "04fbaa2e37892630c763feffda2de5eefa0cd413b44df3f68bcd329817192b14",
+        "84867d92d15cf23a8b28ba64912f71f0206c2f1fe1d8cc5eeccbc733518e0db3",
     ),
     // The capsule test's end: three of those calls, the axis check and the return (0x11450,
     // its epilogue 0x11418).
@@ -493,7 +627,7 @@ pub(super) const NATIVE_SUB_FUNCS: &[SubFunc<'static>] = &[
         0x11450,
         0x11418,
         "aph_narrow_capsule",
-        "9b84307d6373c5006af0e77ae25960284bd260505df49f27680636f13ca1cd43",
+        "c20eb2930947e0f3c715e325930a7e0d0d3edf0ed4768e89c3852d7c53425610",
     ),
     // A moving sphere's path against a sphere (0x12C70 through 0x12E10).
     (
@@ -501,7 +635,7 @@ pub(super) const NATIVE_SUB_FUNCS: &[SubFunc<'static>] = &[
         0x12C70,
         0x12E10,
         "aph_narrow_sphere",
-        "ce3bd7d54fe56b2ab91614caca8ed6fd96a095dbd24a7d1ec67ba230a316c2b0",
+        "3f7a15b4e997ac4d0422fa3ba2f82087663abe8476002da9f9acf07c49248de7",
     ),
     // The path against a box, whole (0x13410 through 0x13BC8): its corners run the entry above's
     // test and its edges 0x12E40's, in the kernel.
@@ -510,7 +644,7 @@ pub(super) const NATIVE_SUB_FUNCS: &[SubFunc<'static>] = &[
         0x13410,
         0x13BC8,
         "aph_narrow_box",
-        "1c635de74b1bcfd26ca1ae2bd20bac624c8f7bebbe1b8b86d17f96a713ffaf8b",
+        "e0cda532e88e24b277ee042eb5d801d2e6101b0197802b1b82a4ebe4f3f4baa4",
     ),
     // A capsule against a box, whole (0x12B00 through 0x12D78; the kernel also does its call of
     // 0x11E38, which nothing else calls).
@@ -519,7 +653,7 @@ pub(super) const NATIVE_SUB_FUNCS: &[SubFunc<'static>] = &[
         0x12B00,
         0x12D78,
         "aph_narrow_obb",
-        "4c1fd2706df5363e2a4229b4f46b9c5d07c7b13c3c8ad990886e5a0908a1ab64",
+        "34ebd4302387ecd318bae071573c849007b01ffae1d3d586a5b89a0d9b94c0ef",
     ),
     // The moving sphere against triangles, whole (0x10D30 through 0x11DC4).
     (
@@ -527,7 +661,7 @@ pub(super) const NATIVE_SUB_FUNCS: &[SubFunc<'static>] = &[
         0x10D30,
         0x11DC4,
         "aph_narrow_path",
-        "512270a6958bc265b376ab4a1e0c697bcebf1a4b96be8d31fd56020dd9494fe2",
+        "e31f3a62cdaacf205a9545a00f54a1eec297ac06054748e284aa2a7a4a6253ae",
     ),
 ];
 

@@ -68,7 +68,8 @@ fn plist() -> String {
     <key>LSMinimumSystemVersion</key><string>{MACOS_MIN}</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.games</string>
     <key>NSHighResolutionCapable</key><true/>
-    <key>NSLocalNetworkUsageDescription</key><string>Aphelion looks for your other devices on this network when you pair them for save sync.</string>
+    <key>NSDesktopFolderUsageDescription</key><string>Aphelion puts the shortcut you asked for on your desktop.</string>
+    <key>NSLocalNetworkUsageDescription</key><string>Aphelion looks for your other devices on this network to keep your saves the same on them.</string>
     <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
     <key>NSHumanReadableCopyright</key><string>GNU GPL, version 3 or later</string>
 </dict>

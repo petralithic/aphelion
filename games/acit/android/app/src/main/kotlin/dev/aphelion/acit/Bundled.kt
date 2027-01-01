@@ -20,10 +20,10 @@ internal object Bundled {
 
     /** Puts in place what is missing. Quick when nothing is; call on a worker thread. */
     @Synchronized
-    fun install(assets: AssetManager, store: Store, known: String = EbootFile.KNOWN_SHA256) {
+    fun install(assets: AssetManager, store: Store, known: String? = null) {
         try {
             if (!store.updateInstalled()) open(assets, SFO)?.use { update(it, store) }
-            if (!store.eboot().exists()) open(assets, PROGRAM)?.use { program(it, store.privateEboot(), known) }
+            if (!store.eboot().exists()) open(assets, PROGRAM)?.use { program(it, store.privateEboot(), known ?: EbootFile.wanted(store.game)) }
         } catch (e: IOException) { android.util.Log.w("acit", "the update in the app was not used: $e") }
     }
 

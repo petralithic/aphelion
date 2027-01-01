@@ -18,9 +18,11 @@ internal enum class Step(val title: String) {
 
         /**
          * The steps to show, in order. [get]: the app can get the update itself, so that comes first, as one step for
-         * the update and its program; the program is a step of its own only when just that is missing.
+         * the update and its program; the program is a step of its own only when just that is missing. [updates]: the
+         * game needs one; without, its program is the disc's.
          */
-        fun order(public: Boolean, get: Boolean, bad: Set<Step>): List<Step> = when {
+        fun order(public: Boolean, get: Boolean, bad: Set<Step>, updates: Boolean = true): List<Step> = when {
+            !updates -> (if (public) PUBLIC else listOf(GAME)) + listOf(PROGRAM)
             get -> listOf(UPDATE) + (if (PROGRAM in bad && UPDATE !in bad) listOf(PROGRAM) else emptyList()) + (if (public) PUBLIC else listOf(GAME))
             !public -> OWN
             /* The game file brings the update: asked for on its own only when a file here came without it. */
@@ -50,22 +52,22 @@ internal class Facts(val problems: Map<Step, Problem>, val found: Map<Step, Stri
             val bad = LinkedHashMap<Step, Problem>(); val found = HashMap<Step, String>()
             val wanted = GameProgram.wanted(c.assets)
             if (wanted != null) {
-                val folder = GameProgram.folder(c.filesDir)
+                val folder = GameProgram.folder(c.filesDir, store.game)
                 val p = GameProgram.problem(folder, wanted)
                 if (p != null) bad[Step.FILE] = Problem(p.ifEmpty { "Not added yet." }, p.isNotEmpty())
                 else found[Step.FILE] = "Made by Aphelion " + (GameProgram.version(folder) ?: "")
             }
             val data = store.gameDataStatus()
             if (data != "ok") bad[Step.GAME] = Problem(data, data != Store.NO_GAME)
-            else found[Step.GAME] = "The USA disc" + if (store.gameRoot() != store.base) ", used from " + store.gameRoot().path else ""
+            else found[Step.GAME] = (if (store.game.region == "USA") "The USA disc" else "The ${store.game.region} disc") + if (store.gameRoot() != store.base) ", used from " + store.gameRoot().path else ""
             val updated = store.updateInstalled() || (data == "ok" && try { store.adoptMergedUpdate() } catch (_: IOException) { false })
             if (updated) found[Step.UPDATE] = "Added" else bad[Step.UPDATE] = Problem("Not added yet.", false)
             val elf = store.eboot()
-            val why = if (!elf.exists()) "Not added yet." else try { EbootFile.validate(elf); if (EbootFile.isKnown(elf)) null else Store.EBOOT_NOT_120 } catch (e: IOException) { Store.ebootInvalid(e.message) }
+            val why = if (!elf.exists()) "Not added yet." else try { EbootFile.validate(elf); if (EbootFile.isKnown(elf, store.game)) null else if (store.game.update == null) Store.EBOOT_NOT_THE_DISCS else Store.EBOOT_NOT_120 } catch (e: IOException) { Store.ebootInvalid(e.message) }
             if (why == null) found[Step.PROGRAM] = "Added" else bad[Step.PROGRAM] = Problem(why, elf.exists())
             if (bad.isEmpty()) GameCheck.cached(c, store.gameRoot(), elf, store.update()).let { if (it.known() && !it.complete()) bad[Step.GAME] = Problem(it.line(), true) }
             if (Step.UPDATE !in bad && Step.PROGRAM !in bad) GetUpdate.tidy(c)
-            val steps = Step.order(wanted != null, GetUpdate.available, bad.keys)
+            val steps = Step.order(wanted != null, GetUpdate.available, bad.keys, store.game.update != null)
             bad.keys.retainAll(steps.toSet())
             val saved = store.saveSlots().maxOfOrNull { File(it, "GAME.SAV").lastModified() } ?: 0L
             return Facts(bad, found, saved, store.enabledMods().size, SaveSync.enabled(store), steps)
@@ -87,14 +89,14 @@ internal class Facts(val problems: Map<Step, Problem>, val found: Map<Step, Stri
 }
 
 /** The steps this app has while nothing is added. */
-internal fun LauncherActivity.steps() = Step.order(GameProgram.wanted(assets) != null, GetUpdate.available, Step.entries.toSet())
+internal fun LauncherActivity.steps() = Step.order(GameProgram.wanted(assets) != null, GetUpdate.available, Step.entries.toSet(), store.game.update != null)
 
 /** "ok", or what stands between the player and Play: the game first, then the public app's game file. */
 internal fun LauncherActivity.playStatus(): String {
     val game = store.gameStatus()
     val wanted = GameProgram.wanted(assets)
     if (game != "ok" || wanted == null) return game
-    return GameProgram.problem(GameProgram.folder(filesDir), wanted)?.ifEmpty { GameProgram.NOT_ADDED } ?: "ok"
+    return GameProgram.problem(GameProgram.folder(filesDir, store.game), wanted)?.ifEmpty { GameProgram.NOT_ADDED } ?: "ok"
 }
 
 internal fun LauncherActivity.lastPlayFile() = File(store.base, ".last_play")
@@ -111,8 +113,8 @@ internal fun day(t: Long, now: Long = System.currentTimeMillis()): String {
 }
 
 /** What Home shows for [f]. */
-internal fun homeState(f: Facts, running: Boolean, sync: SyncGate.State?, oddLevels: Int = 0, now: Long = System.currentTimeMillis()): HomeState {
-    val name = "A Crack in Time"
+internal fun homeState(f: Facts, game: GamesTable.Game, running: Boolean, sync: SyncGate.State?, oddLevels: Int = 0, now: Long = System.currentTimeMillis()): HomeState {
+    val name = game.name
     if (running) return HomeState("Carry on", 1f, name, listOf("The game is still running."))
     val step = f.next
     if (step != null) {
@@ -123,11 +125,15 @@ internal fun homeState(f: Facts, running: Boolean, sync: SyncGate.State?, oddLev
             if (p.wrong) p.said else null)
     }
     val lines = ArrayList<String>()
-    lines.add("Update 1.20" + if (f.mods == 0) "" else if (f.mods == 1) ", 1 mod on" else ", ${f.mods} mods on")
+    val mods = if (f.mods == 0) null else if (f.mods == 1) "1 mod on" else "${f.mods} mods on"
+    listOfNotNull(game.update?.let { "Update " + it.appVer.removePrefix("0") }, mods).joinToString(", ").let { if (it.isNotEmpty()) lines.add(it) }
     if (f.lastSave > 0) lines.add("Last saved " + day(f.lastSave, now))
     if (f.paired) when (sync) {
-        SyncGate.State.SYNCED -> lines.add("Saves are in step with your other device.")
-        SyncGate.State.MISSED -> lines.add("Your other device is off or out of reach.")
+        SyncGate.State.SYNCED -> lines.add("You have the latest saves from your other device.")
+        SyncGate.State.MISSED -> lines.add("Your other device can't be reached, so its latest save may not be here.")
+        SyncGate.State.CLOUD -> lines.add("You have the latest saves from your cloud copy. Your other device can't be reached.")
+        SyncGate.State.NO_CLOUD -> lines.add("Your cloud copy can't be reached, so your latest save may not be here.")
+        null -> lines.add("Looking for newer saves...")
         else -> {}
     }
     if (oddLevels > 0) lines.add((if (oddLevels == 1) "One level file isn't" else "$oddLevels level files aren't") + " the disc's. Settings, Game files says which.")
@@ -163,7 +169,7 @@ private fun LauncherActivity.getAhead() {
 }
 
 internal fun LauncherActivity.drawHome(f: Facts) {
-    val state = homeState(f, gameRunning(), sync.state, levels.odd?.size ?: 0)
+    val state = homeState(f, store.game, gameRunning(), sync.state, levels.odd?.size ?: 0)
     val was = homeShown
     if (atHome && was != null && was.same(state) && wide() == builtWide && root.childCount > 0) return
     val onSun = !atHome || (currentFocus is HomeView.Sun || currentFocus == null)
@@ -171,7 +177,7 @@ internal fun LauncherActivity.drawHome(f: Facts) {
     atHome = true; homeShown = state
     redraw = Runnable { homeShown = null; showHome() }
     padScreen = null
-    val v = HomeView(this, state, { homeSun() }, listOf("Settings" to { showSettings() }, "Saves" to { showSaves() }, "Help" to { showHelp() }))
+    val v = HomeView(this, state, { homeSun() }, listOfNotNull(if (Games.offered(this).size > 1) "Games" to { showGames() } else null, "Settings" to { showSettings() }, "Saves" to { showSaves() }, "Help" to { showHelp() }))
     v.frame = { intArrayOf(root.width, root.height, root.paddingLeft, root.paddingTop) }
     show(v, false, same)
     if (onSun) v.sun.requestFocus()

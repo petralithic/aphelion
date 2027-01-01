@@ -5,6 +5,99 @@ import android.view.WindowManager
 import android.widget.TextView
 import java.io.File
 
+/** The other devices' saves; a device that was just paired gets the ones here. */
+internal fun fetchAndSend(store: Store): String {
+    val before = SaveSync.paired(store).mapTo(HashSet()) { it.id }
+    val said = SaveSync.fetchNow(store)
+    val new = SaveSync.paired(store).filter { it.id !in before }
+    if (new.isNotEmpty()) { SaveSync.pushNow(store); justPaired = new.joinToString(" and ") { it.name } }
+    return said
+}
+
+/** The devices a [fetchAndSend] paired, until the player has been told. */
+@Volatile private var justPaired: String? = null
+
+/** The devices the player was asked about since the app started: once is enough. */
+private val askedAbout = HashSet<String>()
+
+/** Looks for the player's other devices and their saves while the launcher is open. */
+internal fun LauncherActivity.lookForDevices() {
+    if (SaveSync.enabled(store) || SaveSync.pairsItself(store)) sync.ahead()
+}
+
+/** Save sync has an answer: Home shows it, and the player hears of a new device or is asked about one. */
+internal fun LauncherActivity.syncSaid(s: SyncGate.State) {
+    if (gone()) return
+    val free = resumed && modal == null && starting == null && !busy
+    val new = justPaired
+    val asks = sync.asks
+    if (free && new != null) {
+        justPaired = null
+        dialog("Your saves now sync with $new", "You can carry on on either device. If that isn't your device, remove it.", arrayOf("OK", "See devices"), arrayOf(null, Runnable { showDevices() }))
+    } else if (free && s == SyncGate.State.ASKS && asks != null && askedAbout.add(asks.first)) {
+        val answer = { yes: Boolean -> Runnable { Thread { sync.alone { SaveSync.answer(store, asks.first, yes) }; sync.anew() }.start() } }
+        dialog("Is ${asks.second} yours?", "It is on this network and has saves of its own. If you say yes on both devices, their saves are put together and stay the same on both.",
+            arrayOf("Yes, it's mine", "No", "Later"), arrayOf(answer(true), answer(false), null))
+    } else if (free && atHome) facts?.let { drawHome(it) }
+    if (s == SyncGate.State.OFF && resumed) lookForDevices()
+}
+
+/** The paired devices, and whether new ones pair by themselves. */
+internal fun LauncherActivity.showDevices() {
+    val paired = SaveSync.paired(store)
+    val itself = SaveSync.pairsItself(store)
+    val labels = ArrayList<String>(); val acts = ArrayList<Runnable?>()
+    for (d in paired) { labels.add("Remove " + d.name); acts.add(Runnable { removeDevice(d) }) }
+    labels.add(if (itself) "Stop pairing by itself" else "Pair by itself on this network")
+    acts.add(Runnable { changeDevices { SaveSync.pairItself(store, !itself) } })
+    labels.add("Pair with a code"); acts.add(Runnable { pairDevice() })
+    labels.add("Close"); acts.add(null)
+    dialog("Paired devices", (if (paired.isEmpty()) "None yet. " else "") +
+        if (itself) "Devices with Aphelion open on the same network pair by themselves. When both have saves, both ask first."
+        else "New devices pair only with a code. Devices you have paired still sync.",
+        labels.toTypedArray(), acts.toTypedArray(), labels.size - 1)
+}
+
+private fun LauncherActivity.removeDevice(d: SaveSync.Device) =
+    dialog("Remove ${d.name}?", "Your saves stop syncing with it. The saves on both devices stay as they are.",
+        arrayOf("Keep it", "Remove it"), arrayOf(null, Runnable { changeDevices { SaveSync.remove(store, d.id) } }))
+
+/** The copy in the player's own cloud storage: a file of an app such as Google Drive. */
+private fun LauncherActivity.showCloudCopy() {
+    val doc = SaveSync.cloudDocument(store)
+    if (doc != null) {
+        dialog("Cloud copy", "Your saves are also kept in " + PickedDocument.name(this, doc) + ". A device that uses the same file has your latest saves even when the others are off.",
+            arrayOf("OK", "Stop using it"), arrayOf(null, Runnable { changeCloudCopy(null) }))
+        return
+    }
+    val pick = { action: String, req: Int ->
+        val i = Intent(action).addCategory(Intent.CATEGORY_OPENABLE).setType(if (req == REQ_CLOUD_NEW) "application/octet-stream" else "*/*")
+        if (req == REQ_CLOUD_NEW) i.putExtra(Intent.EXTRA_TITLE, CloudCopy.NAME)
+        try { startActivityForResult(i, req) } catch (_: android.content.ActivityNotFoundException) { toast("Cloud copy", "This device has no file picker.") }
+    }
+    dialog("Cloud copy", "Keep your saves in a file in your own Google Drive or other storage, so a device has the latest even when the others are off. If another device already made \"" + CloudCopy.NAME + "\", choose that file. Otherwise make a new one.",
+        arrayOf("Choose the file", "Make a new one", "Cancel"),
+        arrayOf(Runnable { pick(Intent.ACTION_OPEN_DOCUMENT, REQ_CLOUD) }, Runnable { pick(Intent.ACTION_CREATE_DOCUMENT, REQ_CLOUD_NEW) }, null))
+}
+
+/** Uses the document from now on, or none, and syncs with it. */
+internal fun LauncherActivity.changeCloudCopy(uri: android.net.Uri?) = withDocument("Cloud copy", { showSaves() }) {
+    val error = sync.alone { SaveSync.keepInCloud(store, uri) }
+    when {
+        error.isNotEmpty() -> "That didn't work: " + error.removePrefix("error: ") + "."
+        uri == null -> "Your saves aren't copied there any more. The file stays where it is."
+        else -> { val said = sync.alone { syncBothWays() }; if (said.startsWith("Already")) "Your saves are in it." else said }
+    }
+}
+
+/** Changes something about the paired devices with the sync store closed, then shows them again. */
+private fun LauncherActivity.changeDevices(work: () -> String) {
+    Thread {
+        val error = sync.alone(work)
+        ui.post { if (!gone()) { if (error.isEmpty()) { showSaves(); showDevices() } else toast("Paired devices", error.removePrefix("error: ")) } }
+    }.start()
+}
+
 /** Sync now: the other devices' saves in, then ours out. */
 internal fun LauncherActivity.syncBothWays(): String {
     val asked = SaveSync.fetchNow(store)
@@ -12,6 +105,7 @@ internal fun LauncherActivity.syncBothWays(): String {
     val missed = asked.startsWith("missed")
     return when {
         asked.startsWith("error") -> "Save sync didn't work: " + asked.removePrefix("error: ")
+        asked == "missed 0" -> (moved + "\n\nYour cloud copy can't be reached. It is tried again after you play.").trim()
         missed && moved.isEmpty() -> "Your other device is off or out of reach. Open Aphelion on it and try again."
         missed -> moved + "\n\nA paired device is off or out of reach: it gets these the next time both are on."
         else -> moved.ifEmpty { "Already in step." }
@@ -93,8 +187,10 @@ internal fun LauncherActivity.showSaves() {
     val bk = store.backupList()
     infoLine(info, "Backups", if (bk.isEmpty()) "One is made each time you press Play." else "The last " + bk.size + " are kept. The newest is from " + day(bk.last().lastModified()).removePrefix("on ") + ". One is made each time you press Play.", Look.MIST)
     if (SaveSync.enabled(store)) when (sync.state) {
-        SyncGate.State.SYNCED -> infoLine(info, "Other devices", "In step.", Look.MIST)
+        SyncGate.State.SYNCED -> infoLine(info, "Other devices", "You have the latest saves.", Look.MIST)
         SyncGate.State.MISSED -> infoLine(info, "Other devices", "Off or out of reach. Saves sync the next time both are on.", Look.MIST)
+        SyncGate.State.CLOUD -> infoLine(info, "Other devices", "You have the latest saves from your cloud copy. Another device can't be reached.", Look.MIST)
+        SyncGate.State.NO_CLOUD -> infoLine(info, "Cloud copy", "Out of reach. It is tried again after you play.", Look.MIST)
         else -> {}
     }
     col.addView(button("Export", "All of them, to a .zip where you like") {
@@ -113,7 +209,12 @@ internal fun LauncherActivity.showSaves() {
         }.start()
     })
     if (bk.isNotEmpty()) col.addView(button("Restore", "Go back to an earlier backup") { chooseBackup() })
-    col.addView(button("Pair a device", if (SaveSync.enabled(store)) "Add one more device to keep in step" else "Play on two devices with the same saves") { pairDevice() })
+    if (slots.isNotEmpty()) col.addView(button("Delete saves", "Choose which. A copy is kept.") { if (!busy) showDeleteSaves(SaveSync.savesHere(store)) })
+    val replaced = SaveSync.replacedSaves(store)
+    if (replaced.isNotEmpty()) col.addView(button("Undo a sync", "Go back to a save that was replaced or deleted") { chooseReplaced(replaced) })
+    col.addView(button("Paired devices", SaveSync.paired(store).joinToString { it.name }.ifEmpty { "Play on two devices with the same saves" }) { showDevices() })
+    val doc = SaveSync.cloudDocument(store)
+    col.addView(button("Cloud copy", if (doc == null) "Your saves, even when your other devices are off" else PickedDocument.name(this, doc)) { showCloudCopy() })
     if (SaveSync.enabled(store)) col.addView(button("Sync now", "Bring in the other device's saves and send yours") {
         if (busy || !canChangeGameFiles()) return@button
         busy = true
@@ -143,4 +244,85 @@ internal fun LauncherActivity.chooseBackup() {
         }
     }
     dialog("Restore which one?", "Your saves now are backed up first, so you can come back to them.", names, acts)
+}
+
+private fun played(minutes: Int) = if (minutes < 0) "" else "%d:%02d played".format(minutes / 60, minutes % 60)
+
+/** A save in one line: its slot, place, play time and day. */
+internal fun saveLine(s: SaveSync.Save) =
+    listOf("Slot " + s.slot, s.place, played(s.minutes), day(s.savedAt)).filter { it.isNotBlank() }.joinToString(", ")
+
+/** All but the save made last. */
+internal fun allButTheNewest(all: List<SaveSync.Save>): Set<String> {
+    val newest = all.maxByOrNull { it.savedAt }?.name
+    return all.map { it.name }.filterTo(LinkedHashSet()) { it != newest }
+}
+
+/** Chooses among [all] the saves to delete; those in [marked] are chosen. */
+internal fun LauncherActivity.showDeleteSaves(all: List<SaveSync.Save>, marked: Set<String> = emptySet()) {
+    val s = screen(null, "Delete saves") { showSaves() }
+    redraw = Runnable { showDeleteSaves(all, marked) }
+    val info = s[0]; val col = s[1]
+    infoLine(info, "What happens", "The saves you choose are deleted here" + (if (SaveSync.enabled(store)) " and on your paired devices" else "") + ". A save that is played on after that stays.")
+    infoLine(info, "Changed your mind?", "A copy of each is kept: Saves, Undo a sync.", Look.MIST)
+    val rest = allButTheNewest(all)
+    if (rest.isNotEmpty()) {
+        val on = marked == rest
+        col.addView(button("All but the newest", if (rest.size == 1) "Chooses 1 save" else "Chooses ${rest.size} saves") { showDeleteSaves(all, if (on) emptySet() else rest) }.apply { chosen = on })
+    }
+    for (one in all) {
+        val on = one.name in marked
+        val about = listOf(played(one.minutes), day(one.savedAt)).filter { it.isNotBlank() }.joinToString(", ")
+        col.addView(button(listOf("Slot " + one.slot, one.place).filter { it.isNotBlank() }.joinToString(", "), about) {
+            showDeleteSaves(all, if (on) marked - one.name else marked + one.name)
+        }.apply { chosen = on; value = if (on) "Delete" else "Keep"; testId = "save_" + one.slot })
+    }
+    val go = all.filter { it.name in marked }
+    col.addView(button(if (go.size == 1) "Delete 1 save" else "Delete ${go.size} saves", if (go.isEmpty()) "Choose at least one" else null) { askToDelete(go) }.apply { testId = "delete"; isEnabled = go.isNotEmpty() })
+    focusFirst(col)
+}
+
+private fun LauncherActivity.askToDelete(go: List<SaveSync.Save>) {
+    if (busy || !canChangeGameFiles()) return
+    dialog(if (go.size == 1) "Delete this save?" else "Delete these ${go.size} saves?",
+        go.joinToString("\n") { saveLine(it) } + "\n\n" + (if (SaveSync.enabled(store)) "They go on your paired devices too. " else "") + "Your saves are backed up first.",
+        arrayOf("Keep them", "Delete"), arrayOf(null, Runnable { deleteSaves(go) }))
+}
+
+private fun LauncherActivity.deleteSaves(go: List<SaveSync.Save>) {
+    if (busy || !canChangeGameFiles()) return
+    busy = true
+    Thread {
+        val error = try { store.backupSaves("before-delete"); sync.alone { SaveSync.delete(store, go) } }
+                    catch (e: Exception) { "error: the backup didn't work, so nothing was deleted. " + e.message }
+        ui.post {
+            busy = false
+            if (!gone()) { showSaves(); toast("Saves", if (error.isEmpty()) (if (go.size == 1) "Deleted." else "${go.size} saves deleted.") + " Undo a sync brings them back." else "That didn't work: " + error.removePrefix("error: ") + ".") }
+        }
+        /* The devices that are on hear of it now, the others with the next sync. */
+        if (error.isEmpty()) sync.alone { SaveSync.pushNow(store) }
+    }.start()
+}
+
+/** The saves that syncs replaced: puts the chosen one back. */
+private fun LauncherActivity.chooseReplaced(all: List<SaveSync.Replaced>) {
+    if (busy || !canChangeGameFiles()) return
+    val names = all.map { r ->
+        listOf("Slot " + r.slot, r.place, played(r.minutes), day(r.savedAt), if (r.deleted) "deleted" else "")
+            .filter { it.isNotBlank() }.joinToString(", ")
+    } + "Cancel"
+    val acts = all.map { r ->
+        Runnable {
+            if (busy || !canChangeGameFiles()) return@Runnable
+            busy = true
+            Thread {
+                val error = sync.alone { SaveSync.putBack(store, r) }
+                ui.post {
+                    busy = false
+                    if (!gone()) { showSaves(); toast("Saves", if (error.isEmpty()) "That save is back in slot ${r.slot}. If another was there, it is in this list now." else "That didn't work: " + error.removePrefix("error: ") + ".") }
+                }
+            }.start()
+        }
+    } + null
+    dialog("Go back to which save?", "It takes the place of the save in its slot, here and on your other devices.", names.toTypedArray(), acts.toTypedArray())
 }

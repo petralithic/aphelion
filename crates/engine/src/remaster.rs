@@ -492,7 +492,8 @@ pub fn aph_remaster_frame(toc: u32) {
         crate::wind::install();
         crate::menu_rows::install();
     });
-    crate::thermal::frame_end(crate::ffi::start_cap() == crate::fps_cap::AUTO);
+    crate::limit::frame_end();
+    crate::thermal::frame_end(crate::limit::cap());
     crate::lights::frame_end(toc);
     crate::sunprobe::frame_end();
     crate::shaders::frame_end();

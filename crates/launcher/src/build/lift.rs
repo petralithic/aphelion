@@ -10,6 +10,7 @@ use super::exec;
 use super::kit::Kit;
 use super::progress::Progress;
 use super::{Error, Result};
+use aphelion_games::Game;
 use perihelion_compiler::ppu::{find_functions, lift as ppu_lift};
 use perihelion_compiler::tools;
 use std::env;
@@ -159,6 +160,48 @@ fn prune(
         }
     }
     Ok(())
+}
+
+/// Another game than A Crack in Time, by its own description: the pipeline's lift, whole.
+pub fn run_game(
+    kit: &Kit,
+    game: &Game,
+    elf: &Path,
+    out: &Path,
+    jobs: Option<usize>,
+    relift: bool,
+    progress: &mut Progress,
+) -> Result<Lifted> {
+    fs::create_dir_all(out).map_err(|e| Error::io(out, &e))?;
+    let mut c = tool(kit, "pipeline");
+    c.arg("--game")
+        .arg(kit.game(game))
+        .arg("--tools")
+        .arg(&kit.tools)
+        .arg("--out")
+        .arg(out)
+        .arg(elf);
+    for k in ["LIBSRE", "APH_GAME_PROFILE", "CMAKE_BUILD_PARALLEL_LEVEL"] {
+        c.env_remove(k);
+    }
+    match jobs {
+        Some(n) => c.env("JOBS", n.to_string()),
+        None => c.env_remove("JOBS"),
+    };
+    if relift {
+        c.env("APH_RELIFT", "1");
+    }
+    exec::logged("pipeline", &mut c, progress)?;
+    progress.percent(100.0);
+    Ok(Lifted {
+        profile: super::profile(game),
+        elf: elf.to_path_buf(),
+        out: out.to_path_buf(),
+        recomp: out.join("recomp"),
+        spu: out.join("spu"),
+        prx: out.join("prx"),
+        host: out.join("host"),
+    })
 }
 
 #[allow(clippy::too_many_lines, reason = "the pipeline's lift, step by step")]

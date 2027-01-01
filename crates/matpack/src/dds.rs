@@ -222,18 +222,36 @@ pub fn write(
         }
     }
     dds.data = data;
-    let Some(z) = store.zstd else {
-        let mut f = std::io::BufWriter::new(
-            std::fs::File::create(path).map_err(|e| format!("{}: {e}", path.display()))?,
-        );
-        return dds.write(&mut f).map_err(|e| e.to_string());
-    };
+    let mut zst = path.as_os_str().to_owned();
+    zst.push(".zst");
+    let zst = std::path::PathBuf::from(zst);
     let mut raw = Vec::new();
     dds.write(&mut raw).map_err(|e| e.to_string())?;
-    let packed = zstd::encode_all(raw.as_slice(), z).map_err(|e| e.to_string())?;
-    let mut out = path.as_os_str().to_owned();
-    out.push(".zst");
-    std::fs::write(&out, packed).map_err(|e| format!("{}: {e}", path.display()))
+    let (dest, other, bytes) = match store.zstd {
+        Some(z) => {
+            let packed = zstd::encode_all(raw.as_slice(), z).map_err(|e| e.to_string())?;
+            (zst.as_path(), path, packed)
+        }
+        None => (path, zst.as_path(), raw),
+    };
+    // Written beside and renamed over, so a failed write leaves the key's old file in place.
+    let mut tmp = dest.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = std::path::PathBuf::from(tmp);
+    std::fs::write(&tmp, bytes)
+        .and_then(|()| std::fs::rename(&tmp, dest))
+        .map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            format!("{}: {e}", dest.display())
+        })?;
+    // One form per key: a `.dds` and a `.dds.zst` both read as `<key>.dds`, and the pack would
+    // keep whichever the directory listed last, so the other goes once this one is written.
+    if let Err(e) = std::fs::remove_file(other)
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        return Err(format!("{}: {e}", other.display()));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -297,6 +315,34 @@ mod tests {
         assert_eq!(dds.get_num_mipmap_levels(), 4);
         // BC7 is 16 bytes a block: 8x4 is 2 blocks, 4x2, 2x1 and 1x1 one each.
         assert_eq!(dds.data.len(), 16 * 5);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn writing_one_form_removes_the_other() {
+        let d = std::env::temp_dir().join(format!("aph-matpack-forms-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let (p, z) = (d.join("k.dds"), d.join("k.dds.zst"));
+        let px = [90u8, 160, 30, 255].repeat(16);
+        let w = |zstd| {
+            write(
+                &p,
+                &px,
+                4,
+                4,
+                Kind::Colour,
+                Store {
+                    zstd,
+                    ..Store::default()
+                },
+            )
+        };
+        w(None).unwrap();
+        assert!(p.exists() && !z.exists());
+        w(Some(3)).unwrap();
+        assert!(!p.exists() && z.exists());
+        w(None).unwrap();
+        assert!(p.exists() && !z.exists());
         std::fs::remove_dir_all(&d).unwrap();
     }
 

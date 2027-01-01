@@ -16,6 +16,8 @@ use std::path::{Path, PathBuf};
 use ::zip::result::ZipError;
 use ::zip::{CompressionMethod, ZipArchive};
 
+use aphelion_games::{ACIT, Game};
+
 use crate::{Error, Progress, Result, game_import, invalid, update};
 
 /// What a zip holds.
@@ -232,15 +234,15 @@ impl<R: Read + Seek> GameZip<R> {
         Ok(true)
     }
 
-    /// Checks the zip's game before anything is copied: BCUS98124 with plain headers for a disc,
+    /// Checks the zip's game before anything is copied: `game` with plain headers for a disc,
     /// update 1.20's `PARAM.SFO` for an update.
-    pub fn inspect(&mut self) -> Result<()> {
+    pub fn inspect(&mut self, game: &Game) -> Result<()> {
         match self.layout {
             Layout::Disc => {
                 let paths: Vec<String> = self.files.iter().map(|f| f.path.clone()).collect();
                 let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
                 let mut head = |p: &str, n: usize| self.head(p, n);
-                if game_import::check_game("zip", &paths, &mut head)? {
+                if game_import::check_game("zip", game, &paths, &mut head)? {
                     Ok(())
                 } else {
                     Err(invalid(
@@ -335,6 +337,7 @@ impl<R: Read + Seek> GameZip<R> {
 /// removes it.
 pub fn stage<R: Read + Seek>(
     zip: &mut GameZip<R>,
+    game: &Game,
     base: &Path,
     options: &game_import::StageOptions<'_>,
     progress: &mut dyn Progress,
@@ -344,7 +347,7 @@ pub fn stage<R: Read + Seek>(
             "This zip holds update 1.20, not the disc's game; add it as the update.",
         ));
     }
-    zip.inspect()?;
+    zip.inspect(game)?;
     let total = zip.total_bytes();
     let files = zip.files.len();
     game_import::staged(base, total, files, options, |stage| {
@@ -365,7 +368,7 @@ pub fn stage_update<R: Read + Seek>(
             "This zip holds the disc's game, not update 1.20; import it as the game.",
         ));
     }
-    zip.inspect()?;
+    zip.inspect(&ACIT)?;
     let total = zip.total_bytes();
     if total > free_bytes.saturating_sub(256 << 20) {
         return Err(invalid(
@@ -472,11 +475,17 @@ mod tests {
         let base = tmp(name);
         let mut zip = GameZip::open(build(files))?;
         let mut calls = 0;
-        let (stage, done) = stage(&mut zip, &base, &room(), &mut |_: &str, d: u64, t: u64| {
-            assert!(d <= t);
-            calls += 1;
-            true
-        })?;
+        let (stage, done) = stage(
+            &mut zip,
+            &ACIT,
+            &base,
+            &room(),
+            &mut |_: &str, d: u64, t: u64| {
+                assert!(d <= t);
+                calls += 1;
+                true
+            },
+        )?;
         assert_eq!(done, zip.total_bytes());
         assert!(calls > 0);
         game_import::commit(&base, &stage)?;
@@ -580,7 +589,7 @@ mod tests {
         let mut files = game("");
         files[0].1 = sfo(&[("TITLE_ID", "BCES00726")]);
         let mut zip = GameZip::open(build(&files)).unwrap();
-        let e = stage(&mut zip, &base, &room(), &mut |_: &str, _, _| true)
+        let e = stage(&mut zip, &ACIT, &base, &room(), &mut |_: &str, _, _| true)
             .unwrap_err()
             .to_string();
         assert!(e.contains("BCES00726"), "{e}");
@@ -594,9 +603,13 @@ mod tests {
         fs::create_dir_all(base.join("PS3_GAME")).unwrap();
         fs::write(base.join("PS3_GAME/old"), b"1").unwrap();
         let mut zip = GameZip::open(build(&game("BCUS98124/"))).unwrap();
-        let e = stage(&mut zip, &base, &room(), &mut |_: &str, d: u64, _| {
-            d < 100_000
-        });
+        let e = stage(
+            &mut zip,
+            &ACIT,
+            &base,
+            &room(),
+            &mut |_: &str, d: u64, _| d < 100_000,
+        );
         assert!(matches!(e, Err(Error::Cancelled)));
         let left: Vec<_> = fs::read_dir(&base)
             .unwrap()
@@ -622,9 +635,13 @@ mod tests {
         let mut zip = GameZip::open(build(&files)).unwrap();
         assert_eq!(zip.layout(), Layout::Update);
         assert!(
-            stage(&mut zip, &tmp("upd-disc"), &room(), &mut |_: &str, _, _| {
-                true
-            })
+            stage(
+                &mut zip,
+                &ACIT,
+                &tmp("upd-disc"),
+                &room(),
+                &mut |_: &str, _, _| { true }
+            )
             .is_err()
         );
         let d = tmp("upd");
@@ -647,6 +664,6 @@ mod tests {
             w.write_all(&data).unwrap();
         }
         let mut zip = GameZip::open(Cursor::new(w.finish().unwrap().into_inner())).unwrap();
-        zip.inspect().unwrap();
+        zip.inspect(&ACIT).unwrap();
     }
 }

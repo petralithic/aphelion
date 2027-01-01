@@ -39,9 +39,7 @@ while read -r local_ref local_sha remote_ref remote_sha; do
           status=1
         fi
       fi
-      # A pin bump or patch change must leave the crates' perihelion-runtime revs equal to the
-      # pin and the Android patch applying to it, or every Android build stops at setup (three
-      # bumps once went by without it). Checked on the pushed commit, not the working tree.
+      # A pin bump must leave the crates' perihelion-runtime revs equal to the pin. Checked on the pushed commit, not the working tree.
       if [ "$local_sha" != "$zero" ] && git cat-file -e "$local_sha:games/acit" 2>/dev/null && command -v cargo >/dev/null; then
         base="$remote_sha"
         if [ "$base" = "$zero" ]; then
@@ -50,12 +48,12 @@ while read -r local_ref local_sha remote_ref remote_sha; do
         fi
         # No base to compare with (a new branch and no fetched main): check anyway.
         if [ -z "$base" ] || ! git diff --quiet "$base" "$local_sha" -- games/acit/perihelion.rev \
-          games/acit/patches/ps3recomp-android.patch crates/engine/Cargo.toml crates/lifted-replay/Cargo.toml 2>/dev/null; then
+          crates/engine/Cargo.toml crates/lifted-replay/Cargo.toml 2>/dev/null; then
           cargo run -q --release --manifest-path games/acit/rust/acit-lift/Cargo.toml --bin android-build -- \
             check --root games/acit --rev "$local_sha"
           case $? in
             0) ;;
-            1) echo "pre-push: perihelion.rev, the crates' perihelion-runtime revs and the Android patch disagree (android-build check)." >&2
+            1) echo "pre-push: perihelion.rev and the crates' perihelion-runtime revs disagree (android-build check)." >&2
                status=1 ;;
             3) echo "pre-push: android-build check could not run its check (Git or network, above). Fix that and push again." >&2
                status=1 ;;

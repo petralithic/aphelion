@@ -26,6 +26,8 @@ use perihelion_runtime::spu::Q;
 use perihelion_runtime::spu::float::{self, Fpu};
 use perihelion_runtime::spu::ls::{Ls, Mfc, cmd};
 
+use super::fields::save;
+
 const ONE: u32 = 0x3F80_0000;
 const HALF: u32 = 0x3F00_0000;
 const POINT8: u32 = 0x3F4C_CCCC;
@@ -145,10 +147,7 @@ fn fmin(a: Q, b: Q) -> Q {
 pub fn batch(ls: &mut Ls, gpr: &mut [[u32; 4]; 128], mfc: &mut (impl Mfc + ?Sized), f: Fpu) {
     let r1 = gpr[1][0];
     // The prologue's register saves and back chain.
-    for k in 80..=121u32 {
-        ls.set_q(r1.wrapping_sub((k - 79) * 16), Q(gpr[k as usize]));
-    }
-    ls.set_q(r1.wrapping_add(0x10), Q(gpr[0]));
+    save(ls, gpr, 121);
     let frame = r1.wrapping_sub(0x300);
     ls.set_q(frame, Q(gpr[1]));
 
@@ -373,57 +372,8 @@ fn group(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use perihelion_runtime::spu::ls::LS_SIZE;
-
-    /// Main memory and an MFC that serves GET, GETL and PUT against it.
-    struct Mem(Vec<u8>);
-
-    impl Mem {
-        fn w(&self, a: u32) -> u32 {
-            u32::from_be_bytes(self.0[a as usize..a as usize + 4].try_into().unwrap())
-        }
-        fn set_f(&mut self, a: u32, v: &[f32]) {
-            for (i, x) in v.iter().enumerate() {
-                let o = a as usize + 4 * i;
-                self.0[o..o + 4].copy_from_slice(&x.to_bits().to_be_bytes());
-            }
-        }
-        fn f(&self, a: u32) -> f32 {
-            f32::from_bits(self.w(a))
-        }
-    }
-
-    impl Mfc for Mem {
-        fn dma(&mut self, ls: &Ls, lsa: u32, eal: u32, size: u32, _tag: u32, c: u32) {
-            let p = ls.as_ptr() as *mut u8;
-            let copy_in = |m: &Mem, lsa: u32, ea: u32, n: u32| {
-                for i in 0..n {
-                    // SAFETY: inside the test's local store.
-                    unsafe {
-                        *p.add(((lsa + i) as usize) & (LS_SIZE - 1)) = m.0[(ea + i) as usize]
-                    };
-                }
-            };
-            match c {
-                cmd::GET => copy_in(self, lsa, eal, size),
-                cmd::GETL => {
-                    let mut to = lsa;
-                    for e in (0..size).step_by(8) {
-                        let n = ls.w(eal + e) & 0x7FFF;
-                        let ea = ls.w(eal + e + 4);
-                        copy_in(self, to, ea, n);
-                        to += n;
-                    }
-                }
-                cmd::PUT => {
-                    let b = ls.bytes_at(lsa, size as usize);
-                    self.0[eal as usize..(eal + size) as usize].copy_from_slice(&b);
-                }
-                _ => panic!("command {c:X}"),
-            }
-        }
-        fn wait_all(&mut self, _mask: u32) {}
-    }
+    use crate::jobs::test_mem::Mem;
+    use crate::replay::zeroed_ls;
 
     fn setf(ls: &mut Ls, a: u32, v: [f32; 4]) {
         ls.set_q(a, Q(v.map(f32::to_bits)));
@@ -449,8 +399,7 @@ mod tests {
             );
         }
 
-        let mut store: Box<[u8; LS_SIZE]> =
-            vec![0u8; LS_SIZE].into_boxed_slice().try_into().unwrap();
+        let mut store = zeroed_ls();
         let mut ls = Ls::new(&mut store);
         let g = GROUPS;
         ls.set_q(g, Q([1, 0, 0, 2]));

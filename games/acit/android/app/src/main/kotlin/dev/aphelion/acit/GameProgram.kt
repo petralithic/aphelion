@@ -30,10 +30,10 @@ internal object GameProgram {
     fun wanted(assets: AssetManager): String? =
         try { assets.open("game-file.txt").use { String(Store.readAll(it, 64)).trim() }.ifEmpty { null } } catch (_: IOException) { null }
 
-    fun folder(files: File) = File(files, "game-program")
+    fun folder(files: File, game: GamesTable.Game) = File(if (game.folder.isEmpty()) files else File(files, game.folder), "game-program")
 
     /** The library to load, or null when it is inside the app. */
-    fun library(c: Context): File? = if (wanted(c.assets) == null) null else File(folder(c.filesDir), LIB)
+    fun library(c: Context): File? = if (wanted(c.assets) == null) null else File(folder(c.filesDir, Games.chosen(c)), LIB)
 
     /** null when the game file here fits this app, "" when there is none, else what is wrong with it. */
     fun problem(folder: File, wanted: String): String? {
@@ -52,12 +52,12 @@ internal object GameProgram {
      */
     @Throws(IOException::class)
     @Synchronized
-    fun install(from: InputStream, folder: File, wanted: String, update: (File) -> Unit) {
+    fun install(from: InputStream, folder: File, wanted: String, game: GamesTable.Game, update: (File) -> Unit) {
         val incoming = File(folder.path + ".new"); val old = File(folder.path + ".old")
         Store.deleteTree(incoming)
         if (!File(incoming, "USRDIR").mkdirs()) throw IOException("Can't write to this app's storage.")
         try {
-            unpack(from, incoming, wanted)
+            unpack(from, incoming, wanted, game)
             if (File(incoming, SFO).isFile && File(incoming, EBOOT).isFile) update(incoming)
             Store.deleteTree(File(incoming, "USRDIR")); File(incoming, SFO).delete()
             File(incoming, LIB).setReadOnly()
@@ -72,11 +72,11 @@ internal object GameProgram {
     @Throws(IOException::class)
     fun bringUpdate(from: File, store: Store) {
         if (!store.updateInstalled()) File(from, SFO).inputStream().use { Bundled.update(it, store) }
-        if (!store.eboot().exists()) File(from, EBOOT).inputStream().use { Bundled.program(it, store.privateEboot(), EbootFile.KNOWN_SHA256) }
+        if (!store.eboot().exists()) File(from, EBOOT).inputStream().use { Bundled.program(it, store.privateEboot(), EbootFile.wanted(store.game)) }
     }
 
     /** Unpacks the parts this app knows into [into] and checks them all. */
-    private fun unpack(from: InputStream, into: File, wanted: String) {
+    private fun unpack(from: InputStream, into: File, wanted: String, game: GamesTable.Game) {
         val list = HashMap<String, String>(); val sums = HashMap<String, String>()
         var left = MOST
         ZipInputStream(from.buffered(1 shl 16)).use { zip ->
@@ -89,6 +89,8 @@ internal object GameProgram {
                     text.lineSequence().filter { '=' in it }.forEach { list[it.substringBefore('=')] = it.substringAfter('=').trim() }
                     if (list["format"] == null) throw IOException(NOT_ONE)
                     if (list["format"] != FORMAT || list["fit"] != wanted) throw IOException(OTHER_VERSION)
+                    /* A list without a name is A Crack in Time's, the first there was. */
+                    if ((list["game"] ?: GamesTable.GAMES.first().id) != game.id) throw IOException("This game file is for another game, not ${game.name}.")
                     Store.writeText(File(into, LIST), text)
                     continue
                 }

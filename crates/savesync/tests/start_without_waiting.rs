@@ -24,8 +24,9 @@ fn play_ends_the_wait_and_what_was_fetched_still_applies() {
     let _ = fs::remove_dir_all(&root);
     let (home, saves, backups) = (root.join("sync"), root.join("saves"), root.join("backups"));
     fs::create_dir_all(&home).unwrap();
+    // Alone: it must not meet the Aphelion of whoever runs this.
     let settings = format!(
-        "APH_SAVESYNC_HOME={}\nAPH_SAVESYNC_DEVICE=phone\nAPH_SAVESYNC_RELAYS=off\n",
+        "APH_SAVESYNC_HOME={}\nAPH_SAVESYNC_DEVICE=phone\nAPH_SAVESYNC_RELAYS=off\nAPH_SAVESYNC_ALONE=1\n",
         home.display()
     );
     assert_eq!(host::fetch(&settings), "off", "nothing paired");

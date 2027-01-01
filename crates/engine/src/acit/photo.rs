@@ -121,6 +121,40 @@ static CAMERA_LOAD: AtomicU32 = AtomicU32::new(0);
 /// The most ticks a running camera goes without: it runs every frame.
 const CAMERA_LIVE: u32 = 60;
 
+/// The camera manager the hooks last ran for.
+static CAMERA_MGR: AtomicU32 = AtomicU32::new(0);
+
+/// Where the running camera is, for the log. Asked from a thread of its own: a value from between
+/// two frames does no harm there.
+pub fn camera_at() -> Option<[f32; 3]> {
+    let mgr = CAMERA_MGR.load(Ordering::Relaxed);
+    let there = mgr != 0
+        && CAMERA_LOAD.load(Ordering::Relaxed)
+            == levels::g_acit_level_changes.load(Ordering::Relaxed);
+    let pos = camera_frame(load(there.then_some(mgr)? + 0x2960)?).pos;
+    pos.iter().all(|v| v.is_finite()).then_some(pos)
+}
+
+/// The game's clock stands still, as in its pause menu.
+pub fn paused() -> bool {
+    clock::address().is_some_and(|c| mem::r32(c) == Facts::PAUSED)
+}
+
+/// Which way the running camera looks, on the main thread: its forward, and right on the screen.
+pub fn camera_now() -> Option<([f32; 3], [f32; 3])> {
+    let mgr = CAMERA_MGR.load(Ordering::Relaxed);
+    if mgr == 0 || !camera_live() || photo::is_open() {
+        return None;
+    }
+    Some(on_screen(&camera_frame(load(mgr + 0x2960)?)))
+}
+
+/// A frame's forward and screen right. Its side row, up x forward, points left on the screen: a
+/// ride with the stick held right goes against it.
+fn on_screen(b: &Basis) -> ([f32; 3], [f32; 3]) {
+    (b.forward, b.right.map(|x| -x))
+}
+
 /// The camera hooks run in this level.
 fn camera_live() -> bool {
     CAMERA_TICKS.load(Ordering::Relaxed) <= CAMERA_LIVE
@@ -163,6 +197,7 @@ pub extern "C" fn acit_photo_lens(mgr: u32) {
         Ordering::Relaxed,
     );
     CAMERA_TICKS.store(0, Ordering::Relaxed);
+    CAMERA_MGR.store(mgr, Ordering::Relaxed);
     if !photo::is_open() {
         return;
     }
@@ -549,6 +584,25 @@ fn put_back(ctx: &mut Ctx, p: &Places, c: Changed, level: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// As the game was seen to do it: on the hoverboots with the stick held right he goes against
+    /// the camera's side row, and the camera must turn right (positive) to come round behind him.
+    #[test]
+    fn the_hoverboot_camera_turns_the_way_he_rides() {
+        use crate::boots_help::{Ride, follow};
+        let (forward, right) = on_screen(&Basis {
+            right: [1.0, 0.0, 0.0],
+            up: [0.0, 1.0, 0.0],
+            forward: [0.0, 0.0, 1.0],
+            pos: [0.0; 3],
+        });
+        let mut ride = Ride::default();
+        for i in 0..60 {
+            let at = i as f32 / 6.0;
+            ride.step([-at, 0.0, at], 1.0 / 60.0);
+        }
+        assert!(follow(&ride, forward, right, 1.0 / 60.0) > 0.0);
+    }
 
     #[test]
     fn update_1_20_has_every_place() {

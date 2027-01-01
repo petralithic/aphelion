@@ -31,6 +31,10 @@ pub trait Prepare: Send + Sync {
     /// `libsre.prx` out of the system software, in `into`. A version no game has been played
     /// with is refused with [`Error::Failed`], in words for the player.
     fn library(&self, pup: &Path, keys: &str, into: &Path, tick: &mut Tick<'_>) -> Result<PathBuf>;
+    /// The opened program of a game that plays its disc's own. Not checked.
+    fn disc_program(&self, locked: &[u8], keys: &str, tick: &mut Tick<'_>) -> Result<Vec<u8>> {
+        open_files::disc_program(locked, keys, tick)
+    }
 }
 
 /// Aphelion's own (crates/game-prep). To take it out, answer `None` in [`prepare`].
@@ -246,6 +250,68 @@ fn from_rpcs3(e: Error) -> End {
     }
 }
 
+/// Opens the disc's program `from` as `to`, once it has proved to be the one with this SHA-256.
+/// `Ok(false)` when the player stopped it.
+pub fn disc_program(
+    how: &dyn Prepare,
+    from: &Path,
+    to: &Path,
+    sha256: &str,
+    p: &crate::util::Progress,
+) -> std::result::Result<bool, String> {
+    const ANOTHER: &str = "This disc's program isn't the one Aphelion builds the game from. Another edition of the disc, or a changed copy, can't be used.";
+    let said = |end: End| {
+        match end {
+        End::Stopped => Ok(false),
+        // Nothing here goes on by itself.
+        End::Wait(..) => Err("GitHub is asking this network to wait. Try again in a while, or add EBOOT.elf yourself.".into()),
+        end => Err(end.text().into()),
+    }
+    };
+    let disk = |e: std::io::Error| format!("Couldn't open the disc's program: {}", Error::from(e));
+
+    p.set_line("Reading the disc's program");
+    let file = std::fs::read(from).map_err(disk)?;
+    // Some copies have it opened already.
+    let opened = if file.starts_with(b"\x7fELF") {
+        file
+    } else {
+        p.set_line(words::READING_KEYS);
+        let keys = match how.keys(&mut |left| {
+            p.set_line(words::short_wait(left));
+            !p.cancelled()
+        }) {
+            Ok(keys) => keys,
+            Err(e) => return said(from_rpcs3(e)),
+        };
+        p.set_line("Opening the disc's program");
+        let mut tick = |_: Step, done, total| {
+            p.set(done, total);
+            !p.cancelled()
+        };
+        match how.disc_program(&file, &keys, &mut tick) {
+            Ok(opened) => opened,
+            Err(e) => return said(from_prepare(&e)),
+        }
+    };
+    if p.cancelled() {
+        return Ok(false);
+    }
+    // Whole and checked before it takes its place.
+    let part = to.with_extension("elf.part");
+    let put = std::fs::write(&part, &opened).map_err(disk).and_then(|()| {
+        if game_prep::is(&part, sha256) {
+            std::fs::rename(&part, to).map_err(disk)
+        } else {
+            Err(ANOTHER.into())
+        }
+    });
+    if put.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    put.map(|()| true)
+}
+
 fn from_disk(e: Error) -> End {
     match e {
         Error::Cancelled => End::Stopped,
@@ -405,6 +471,9 @@ pub mod tests {
     /// The update's program as it is installed, made up.
     pub const LOCKED: &[u8] = b"SCE\0 the update's";
 
+    /// Into the Nexus's program as its disc has it, made up.
+    pub const LOCKED_NEXUS: &[u8] = b"SCE\0 Nexus's";
+
     #[derive(Default)]
     pub struct Fake {
         pub download: Mutex<Option<Error>>,
@@ -476,6 +545,16 @@ pub mod tests {
             fs::write(&to, b"\x7fELF\x02\x02 made up")?;
             Ok(to)
         }
+        fn disc_program(&self, locked: &[u8], _: &str, tick: &mut Tick<'_>) -> Result<Vec<u8>> {
+            assert!(locked.starts_with(b"SCE\0"));
+            tick(Step::UnlockUpdate, 1, 1);
+            wanted(&self.update)?;
+            Ok(if locked == LOCKED_NEXUS {
+                crate::profile::NEXUS_ELF.to_vec()
+            } else {
+                b"\x7fELF made up, another".to_vec()
+            })
+        }
     }
 
     /// The disc's `PS3UPDAT.PUP`, made up, beside a game in `game`.
@@ -502,6 +581,33 @@ pub mod tests {
         assert_eq!(from_system(inner()), End::System("inner words".into()));
         for f in [from_sony, from_rpcs3, from_disk, from_system] {
             assert_eq!(f(Error::Cancelled), End::Stopped);
+        }
+    }
+
+    /// With the player's own copies: folders holding `PS3_GAME`, in `APH_TEST_DISCS` as in `PATH`.
+    /// Each program comes out as the one its game is built from. Nothing is written beside them.
+    #[test]
+    #[ignore = "needs game discs, and asks GitHub for two small files"]
+    fn opens_the_programs_of_real_discs() {
+        let discs = std::env::var_os("APH_TEST_DISCS").expect("APH_TEST_DISCS");
+        let to = std::env::temp_dir().join(format!("aph-real-{}.elf", std::process::id()));
+        for disc in std::env::split_paths(&discs) {
+            let sfo = crate::store::read_sfo(&disc.join("PS3_GAME/PARAM.SFO"));
+            let id = crate::store::sfo_get(&sfo, "TITLE_ID");
+            let game = crate::profile::ALL
+                .into_iter()
+                .find(|g| g.game.title_id() == id)
+                .unwrap();
+            let opened = disc_program(
+                &Ours,
+                &disc.join("PS3_GAME/USRDIR/EBOOT.BIN"),
+                &to,
+                game.game.program_sha256,
+                &crate::util::Progress::default(),
+            );
+            println!("{}: {opened:?}", game.name);
+            assert_eq!(opened, Ok(true));
+            fs::remove_file(&to).unwrap();
         }
     }
 

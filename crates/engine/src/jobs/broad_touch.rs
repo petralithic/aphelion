@@ -8,6 +8,7 @@
 //! ([`Lanes`]), so an object on the edge falls on the same side.
 
 use super::lanes::{HALF, Lanes, ONE, SIGN, run};
+use super::simd::map;
 use super::spu_ops::W;
 use perihelion_runtime::spu::float::Fpu;
 use perihelion_runtime::spu::ls::Ls;
@@ -86,7 +87,7 @@ fn square<L: Lanes>(o: &mut L, [x, y, z]: [L::V; 3]) -> L::V {
 /// The four objects at `at`, as x, y, z and radius.
 #[inline(always)]
 fn four<L: Lanes>(ls: *mut u8, at: u32) -> [L::V; 4] {
-    L::tr([0, 16, 32, 48].map(|k| L::ld(ls, at.wrapping_add(k))))
+    L::tr(map!([0, 16, 32, 48], |k| L::ld(ls, at.wrapping_add(k))))
 }
 
 /// 0x5F28: the lanes whose sphere meets the one at `c` with radius `r`.
@@ -167,8 +168,8 @@ pub struct Objects {
     pub n: u32,
     /// Their IDs, a half word each.
     pub ids: u32,
-    /// A bit for each ID the command has met already, from bit 0 of the first word.
-    pub met: u32,
+    /// A bit for each ID the command has met already, from bit 0 of the first word, if it kept any.
+    pub met: Option<u32>,
 }
 
 /// The IDs of the objects `shape` touches that the command hasn't met, in the table's order, to
@@ -191,7 +192,8 @@ pub fn touched(ls: &mut Ls, at: Objects, shape: Shape, out: &mut [u16; MOST]) ->
                 break;
             }
             let id = ls.h(at.ids + 2 * k);
-            if ls.w(at.met + 4 * u32::from(id >> 5)) >> (id & 31) & 1 == 0 {
+            let is_met = |met: u32| ls.w(met + 4 * u32::from(id >> 5)) >> (id & 31) & 1 != 0;
+            if !at.met.is_some_and(is_met) {
                 out[kept] = id;
                 kept += 1;
             }
@@ -204,8 +206,8 @@ pub fn touched(ls: &mut Ls, at: Objects, shape: Shape, out: &mut [u16; MOST]) ->
 mod tests {
     use super::super::spu_ops::Rng;
     use super::*;
+    use crate::replay::zeroed_ls;
     use perihelion_runtime::spu::float;
-    use perihelion_runtime::spu::ls::LS_SIZE;
 
     const SPHERES: u32 = 0x1000;
     const IDS: u32 = 0x8000;
@@ -246,14 +248,10 @@ mod tests {
         }
     }
 
-    fn store() -> Box<[u8; LS_SIZE]> {
-        vec![0u8; LS_SIZE].into_boxed_slice().try_into().unwrap()
-    }
-
     #[test]
     fn an_object_is_touched_where_the_lifted_code_has_it() {
         let mut g = Rng(0x5EF0);
-        let (mut mem, mut out) = (store(), [0; MOST]);
+        let (mut mem, mut out) = (zeroed_ls(), [0; MOST]);
         let mut ls = Ls::new(&mut mem);
         let f = Fpu::current();
         let mut hits = [0usize; 2];
@@ -307,7 +305,7 @@ mod tests {
                     spheres: SPHERES,
                     n,
                     ids: IDS,
-                    met: MET,
+                    met: Some(MET),
                 };
                 let got = touched(&mut ls, at, shape, &mut out);
                 assert_eq!(out[..got], want, "round {round} {shape:x?}");
@@ -319,7 +317,7 @@ mod tests {
 
     #[test]
     fn a_capsule_is_round_at_its_ends() {
-        let mut mem = store();
+        let mut mem = zeroed_ls();
         let mut ls = Ls::new(&mut mem);
         // Along x from 0 to 10, radius 1; objects of radius 1.
         let at = [
@@ -345,7 +343,7 @@ mod tests {
             spheres: SPHERES,
             n: 4,
             ids: IDS,
-            met: MET,
+            met: Some(MET),
         };
         assert_eq!(touched(&mut ls, q, shape, &mut out), 2);
         assert_eq!(out[..2], [7, 9]);

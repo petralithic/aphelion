@@ -45,7 +45,7 @@ private val HELP = arrayOf(
     arrayOf("The first start is slow", "The first start prepares the game's graphics at the title screen. Give it a few minutes; later starts are quick.\n\n" +
         "The first visit to a new place can still stutter for a moment. Prepare graphics, in Settings, does that work ahead for places you have been."),
     arrayOf("It runs hot or slow", "Pick a lower preset in Settings, Graphics. The resolution matters most.\n\nA hot phone slows itself down: take it out of its case, " +
-        "and off the charger if it gets very warm. Battery saver, in Settings, Performance, keeps it cooler for long sessions."),
+        "and off the charger if it gets very warm. Heat and battery, in the game's own Settings under Graphics, keeps it cooler: try Cool first, then Cooler and Coolest."),
     arrayOf("My controller does nothing", "Open Settings, Controls and press its buttons. If they show up there, they work in the game too.\n\n" +
         "With no controller connected, the game shows its own touch controls."),
     arrayOf("The game says files are missing", "Open Settings, Game files and choose Check the files. It names what is missing and copies in only that, from a complete copy."),

@@ -1,0 +1,17 @@
+[package]
+name = "aphelion-mod-level-gift"
+version = "1.0.0"
+edition = "2024"
+license.workspace = true
+repository.workspace = true
+description = "Example code mod: bolts and full health at every new level (engine feature mod-level-gift)"
+
+[dependencies]
+aphelion-mod-api = { path = "../mod-api" }
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+
+[lints.cargo]
+unused_dependencies = "warn"

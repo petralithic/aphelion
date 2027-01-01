@@ -28,9 +28,10 @@ use perihelion_runtime::spu::float::{self, Fpu};
 use perihelion_runtime::spu::ls::{Ls, Mfc, cmd};
 
 use super::fields::{
-    Planes, all, all_over, byte, distances, gt, half, lower, pair, planes, set_half, to_uint,
+    Planes, all, all_over, byte, clear, distances, gt, half, lower, pair, planes, set_half, to_uint,
 };
 use super::lanes::{Lanes, inv_sqrt, run};
+use super::simd::map;
 use super::spu_ops::{Regs, W};
 use super::tie_box;
 
@@ -96,6 +97,24 @@ pub const fn supported(r1: u32) -> bool {
     r1 & 15 == 0 && r1 >= STREAM_LIST + 0x4000 && r1 < 0x3_FFE0
 }
 
+/// Whether the job on the context at `ctx` can read what it finds in local store, its image and
+/// cleared memory included ([`Parts::whole`]): one of its groups is drawn whole. `word` reads main
+/// memory.
+pub fn reads_what_it_finds(ctx: u32, mut word: impl FnMut(u32) -> u32) -> bool {
+    let (first, groups) = (
+        word(ctx.wrapping_add(0xF0)),
+        word(ctx.wrapping_add(0xF4)) >> 16,
+    );
+    (0..groups).any(|i| {
+        let group = first.wrapping_add(GROUP_SIZE * i);
+        let (parts, skip) = (
+            word(group.wrapping_add(0xC)) & 0xFF,
+            word(group.wrapping_add(0x7C)) >> 26,
+        );
+        parts == skip
+    })
+}
+
 /// cuflt of a halfword, which is always exact.
 fn from_half(x: u32) -> u32 {
     (x as f32).to_bits()
@@ -136,6 +155,10 @@ struct Out {
     stream_ea: u32,
     stream: u32,
     stream_end: u32,
+    /// How much of the stream buffer was this job's at some time, and how far its draw entries went:
+    /// past those the memory is as the job found it.
+    stream_used: u32,
+    draws_used: u32,
     /// The stream list's length, and what a record adds to it (0 once the stream stopped).
     listed: u32,
     list_step: u32,
@@ -177,7 +200,7 @@ impl View {
             planes: planes(ls, CTX),
             rows: rows(0x80),
             camera: q(0xC0),
-            scale: ls.w(CTX + 0x124),
+            scale: super::tiny::detail_scale(ls.w(CTX + 0x124)),
             fade_at: from_half(half(ls, CTX + 0x12E)),
             extra: ls.w(CTX + 0x138),
             extra_to: ls.w(CTX + 0x13C),
@@ -198,7 +221,7 @@ impl View {
         let len = length(f, f.fs4(self.camera, s));
         let dist = f.fs(len, s[3]);
         let dist = if gt(dist, 0) { dist } else { 0 };
-        gt(to, dist).then(|| {
+        (gt(to, dist) && !super::tiny::skipped(dist, s[3])).then(|| {
             let shown = Shown {
                 rec,
                 dist,
@@ -247,7 +270,7 @@ impl View {
     #[inline(always)]
     fn matrix<L: Lanes>(&self, o: &mut L, m: &[W; 4]) -> [W; 4] {
         let [x, y, z, w] = self.rows.map(L::v);
-        m.map(|r| {
+        map!(*m, |r| {
             let a = o.fm(x, L::dup(r[0]));
             let a = o.fma(y, L::dup(r[1]), a);
             let a = o.fma(z, L::dup(r[2]), a);
@@ -558,6 +581,8 @@ impl Parts<'_> {
                 out.room -= 1;
                 return cur + 32;
             }
+            // The SPU code writes no first word: it is what the buffer had there.
+            _ if cur >= out.draws_used => ls.set_w(cur, 0),
             _ => {}
         }
         cur + 16
@@ -567,19 +592,19 @@ impl Parts<'_> {
     fn whole(&self, ls: &mut Ls, out: &mut Out) {
         let at = out.draws;
         // The SPU code reads two bytes of the first part through its main memory address, so
-        // from whatever local store has there.
+        // from whatever local store has there. That can be these two entries, so the stores and
+        // the two reads keep its order. (Its own frame can't be read back: see `dead`.)
         let ea = self.g.parts_ea;
-        let odd = |a: u32| {
-            let a = ea.wrapping_add(a);
-            byte(ls, a)
-        };
-        let depth = self.v.depth(self.f, self.s.depth, odd(0x27) >> 6);
-        let has_extra = half(ls, self.s.rec + 0x5A) != 0xFFFF;
-        let tint = u32::from(odd(0xE) & 1 != 0 && has_extra);
+        let odd = |ls: &Ls, a: u32| byte(ls, ea.wrapping_add(a));
         let flag = u32::from(self.first);
-        ls.set_w(at, pair(82, depth));
         ls.set_w(at + 4, ea);
         ls.set_w(at + 8, self.id);
+        let depth = self.v.depth(self.f, self.s.depth, odd(ls, 0x27) >> 6);
+        ls.set_w(at, pair(82, depth));
+        ls.set_w(at + 16, pair(82, depth));
+        set_half(ls, at + 20, 26 + flag);
+        let has_extra = half(ls, self.s.rec + 0x5A) != 0xFFFF;
+        let tint = u32::from(odd(ls, 0xE) & 1 != 0 && has_extra);
         let word = ls.w(CTX + 0x140 + 4 * flag);
         draw(ls, at + 16, 82, depth, [pair(26 + flag, tint), 0, word]);
         out.room -= 2;
@@ -615,6 +640,10 @@ impl Parts<'_> {
                 stream_word = to;
             }
             let base = ls.w(CTX + 0x110);
+            // The list goes out in whole quadwords.
+            if out.listed & 3 == 0 {
+                ls.set_q(STREAM_LIST + 4 * out.listed, Q([0; 4]));
+            }
             ls.set_w(
                 STREAM_LIST + 4 * out.listed,
                 to.wrapping_sub(base) | size << 20,
@@ -679,8 +708,19 @@ impl Out {
         self.stream = 0;
     }
 
+    /// Zeroes the next `size` bytes of the stream where nothing of this job's was yet: the parts
+    /// that don't show leave their records as they are.
+    fn new_stream(&mut self, ls: &mut Ls, size: u32) {
+        let end = self.stream + size;
+        if end > self.stream_used {
+            clear(ls, STREAM + self.stream_used, end - self.stream_used);
+            self.stream_used = end;
+        }
+    }
+
     fn put_draws(&mut self, ls: &Ls, mfc: &mut dyn Mfc, wait: bool) {
         let size = self.draws - DRAWS;
+        self.draws_used = self.draws_used.max(self.draws);
         mfc.dma(ls, DRAWS, self.draws_ea, size, 0, cmd::PUT);
         if wait {
             mfc.wait_all(1);
@@ -737,6 +777,7 @@ fn instance(
         s.depth
     };
     out.stream_room(ls, mfc, stream_size(g.parts));
+    out.new_stream(ls, stream_size(g.parts));
     let flags = byte(ls, s.rec + 0x5E);
     let far8 = to_uint(far, 8);
     let visible = s.parts & (!0u64).checked_shl(g.skip).unwrap_or(0);
@@ -853,16 +894,24 @@ fn group(
     true
 }
 
-/// The job, from its main function's entry to its return.
+/// The job as its main function is called: with registers, and memory that was cleared.
 pub fn run(ls: &mut Ls, r: &mut Regs, mfc: &mut dyn Mfc, f: Fpu) {
-    let ctx = r[3][0];
+    work(ls, mfc, f, r[3][0]);
+    // The DMA guard's check of the last PUT leaves the end address in r3.
+    r[3] = r[3].map(|x| x.wrapping_add(CTX_SIZE));
+}
+
+/// The job on the context at `ctx`. It needs nothing in local store.
+pub fn work(ls: &mut Ls, mfc: &mut dyn Mfc, f: Fpu, ctx: u32) {
     mfc.dma(ls, CTX, ctx, CTX_SIZE, 0, cmd::GET);
     mfc.wait_all(1);
     let c = |ls: &Ls, a: u32| ls.w(CTX + a);
     mfc.dma(ls, HIDDEN, c(ls, 0x120), HIDDEN_SIZE, 0, cmd::GET);
-    for i in 0..4 * (c(ls, 0xEC) >> 6) {
-        ls.set_q(COUNTS + 16 * i, Q([0; 4]));
-    }
+    let counts = c(ls, 0xEC).max(2 * half(ls, CTX + 0xF4));
+    clear(ls, COUNTS, (counts + 15) & !15);
+    // An object record's place in its group's list can lie past the list's end.
+    clear(ls, POINTERS, 4 * MAX_INSTANCES);
+    clear(ls, NEAREST, (half(ls, CTX + 0xF6) + 15) & !15);
     for i in 0..4 * (half(ls, CTX + 0xF6) >> 6) {
         ls.set_q(NEAREST + 16 * i, Q([FAR; 4]));
     }
@@ -881,6 +930,8 @@ pub fn run(ls: &mut Ls, r: &mut Regs, mfc: &mut dyn Mfc, f: Fpu) {
         stream_ea,
         stream: 0,
         stream_end: STREAM_SIZE,
+        stream_used: 0,
+        draws_used: DRAWS,
         listed: 0,
         list_step: u32::from(stream_ea.wrapping_sub(1) as i32 >= 0),
         class_ea: 0,
@@ -945,6 +996,38 @@ pub fn run(ls: &mut Ls, r: &mut Regs, mfc: &mut dyn Mfc, f: Fpu) {
     set_half(ls, CTX + 0x160, out.listed);
     mfc.dma(ls, CTX, ctx, CTX_SIZE, 0, cmd::PUT);
     mfc.wait_all(1);
-    // The DMA guard's check of that last PUT leaves the end address in r3.
-    r[3] = r[3].map(|x| x.wrapping_add(CTX_SIZE));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A group whose parts are all skipped is drawn whole, which reads local store at a main memory
+    /// address; any other leaves the job to what it brings.
+    #[test]
+    fn a_group_drawn_whole_reads_what_it_finds() {
+        let word = |whole: Option<u32>| {
+            move |ea: u32| match ea {
+                0x10F0 => 0x4000,
+                0x10F4 => 3 << 16 | 7,
+                _ => {
+                    let (i, at) = ((ea - 0x4000) / GROUP_SIZE, (ea - 0x4000) % GROUP_SIZE);
+                    assert!(i < 3);
+                    match at {
+                        0xC => 0x20_0005,
+                        0x7C => {
+                            if whole == Some(i) {
+                                5 << 26
+                            } else {
+                                2 << 26 | 5
+                            }
+                        }
+                        _ => panic!("{at:X}"),
+                    }
+                }
+            }
+        };
+        assert!(!reads_what_it_finds(0x1000, word(None)));
+        assert!((0..3).all(|i| reads_what_it_finds(0x1000, word(Some(i)))));
+    }
 }

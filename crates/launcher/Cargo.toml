@@ -1,6 +1,6 @@
 [package]
 name = "aphelion-launcher"
-version = "1.0.4"
+version = "1.1.0"
 edition = "2024"
 license.workspace = true
 repository.workspace = true
@@ -11,6 +11,7 @@ name = "aphelion"
 path = "src/main.rs"
 
 [dependencies]
+aphelion-games = { version = "0.1.0", path = "../games" }
 aphelion-game-files = { version = "0.1.0", path = "../game-files" }
 aphelion-game-prep = { path = "../game-prep" }
 aphelion-savesync = { path = "../savesync" }
@@ -19,7 +20,7 @@ flate2 = "1.1"
 libc = "0.2"
 lzma-rust2 = { version = "0.27", default-features = false, features = ["std", "xz", "optimization"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
-perihelion-compiler = { git = "https://github.com/petralithic/perihelion", rev = "a44d6423ad2873ed9ede6daf8c86e96a0de2f3c9" }
+perihelion-compiler = { git = "https://github.com/petralithic/perihelion", rev = "5c779f2246e74d3f3c5655ee6e79ac636192f7bf" }
 sha2 = "0.11"
 tar = "0.4"
 tiny_http = "0.12.0"

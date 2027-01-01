@@ -32,6 +32,8 @@ class LauncherTextTest {
         assertEquals(Store.NextStep.ADD_EBOOT, Store.nextStep(Store.EBOOT_MISSING))
         assertEquals(Store.NextStep.ADD_EBOOT, Store.nextStep(Store.ebootInvalid("not an ELF")))
         assertEquals(Store.NextStep.ADD_EBOOT, Store.nextStep(Store.EBOOT_NOT_120))
+        assertEquals(Store.NextStep.ADD_EBOOT, Store.nextStep(Store.EBOOT_MISSING_DISC))
+        assertEquals(Store.NextStep.ADD_EBOOT, Store.nextStep(Store.EBOOT_NOT_THE_DISCS))
         assertEquals(Store.NextStep.NONE, Store.nextStep("No game added yet."))
         assertEquals(Store.NextStep.NONE, Store.nextStep("ok"))
     }

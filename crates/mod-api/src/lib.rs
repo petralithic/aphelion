@@ -91,6 +91,21 @@ pub enum HookError {
     AlreadyHooked,
 }
 
+/// Level ids that aren't places to play.
+pub mod level {
+    pub const LOADING: u32 = 0;
+    pub const MENUS: u32 = 22;
+}
+
+/// A weapon the player owns.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Weapon {
+    /// From 1, as the game shows it.
+    pub level: u32,
+    pub experience: f32,
+    pub ammo: f32,
+}
+
 /// The game, as one mod sees it. The engine hands each mod its own, for the whole run.
 pub trait Host: Sync {
     /// The game's version, e.g. "1.0.0".
@@ -140,6 +155,19 @@ pub trait Host: Sync {
     fn on_level(&self, cb: Box<dyn Fn(u32, u32) + Send + Sync>);
     /// The current level.
     fn current_level(&self) -> u32;
+
+    /// The id of the weapon in the player's hand; `None` outside a level.
+    fn weapon_in_hand(&self) -> Option<u32>;
+    /// Weapon `id`, if the player owns it; `None` outside a level.
+    fn weapon(&self, id: u32) -> Option<Weapon>;
+    /// Calls `cb(old, new)` (at a frame end) when another weapon is in the player's hand. The wrench or
+    /// empty hands in between are left out: `old` is the last weapon.
+    fn on_weapon(&self, cb: Box<dyn Fn(u32, u32) + Send + Sync>);
+    /// Gives the player bolts, the game's own way: the counter shows it. Can be called from
+    /// anywhere; it's done when the game is next between two frames of a level.
+    fn add_bolts(&self, n: u32);
+    /// Gives the player full health. When, as for [`add_bolts`](Self::add_bolts).
+    fn heal(&self);
 }
 
 impl dyn Host {

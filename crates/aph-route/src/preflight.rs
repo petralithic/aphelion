@@ -150,6 +150,12 @@ mod tests {
         assert!(p[0].contains("no binary at /S/BIN/BR4-120120"), "{p:?}");
     }
 
+    /// The path as this system writes it.
+    fn no_binary(name: &str) -> String {
+        let at = Path::new("/s").join("bin").join(name);
+        format!("no binary at {}", at.display())
+    }
+
     #[test]
     fn bad_specs_are_named() {
         let p = check("ab", &["u12", "base-120", "nope-120%lower=1", "0"]);
@@ -159,7 +165,7 @@ mod tests {
         }
         let p = check("ab", &["u120", "base-120", "nope-120%lower=1"]).join("\n");
         assert!(
-            p.contains("no binary at /s/bin/nope-120") && p.contains("\"lower=1\""),
+            p.contains(&no_binary("nope-120")) && p.contains("\"lower=1\""),
             "{p}"
         );
         assert!(check("ab", &["u120", "../base-120", "var-120"])[0].contains("plain file name"));
@@ -179,7 +185,7 @@ mod tests {
             .is_empty()
         );
         let p = check("ab", &["u120", "base-120", "var-120", "gone-120", "3"]);
-        assert_eq!(p, vec!["no binary at /s/bin/gone-120".to_string()]);
+        assert_eq!(p, vec![no_binary("gone-120")]);
         let five = [
             "u120", "base-120", "var-120", "var-120", "var-120", "var-120", "var-120",
         ];

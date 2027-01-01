@@ -523,6 +523,9 @@ pub fn restore_display_mode() {
     }
 }
 
+#[cfg(any(target_os = "macos", windows))]
+pub use platform::main_mode;
+
 #[cfg(target_os = "macos")]
 mod platform {
     use super::{DisplayMode, DisplayRect, hz_to_millihz, pick_best_mode};
@@ -654,6 +657,23 @@ mod platform {
         }
         // SAFETY: always valid to query the main display ID.
         unsafe { CGMainDisplayID() }
+    }
+
+    /// The main screen's height in real pixels and its refresh rate (0: not said).
+    pub fn main_mode() -> Option<(u32, u32)> {
+        // SAFETY: the main display's mode, a reference of our own that goes again.
+        unsafe {
+            let mode = CGDisplayCopyDisplayMode(CGMainDisplayID());
+            if mode.is_null() {
+                return None;
+            }
+            let height = CGDisplayModeGetPixelHeight(mode);
+            let hz = CGDisplayModeGetRefreshRate(mode);
+            CGDisplayModeRelease(mode);
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let hz = hz.round() as u32;
+            Some((u32::try_from(height).ok()?, hz))
+        }
     }
 
     pub fn apply_best(display_index: usize, bounds: DisplayRect) -> ApplyResult {
@@ -898,6 +918,16 @@ mod platform {
             return None;
         }
         Some(info.sz_device)
+    }
+
+    /// The main screen's height in real pixels and its refresh rate (0: not said).
+    pub fn main_mode() -> Option<(u32, u32)> {
+        let mut now = zero_devmode();
+        // SAFETY: no name is the main screen; the structure's size is set.
+        let ok = unsafe {
+            EnumDisplaySettingsExW(std::ptr::null(), ENUM_CURRENT_SETTINGS, &raw mut now, 0)
+        };
+        (ok != 0).then_some((now.pels_height, now.display_frequency))
     }
 
     pub fn apply_best(_display_index: usize, bounds: DisplayRect) -> ApplyResult {

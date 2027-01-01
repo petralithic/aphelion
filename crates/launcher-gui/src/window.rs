@@ -13,7 +13,7 @@ use winit::dpi::{LogicalSize, PhysicalPosition};
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{KeyCode, PhysicalKey};
-use winit::window::{Icon, Window, WindowId};
+use winit::window::{Fullscreen, Icon, Window, WindowId};
 
 /// How often to look in: while something glides or scrolls, and for a controller in hand.
 const LIVELY: Duration = Duration::from_millis(16);
@@ -110,6 +110,31 @@ fn icon() -> Option<Icon> {
         })
         .collect();
     Icon::from_rgba(rgba, p.width(), p.height()).ok()
+}
+
+/// In front, and over the whole screen in Steam's Big Picture, which has no desktop to go back to.
+fn show(w: &Window) {
+    if std::env::var_os("SteamTenfoot").is_some_and(|v| v == "1") {
+        w.set_fullscreen(Some(Fullscreen::Borderless(None)));
+    }
+    w.set_visible(true);
+}
+
+/// Whether this is an app like any other, with a Dock icon and a menu, or one out of sight, which
+/// it is while `--play` has nothing to show. A test's window stays behind.
+#[cfg(target_os = "macos")]
+fn in_dock(on: bool) {
+    use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy as Policy};
+    if std::env::var_os("APH_LAUNCHER_SCRIPT").is_some() {
+        return;
+    }
+    if let Some(main) = objc2_foundation::MainThreadMarker::new() {
+        NSApplication::sharedApplication(main).setActivationPolicy(if on {
+            Policy::Regular
+        } else {
+            Policy::Accessory
+        });
+    }
 }
 
 impl Win {
@@ -256,16 +281,28 @@ impl Win {
                     }
                 }
                 WinReq::Hide => {
+                    #[cfg(target_os = "macos")]
+                    if crate::app::direct::hidden(&self.app) {
+                        in_dock(false);
+                    }
                     if let Some(w) = w {
                         w.set_visible(false);
+                        // Wayland has no hidden windows.
+                        if w.is_visible().is_none() {
+                            w.set_minimized(true);
+                        }
                     }
                 }
                 WinReq::Restore => {
+                    // Before the window comes: only then does it get the keyboard.
+                    #[cfg(target_os = "macos")]
+                    in_dock(true);
                     if let Some(w) = w {
-                        w.set_visible(true);
+                        show(w);
                         w.set_minimized(false);
                         w.focus_window();
                     }
+                    self.dirty = true;
                 }
             }
         }
@@ -315,12 +352,15 @@ impl ApplicationHandler<accesskit_winit::Event> for Win {
             &w,
             self.proxy.clone(),
         ));
-        w.set_visible(true);
+        let hidden = crate::app::direct::hidden(&self.app);
+        if !hidden {
+            show(&w);
+        }
         let w = Rc::new(w);
         let ctx = softbuffer::Context::new(w.clone()).ok();
         self.surface = ctx.and_then(|c| softbuffer::Surface::new(&c, w.clone()).ok());
         // Not when a test script drives it: it would take the focus from whoever is working.
-        if std::env::var_os("APH_LAUNCHER_SCRIPT").is_none() {
+        if !hidden && std::env::var_os("APH_LAUNCHER_SCRIPT").is_none() {
             w.focus_window();
         }
         self.window = Some(w);
@@ -443,9 +483,12 @@ impl ApplicationHandler<accesskit_winit::Event> for Win {
             if lively {
                 self.dirty = true;
             }
+            let hidden = crate::app::direct::hidden(&self.app);
             let pad = self.app.focused && self.pad.as_ref().is_some_and(|p| p.active.is_some());
             self.next_tick = now
-                + if self.app.moving() || pad || !self.drawn {
+                + if hidden && self.app.task.is_none() {
+                    IDLE
+                } else if self.app.moving() || pad || !self.drawn {
                     LIVELY
                 } else if self.app.task.is_some() {
                     WORKING
@@ -455,6 +498,7 @@ impl ApplicationHandler<accesskit_winit::Event> for Win {
         }
         self.window_requests(el);
         if self.dirty
+            && !crate::app::direct::hidden(&self.app)
             && let Some(w) = &self.window
         {
             w.request_redraw();
@@ -515,13 +559,17 @@ fn x11_answers() -> bool {
 
 /// Runs the window until it closes. True: a new launcher is in place, start it.
 pub fn run(app: App) -> Result<bool, String> {
+    // A test's window stays behind whatever the person at this Mac is doing. Asked out here: the
+    // app can't go into `catch_unwind`.
+    #[cfg(target_os = "macos")]
+    let behind =
+        std::env::var_os("APH_LAUNCHER_SCRIPT").is_some() || crate::app::direct::hidden(&app);
     // On Linux winit loads libxkbcommon (and libxkbcommon-x11 under X11) at run time and
     // panics when it is missing: say what to install instead.
     let el = std::panic::catch_unwind(|| {
         let mut b = EventLoop::with_user_event();
-        // A test's window stays behind whatever the person at this Mac is doing.
         #[cfg(target_os = "macos")]
-        if std::env::var_os("APH_LAUNCHER_SCRIPT").is_some() {
+        if behind {
             use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
             b.with_activation_policy(ActivationPolicy::Accessory)
                 .with_activate_ignoring_other_apps(false);

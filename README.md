@@ -15,7 +15,7 @@ Aphelion is Ratchet's ship in the Future games, and the farthest point of an orb
 
 ## How to play
 
-A Crack in Time plays on macOS, Windows, Linux and Android, from your own copy of the game with its 1.20 update. There's an iPhone and iPad build too, but it hasn't run on a real device yet. [docs/INSTALL.md](docs/INSTALL.md) has what you need and every step, and the [release notes](docs/RELEASE-NOTES-1.0.md) say what has been tested where.
+A Crack in Time plays on macOS, Windows, Linux and Android, from your own copy of the game with its 1.20 update. Tools of Destruction, Quest for Booty and Into the Nexus are in the launcher on computers as early versions, each built from your own disc. There's an iPhone and iPad build too, but it hasn't run on a real device yet. [docs/INSTALL.md](docs/INSTALL.md) has what you need and every step, and the [release notes](docs/RELEASE-NOTES-1.0.md) say what has been tested where.
 
 Most people want the launcher app. The `aphelion` command does the same from a terminal (`acit` is a short alias for it):
 
@@ -51,4 +51,4 @@ The PS2 games (Ratchet & Clank 1 to 3, Deadlocked) come next through a PS2 backe
 
 ## License
 
-GNU GPL, version 3 or later. See [LICENSE](LICENSE). Code from other projects keeps its own notice and is listed in [CREDITS.md](CREDITS.md). Contributors sign the [Contributor License Agreement](CLA.md) once; see [CONTRIBUTING.md](CONTRIBUTING.md).
+GNU GPL, version 3 or later, with a permission to combine it with the graphics makers' upscaling libraries. See [LICENSE](LICENSE) and [LICENSE-EXCEPTION.md](LICENSE-EXCEPTION.md). Code from other projects keeps its own notice and is listed in [CREDITS.md](CREDITS.md). Contributors sign the [Contributor License Agreement](CLA.md) once; see [CONTRIBUTING.md](CONTRIBUTING.md).

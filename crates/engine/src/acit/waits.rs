@@ -174,6 +174,8 @@ pub unsafe extern "C" fn aph_wait_begin(ctx: *mut Ctx) {
         g_acit_main_ctx.store(ctx, Ordering::Relaxed);
         lua::file(c, lua::main_state());
         cheat_menu::tick(c);
+        super::mods::tick(c);
+        super::auto_save::tick(c);
         super::skip_part::tick(c);
         crate::hero_health::hoverboots_frame();
         super::skip_part::easy_trial(c);

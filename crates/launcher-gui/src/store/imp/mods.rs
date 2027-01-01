@@ -7,6 +7,7 @@ use crate::util::{
     Progress, copy_tree, delete_tree, lower, name_of, read_text, stamp_now, stem_of, trim,
 };
 use crate::zipio;
+use aphelion_savesync::host;
 use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -44,6 +45,82 @@ fn subdirs(d: &Path) -> Vec<PathBuf> {
         .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
         .map(|e| e.path())
         .collect()
+}
+
+/// A save as a list shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SaveLine {
+    /// Its folder's name.
+    pub name: String,
+    pub place: String,
+    pub minutes: Option<u32>,
+    /// In ms since 1970; 0 when unknown.
+    pub saved: u64,
+    /// Which version of the save it is, or for one in the backups, its folder.
+    pub key: String,
+    pub deleted: bool,
+}
+
+impl SaveLine {
+    fn new(f: [&str; 4], key: &str, deleted: bool) -> Self {
+        Self {
+            name: f[0].to_owned(),
+            place: f[1].trim().to_owned(),
+            minutes: f[2].parse().ok(),
+            saved: f[3].parse().unwrap_or(0),
+            key: key.to_owned(),
+            deleted,
+        }
+    }
+
+    fn of_save(line: &str) -> Option<Self> {
+        let f: Vec<&str> = line.split('\t').collect();
+        let [name, place, minutes, saved, version] = f[..] else {
+            return None;
+        };
+        Some(Self::new([name, place, minutes, saved], version, false))
+    }
+
+    fn of_replaced(line: &str) -> Option<Self> {
+        let f: Vec<&str> = line.split('\t').collect();
+        let [folder, name, place, minutes, saved, gone] = f[..] else {
+            return None;
+        };
+        let gone = gone == "deleted";
+        Some(Self::new([name, place, minutes, saved], folder, gone))
+    }
+
+    /// Its slot, place, play time and date, those that are known.
+    pub fn text(&self) -> String {
+        let slot = self.name.rsplit('_').next().unwrap_or(&self.name);
+        let mut parts = vec![format!("Slot {slot}")];
+        if !self.place.is_empty() {
+            parts.push(self.place.clone());
+        }
+        if let Some(m) = self.minutes {
+            parts.push(format!("{}:{:02} played", m / 60, m % 60));
+        }
+        if self.saved > 0 {
+            let at = std::time::UNIX_EPOCH + std::time::Duration::from_millis(self.saved);
+            parts.push(format!("saved {}", crate::util::date_text(at)));
+        }
+        parts.join(", ")
+    }
+}
+
+/// What a save sync call said, as a result.
+fn said(text: &str) -> Result<(), String> {
+    text.strip_prefix("error: ")
+        .map_or(Ok(()), |e| Err(format!("{e}.")))
+}
+
+/// The folders' names, a line each.
+fn names_of(slots: &[PathBuf]) -> String {
+    slots
+        .iter()
+        .map(|s| name_of(s))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 impl Store {
@@ -300,6 +377,15 @@ impl Store {
         zipio::create(&self.saves(), zip)
     }
 
+    /// The file in a save slot whose date is when it was saved.
+    pub fn saved_file(&self, slot: &Path) -> PathBuf {
+        slot.join(if self.prof.is_acit() {
+            "GAME.SAV"
+        } else {
+            "PARAM.SFO"
+        })
+    }
+
     /// Save folders of this game in `dir`, up to three folders down. A whole RPCS3 folder has the
     /// game's update under the same name: A Crack in Time's saves have a `GAME.SAV`.
     fn find_slots(&self, dir: &Path) -> Vec<PathBuf> {
@@ -359,11 +445,13 @@ impl Store {
             self.backup_saves("before-import")
                 .map_err(|r| format!("Backing up the current saves failed: {r}"))?;
             let _ = fs::create_dir_all(self.saves());
+            let names = names_of(&slots);
             for s in slots {
                 let dst = self.saves().join(name_of(&s));
                 delete_tree(&dst);
                 copy_tree(&s, &dst, &Progress::default())?;
             }
+            super::note_saves(&host::came_back(&self.saves(), &names));
             return Ok(());
         }
         let tmp = self.data().join(".save-import");
@@ -381,6 +469,7 @@ impl Store {
         self.backup_saves("before-import")
             .map_err(|r| fail(format!("Backing up the current saves failed: {r}")))?;
         let _ = fs::create_dir_all(self.saves());
+        let names = names_of(&slots);
         for s in slots {
             let dst = self.saves().join(name_of(&s));
             delete_tree(&dst);
@@ -389,7 +478,46 @@ impl Store {
             }
         }
         delete_tree(&tmp);
+        super::note_saves(&host::came_back(&self.saves(), &names));
         Ok(())
+    }
+
+    /// Where a sync puts the saves it replaces, and a delete the deleted ones.
+    pub fn sync_backups(&self) -> PathBuf {
+        self.data().join("save-backups")
+    }
+
+    /// This game's saves, the last saved first.
+    pub fn saves_here(&self) -> Vec<SaveLine> {
+        let all = host::saves(&self.saves(), self.prof.save_ids);
+        all.lines().filter_map(SaveLine::of_save).collect()
+    }
+
+    /// The saves syncs replaced and those that were deleted, the last saved first.
+    pub fn replaced_saves(&self) -> Vec<SaveLine> {
+        let all = host::replaced_of(&self.sync_backups(), self.prof.save_ids);
+        all.lines().filter_map(SaveLine::of_replaced).collect()
+    }
+
+    /// Backs the saves up, then deletes `chosen`; the next sync deletes them on the other devices.
+    pub fn delete_saves(&self, chosen: &[SaveLine]) -> Result<(), String> {
+        self.backup_saves("before-delete")
+            .map_err(|r| format!("Backing up the saves failed, so nothing was deleted: {r}"))?;
+        let lines: Vec<String> = chosen
+            .iter()
+            .map(|s| format!("{}\t{}", s.name, s.key))
+            .collect();
+        said(&host::delete(
+            &self.saves(),
+            &self.sync_backups(),
+            &lines.join("\n"),
+        ))
+    }
+
+    /// Puts a save [`Store::replaced_saves`] listed back in its slot.
+    pub fn put_back(&self, save: &SaveLine) -> Result<(), String> {
+        let from = Path::new(&save.key);
+        said(&host::restore(&self.saves(), &self.sync_backups(), from))
     }
 
     pub fn restore_backup(&self, zip: &Path) -> Result<(), String> {
@@ -480,7 +608,11 @@ mod tests {
         // The game's own menu has this one.
         let plus = s.mods_dir().join("dualsense_plus");
         std::fs::create_dir_all(&plus).unwrap();
-        std::fs::write(plus.join("mod.json"), super::super::DS_PLUS_MOD_JSON).unwrap();
+        std::fs::write(
+            plus.join("mod.json"),
+            r#"{"id": "dualsense_plus", "name": "DualSense Plus", "settings": {"APH_DUALSENSE_PLUS": "1"}}"#,
+        )
+        .unwrap();
         let mods = s.mods();
         assert!(mods.iter().all(|m| m.id != "dualsense_plus"));
         let m = mods.iter().find(|m| m.id == "hdr_on");

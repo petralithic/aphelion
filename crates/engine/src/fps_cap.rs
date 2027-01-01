@@ -110,19 +110,20 @@ const FRACTIONAL_BASES: [i32; 12] = [24, 30, 48, 60, 72, 90, 120, 144, 165, 180,
 /// The frame rate for a display's reported refresh rate: a 59.94 Hz mode comes as 59 (119.88
 /// as 119, 143.86 as 143), and pacing at 59 shows about one frame a second twice on it, so
 /// those pace at the rate they round to.
-pub fn display_fps(hz: i32) -> i32 {
-    if FRACTIONAL_BASES.contains(&(hz + 1)) {
-        hz + 1
-    } else {
-        hz
+pub const fn display_fps(hz: i32) -> i32 {
+    let mut i = 0;
+    while i < FRACTIONAL_BASES.len() {
+        if FRACTIONAL_BASES[i] == hz + 1 {
+            return hz + 1;
+        }
+        i += 1;
     }
+    hz
 }
 
 /// The display rate [`DISPLAY`] paces to for the whole run: the first known one (10 Hz or
-/// more), kept in `slot`, then that one even when the window moves to another display. The
-/// game's 60 Hz frame counter switches source at 60 fps (crates/engine/src/acit), so a rate
-/// crossing 60 mid-run would make it jump; like any other cap change, a new rate takes effect
-/// at the next start. One value, read and set on its own: relaxed ordering is enough.
+/// more), kept in `slot`, then that one even when the window moves to another display. One
+/// value, read and set on its own: relaxed ordering is enough.
 pub fn pinned_display_hz(slot: &AtomicI32, live: i32) -> i32 {
     match slot.load(Ordering::Relaxed) {
         0 if live >= 10 => {
@@ -147,6 +148,14 @@ pub fn vblank_hz(fps: u32) -> u32 {
     } else {
         fps * 60_u32.div_ceil(fps)
     }
+}
+
+/// The pacing rate and the vblank rate of a game that runs at `max` frames a second at most and
+/// waits `vblanks` of them for each frame ([`crate::boot::game`]).
+pub fn paced(fps: u32, max: Option<u32>, vblanks: u32) -> (u32, u32) {
+    let fps = max.map_or(fps, |max| fps.min(max));
+    let least = fps.saturating_mul(vblanks).min(MAX_VBLANK_HZ);
+    (fps, vblank_hz(fps).max(least))
 }
 
 /// The menu's text for a cap. `display_hz` is the display's refresh rate (0 unknown);
@@ -187,8 +196,6 @@ pub fn label(cap: i32, display_hz: i32, present_limit: i32) -> String {
 /// The rate the game paces to under the present mode's own limit: Variable refresh keeps it
 /// a few frames under the display's refresh ([`present_mode::vrr_cap`]); every other mode
 /// leaves `fps` as it is. `present_limit` is the renderer's ([`present_mode::current_limit`]).
-/// The cap is over 60 when there is one, so a pace over 60 stays over 60 (the game's 60 Hz
-/// counter switches source there).
 pub fn with_present_limit(fps: u32, display_hz: i32, present_limit: i32) -> u32 {
     match present_limit {
         present_mode::LIMIT_VRR => match present_mode::vrr_cap(display_hz) {
@@ -279,6 +286,21 @@ mod tests {
         assert_eq!(vblank_hz(45), 90);
         assert_eq!(vblank_hz(144), 144);
         assert_eq!(vblank_hz(UNLOCKED_FPS), MAX_VBLANK_HZ);
+    }
+
+    #[test]
+    fn a_games_own_limit_holds_and_its_vblanks_keep_up() {
+        // A game with neither is paced as it was.
+        for fps in [30, 40, 45, 60, 90, 144, 1200, UNLOCKED_FPS] {
+            assert_eq!(paced(fps, None, 1), (fps, vblank_hz(fps)));
+        }
+        // Two vblanks a frame, 60 frames a second at most.
+        assert_eq!(paced(UNLOCKED_FPS, Some(60), 2), (60, 120));
+        assert_eq!(paced(144, Some(60), 2), (60, 120));
+        assert_eq!(paced(60, Some(60), 2), (60, 120));
+        assert_eq!(paced(45, Some(60), 2), (45, 90));
+        assert_eq!(paced(30, Some(60), 2), (30, 60));
+        assert_eq!(paced(UNLOCKED_FPS, None, 2), (UNLOCKED_FPS, MAX_VBLANK_HZ));
     }
 
     #[test]

@@ -14,7 +14,7 @@
 
 use super::fetch;
 use super::progress::Progress;
-use super::{Error, Result};
+use super::{Code, Error, Result};
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::Read;
@@ -296,10 +296,13 @@ pub fn ensure_in(
             match fetch::download(a.url, &part) {
                 Ok(()) => break,
                 Err(e) if tries == 3 => {
-                    return Err(Error::msg(format!(
-                        "downloading {} failed ({e}); check the connection and run `aphelion build` again, it resumes",
-                        a.url
-                    )));
+                    return Err(Error::coded(
+                        Code::Download,
+                        format!(
+                            "downloading {} failed ({e}); check the connection and run `aphelion build` again, it resumes",
+                            a.url
+                        ),
+                    ));
                 }
                 Err(e) => progress.log(&format!(
                     "the download of {} stopped ({e}); resuming",
@@ -310,10 +313,13 @@ pub fn ensure_in(
         let got = sha256_file(&part)?;
         if got != a.sha256 {
             let _ = fs::remove_file(&part);
-            return Err(Error::msg(format!(
-                "{file} has SHA-256 {got}, not the pinned {}: the download was damaged or replaced; it was removed, so run `aphelion build` again",
-                a.sha256
-            )));
+            return Err(Error::coded(
+                Code::Download,
+                format!(
+                    "{file} has SHA-256 {got}, not the pinned {}: the download was damaged or replaced; it was removed, so run `aphelion build` again",
+                    a.sha256
+                ),
+            ));
         }
         fs::rename(&part, &done).map_err(|e| Error::io(&done, &e))?;
     }
@@ -368,7 +374,8 @@ pub const fn host() -> (&'static str, &'static str) {
 /// The macOS SDK from the Command Line Tools, or how to get it.
 fn mac_sdk() -> Result<PathBuf> {
     let missing = || {
-        Error::msg(
+        Error::coded(
+            Code::AppleTools,
             "the Command Line Tools for Xcode aren't installed: run `xcode-select --install`, \
              accept Apple's prompt, then run `aphelion build` again (macOS builds need Apple's SDK)",
         )

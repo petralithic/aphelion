@@ -4,8 +4,11 @@
 use super::Lifted;
 use aphelion_engine::jobs::narrow_cmd::{self, Ran};
 use aphelion_engine::jobs::simd::in_spu_mode;
-use aphelion_engine::replay::{Bench, Job, ReplayMfc, default_dir, load_job};
+use aphelion_engine::replay::{Bench, Job, ReplayMfc};
 use perihelion_runtime::spu::ls::{LS_SIZE, Ls};
+
+/// Where the job keeps the address of the data of the item it tests.
+pub const DATA: u32 = 0x14F14;
 
 /// A bench that puts back the whole store at its first run: one that went wrong may have changed
 /// more than its recording says.
@@ -15,16 +18,17 @@ fn whole(ls: *mut u8) -> Bench {
 }
 
 /// Every recorded command through the Rust loop and the lifted one: the same transfers, as
-/// recorded, and the same state of the job's own after them.
+/// recorded, and the same state of the job's own after them. One whose mesh is in main memory is
+/// left to the lifted code at that test, and ends the same too.
 #[test]
 fn a_command_does_what_the_recorded_one_did() {
-    let (Some(rec), Some(mut lifted)) = (load_job(&default_dir(), Job::NpCmd), Lifted::new())
-    else {
+    let (Some(rec), Some(mut lifted)) = (crate::recorded(Job::NpCmd), Lifted::new()) else {
         eprintln!("no np-cmd recording or lifted code: skipped");
         return;
     };
     let p = lifted.ls();
     let (mut ran, mut handed, mut stopped, mut bad) = (0, [0; 3], 0, Vec::new());
+    let mut far = 0;
     for (i, run) in rec.runs.iter().enumerate() {
         // A contact test can branch into the middle of its overlay, where no lifted function
         // starts: the game's runtime interprets from there, and the replay can't.
@@ -56,17 +60,28 @@ fn a_command_does_what_the_recorded_one_did() {
             in_spu_mode(|| {
                 end = narrow_cmd::run_up_to(&mut ls, &mut mfc, regs[1][0], regs[3][0], most);
             });
+            let mut declined = false;
             let done = match end {
                 Ran::Done => true,
                 Ran::Not => panic!("command {i} isn't in Rust"),
                 Ran::Partly(left) => {
-                    assert_ne!(most, u32::MAX, "command {i} was left at {:05X}", left.at);
+                    if most == u32::MAX {
+                        // Its mesh's address in main memory, 0 for one that came with the item.
+                        let mesh = ls.w(ls.w(DATA) + 0x2C);
+                        assert_ne!(mesh, 0, "command {i} was left at {:05X}", left.at);
+                        declined = true;
+                        far += 1;
+                    }
                     left.enter(&mut ls, &mut regs);
                     let mut went = Ok(());
                     in_spu_mode(|| {
                         went = lifted.call_at(Job::NpCmd, left.at, &mut regs, &mut mfc);
                     });
                     match went {
+                        Err(e) if no_replay(&e) && declined => {
+                            stopped += 1;
+                            break;
+                        }
                         Err(e) if no_replay(&e) => continue,
                         Err(e) => bad.push((i, most, format!("{:05X}: {e}", left.at))),
                         Ok(()) => {
@@ -97,13 +112,14 @@ fn a_command_does_what_the_recorded_one_did() {
                 ))
             });
             bad.extend(why.map(|w| (i, most, w)));
-            if done && most != u32::MAX {
+            if declined || (done && most != u32::MAX) {
                 break;
             }
         }
         ran += 1;
     }
     eprintln!("{ran} commands in Rust, {stopped} the replay can't run lifted");
+    eprintln!("{far} left to the lifted code for a mesh in main memory");
     eprintln!("left at a test, at the last of several, after them: {handed:?} runs");
     assert!(
         bad.is_empty(),

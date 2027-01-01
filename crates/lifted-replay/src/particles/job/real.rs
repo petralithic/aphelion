@@ -2,15 +2,14 @@
 
 use super::*;
 use aphelion_engine::jobs::particles::whole;
-use aphelion_engine::replay::{Bench, default_dir, load_job};
+use aphelion_engine::replay::Bench;
 
 /// Each run in the original's code and then in Rust, on the same recorded input: they send the
 /// same bytes to main memory, in the same order.
 #[test]
 fn real_runs_play_as_the_lifted_ones() {
     let mut l = Lifted::new().expect("lifted code is compiled in");
-    let Some(rec) = load_job(&default_dir(), Job::Particles).filter(|_| l.has(Job::Particles))
-    else {
+    let Some(rec) = crate::recorded(Job::Particles).filter(|_| l.has(Job::Particles)) else {
         eprintln!("no recorded particle runs");
         return;
     };
@@ -32,7 +31,7 @@ fn real_runs_play_as_the_lifted_ones() {
                 let ended = if ours {
                     // SAFETY: as above.
                     let mut ls = unsafe { Ls::from_ptr(p) };
-                    whole::run(&mut ls, &regs, &mut mfc, Fpu::current());
+                    whole::run(&mut ls, &mut regs, &mut mfc, Fpu::current());
                     Ok(())
                 } else {
                     l.call(Job::Particles, &mut regs, &mut mfc)

@@ -7,11 +7,13 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use aphelion_games::ACIT_UPDATE;
+
 use crate::game_import::sfo_field;
 use crate::{Result, eboot, invalid};
 
 /// Where the update is installed, under `dev_hdd0`.
-pub const INSTALL_DIR: &str = "game/BCUS98124";
+pub const INSTALL_DIR: &str = ACIT_UPDATE.install_dir;
 /// The update's decrypted program, in the update's folder.
 pub const PROGRAM: &str = "USRDIR/EBOOT.ELF";
 
@@ -146,13 +148,13 @@ pub fn validate(dir: &Path) -> Result<()> {
 pub fn check_param_sfo(sfo: &[u8]) -> Result<()> {
     let title = sfo_field(sfo, "TITLE_ID")?;
     let version = sfo_field(sfo, "APP_VER")?;
-    if title.as_deref() != Some("BCUS98124") {
+    if title.as_deref() != Some(ACIT_UPDATE.title_id) {
         return Err(invalid(format!(
             "This update is for {}, not A Crack in Time (BCUS98124).",
             title.as_deref().unwrap_or("another game")
         )));
     }
-    if version.as_deref() != Some("01.20") {
+    if version.as_deref() != Some(ACIT_UPDATE.app_ver) {
         return Err(invalid(format!(
             "This is update {}; Aphelion plays update 01.20.",
             version.as_deref().unwrap_or("of an unknown version")

@@ -33,6 +33,15 @@
 //! it off; `APH_COLLREC_INJECT=<n>` sets the bit in the copy of every n-th narrow-phase fetch
 //! (a test of this path).
 //!
+//! Into the Nexus runs the same two jobs (C2BA80 narrow, C1F680 broad) with a shorter record
+//! head: the type and its done bit (0x80) are one byte at +0x15. A done bit in the lane's copy
+//! costs it more there: the lookups that follow don't wrap round the local store to the plain
+//! type's, so the pre-handler (0xFCC8) and then the callback for each item (0xFD20) are whatever
+//! data lies past their tables. 7 of 46 kept logs have lanes that ended in such a call
+//! ("[pm-end] ... lr=0x0FD18", 31 times), and one that lands in code can keep the lane, and the
+//! main thread's wait for it, going for seconds.
+//! [`LAYOUTS`] has both games' places; a lane is recognised by its job's GUID.
+//!
 //! Locking: the table and the counters' writes happen only inside the runtime's lock-line lock
 //! (`spu_lockline_lock`): the GET hook takes it, and the runtime calls the PUT and write hooks
 //! with it held. The counters are atomics so the stall report can read them without the lock.
@@ -60,15 +69,55 @@ unsafe extern "C" {
     static mut g_spu_put_skip_hook: Option<PutHook>;
 }
 
-/// Job GUID at LS 0x100: narrow, broad.
-const GUID: [u32; 2] = [0x4359_3402, 0x4248_D602];
-/// Where each job keeps its copy of the record in its local store.
-const COPY: [u32; 2] = [0x14F60, 0xCA00];
+/// Where one game's two jobs, narrow and broad, keep the record and what is in it.
+#[derive(Clone, Copy)]
+struct Layout {
+    /// Job GUID at LS 0x100.
+    guid: [u32; 2],
+    /// Each job's copy of the record in its local store.
+    copy: [u32; 2],
+    /// The type's bytes in the record, big-endian; the first one's top bit is "done".
+    ty: (usize, usize),
+    /// The narrow job's pre-handler table in its local store, indexed by the type.
+    pre_handlers: u32,
+}
+
+impl Layout {
+    fn ty(&self, record: &[u8]) -> u32 {
+        record[self.ty.0..self.ty.0 + self.ty.1]
+            .iter()
+            .fold(0, |v, &b| v << 8 | u32::from(b))
+    }
+}
+
+/// A Crack in Time's and Into the Nexus's.
+const LAYOUTS: [Layout; 2] = [
+    Layout {
+        guid: [0x4359_3402, 0x4248_D602],
+        copy: [0x14F60, 0xCA00],
+        ty: (0x18, 2),
+        pre_handlers: 0x10BD0,
+    },
+    Layout {
+        guid: [0x429F_1A02, 0x43EE_1C02],
+        copy: [0x150E0, 0xC680],
+        ty: (0x15, 1),
+        pre_handlers: 0x10D50,
+    },
+];
+
+/// The job whose copy of the record, `into` bytes in, is at `lsa`: its game's layout, and 0 for
+/// the narrow phase or 1 for the broad one.
+fn job_at(ls: &[u8], lsa: u32, into: u32) -> Option<(&'static Layout, usize)> {
+    LAYOUTS.iter().find_map(|l| {
+        let k = l.copy.iter().position(|&c| c + into == lsa)?;
+        (be32(&ls[0x100..]) == l.guid[k]).then_some((l, k))
+    })
+}
+
 const WHO: [&str; 2] = ["narrow-phase", "broad-phase"];
 /// The record's size, and the size of every fetch the hook takes.
 const REC: u32 = 0xA0;
-/// CollNarrow's pre-handler table in its local store, indexed by the type halfword.
-const PRE_HANDLERS: u32 = 0x10BD0;
 const LS_MASK: u32 = 0x3FFFC;
 
 /// Besides a few fixed records (0x00F3CE00, the one in both owner freezes, is rewritten every
@@ -343,15 +392,15 @@ fn print_log() {
 /// tests the path, and clears it when `clear` (the lane then takes the zero-word path without
 /// the call). Returns the type the lane would have read, its pre-handler slot in the local
 /// store and the word there.
-fn backstop(copy: &mut [u8], ls: &[u8], inject: bool, clear: bool) -> (u32, u32, u32) {
+fn backstop(l: &Layout, copy: &mut [u8], ls: &[u8], inject: bool, clear: bool) -> (u32, u32, u32) {
     if inject {
-        copy[0x18] |= 0x80;
+        copy[l.ty.0] |= 0x80;
     }
-    let ty = u32::from(copy[0x18]) << 8 | u32::from(copy[0x19]);
-    let slot = (PRE_HANDLERS + 4 * ty) & LS_MASK;
+    let ty = l.ty(copy);
+    let slot = (l.pre_handlers + 4 * ty) & LS_MASK;
     let word = be32(&ls[slot as usize..]);
     if clear {
-        copy[0x18] &= 0x7F;
+        copy[l.ty.0] &= 0x7F;
     }
     (ty, slot, word)
 }
@@ -378,16 +427,11 @@ unsafe extern "C" fn acit_collrec_get(
     if !matches!(LOG.get(), Log::None) {
         print_log();
     }
-    let k = match lsa {
-        l if l == COPY[0] => 0,
-        l if l == COPY[1] => 1,
-        _ => return 0,
-    };
     // SAFETY: the local store is 256 KB (hook contract).
     let ls = unsafe { std::slice::from_raw_parts(ls, 0x40000) };
-    if be32(&ls[0x100..]) != GUID[k] {
+    let Some((l, k)) = job_at(ls, lsa, 0) else {
         return 0;
-    }
+    };
     // SAFETY: the lock guards the table (module docs).
     unsafe { spu_lockline_lock() };
     // SAFETY: inside the lock.
@@ -428,7 +472,7 @@ unsafe extern "C" fn acit_collrec_get(
     let inject = k == 0 && every > 0 && (NARROW_GETS.fetch_add(1, Relaxed) + 1) % every == 0;
     // SAFETY: `src` holds `size` bytes (hook contract); read under the lock.
     let src = unsafe { std::slice::from_raw_parts(src, REC as usize) };
-    let done = k == 0 && (src[0x18] & 0x80 != 0 || inject);
+    let done = k == 0 && (src[l.ty.0] & 0x80 != 0 || inject);
     if done && clear() && !t.recs[i].marked {
         // It raced once: check its write-backs from now on.
         t.mark(i);
@@ -469,7 +513,7 @@ unsafe extern "C" fn acit_collrec_get(
     if done {
         // The lane would call LS[0x10BD0 + 4 * type]: module docs.
         FETCHED_DONE.fetch_add(1, Relaxed);
-        let (ty, slot, word) = backstop(dst, ls, inject, clear());
+        let (ty, slot, word) = backstop(l, dst, ls, inject, clear());
         LOG.set(Log::FetchedDone {
             done_by: r.done_by,
             ea,
@@ -502,15 +546,13 @@ unsafe extern "C" fn acit_collrec_put(
     if size != 16 {
         return 0;
     }
-    let k = match lsa {
-        l if l == COPY[0] + 0x10 => 0,
-        l if l == COPY[1] + 0x10 => 1,
-        _ => return 0,
-    };
-    let s = SNAPS.with(|s| s.get()[k]);
     // SAFETY: the local store is 256 KB (hook contract).
     let ls = unsafe { std::slice::from_raw_parts(ls, 0x40000) };
-    if s.spu != spu.cast_const() || ea != s.ea + 0x10 || be32(&ls[0x100..]) != GUID[k] {
+    let Some((l, k)) = job_at(ls, lsa, 0x10) else {
+        return 0;
+    };
+    let s = SNAPS.with(|s| s.get()[k]);
+    if s.spu != spu.cast_const() || ea != s.ea + 0x10 {
         return 0;
     }
     // SAFETY: the lock is held (hook contract).
@@ -521,10 +563,10 @@ unsafe extern "C" fn acit_collrec_put(
     if t.recs[i].inc != s.inc {
         return 0; // table restarted since this copy: unchecked, as before
     }
-    let q = &ls[lsa as usize..lsa as usize + 16];
+    let copy = &ls[lsa as usize - 0x10..lsa as usize + 0x10];
     let r = &mut t.recs[i];
     if r.generation == s.generation || keep() {
-        if q[8] & 0x80 != 0 {
+        if copy[l.ty.0] & 0x80 != 0 {
             r.done_gen = s.generation;
             r.done_by = k as i32;
         }
@@ -536,7 +578,7 @@ unsafe extern "C" fn acit_collrec_put(
     LOG.set(Log::Stale {
         k,
         ea: s.ea,
-        ty: u32::from(q[8]) << 8 | u32::from(q[9]),
+        ty: l.ty(copy),
         was: s.generation,
         now: r.generation,
     });
@@ -596,7 +638,7 @@ mod tests {
         copy[0x18] = 0x80;
         copy[0x19] = 0x04;
         assert_eq!(
-            backstop(&mut copy, &ls, false, true),
+            backstop(&LAYOUTS[0], &mut copy, &ls, false, true),
             (0x8004, 0x30BE0, 0xDEAD_BEEF)
         );
         assert_eq!((copy[0x18], copy[0x19]), (0x00, 0x04));
@@ -608,7 +650,10 @@ mod tests {
         let ls = vec![0u8; 0x40000];
         let mut copy = [0u8; REC as usize];
         copy[0x18] = 0x80;
-        assert_eq!(backstop(&mut copy, &ls, false, false), (0x8000, 0x30BD0, 0));
+        assert_eq!(
+            backstop(&LAYOUTS[0], &mut copy, &ls, false, false),
+            (0x8000, 0x30BD0, 0)
+        );
         assert_eq!(copy[0x18], 0x80);
     }
 
@@ -619,8 +664,32 @@ mod tests {
         let ls = vec![0u8; 0x40000];
         let mut copy = [0u8; REC as usize];
         copy[0x19] = 0x04;
-        assert_eq!(backstop(&mut copy, &ls, true, true).0, 0x8004);
+        assert_eq!(backstop(&LAYOUTS[0], &mut copy, &ls, true, true).0, 0x8004);
         assert_eq!(copy[0x18], 0x00);
+    }
+
+    /// Into the Nexus's type is a byte: 0x82 is command 2 already done, and its
+    /// pre-handler would be the word 0x208 past the table's start.
+    #[test]
+    fn nexus_done_bit_is_in_the_type_byte() {
+        let l = &LAYOUTS[1];
+        let mut ls = vec![0u8; 0x40000];
+        ls[0x100..0x104].copy_from_slice(&0x429F_1A02u32.to_be_bytes());
+        ls[0x10F58..0x10F5C].copy_from_slice(&0x3F80_0000u32.to_be_bytes());
+        let mut copy = [0u8; REC as usize];
+        copy[0x15] = 0x82;
+        assert_eq!(
+            backstop(l, &mut copy, &ls, false, true),
+            (0x82, 0x10F58, 0x3F80_0000)
+        );
+        assert_eq!(copy[0x15], 0x02);
+        assert_eq!(job_at(&ls, 0x150E0, 0).map(|j| j.1), Some(0));
+        assert_eq!(job_at(&ls, 0x150F0, 0x10).map(|j| j.1), Some(0));
+        // The other job's place, the other game's, and another job at the same place.
+        assert!(job_at(&ls, 0xC680, 0).is_none());
+        assert!(job_at(&ls, 0x14F60, 0).is_none());
+        ls[0x100] = 0;
+        assert!(job_at(&ls, 0x150E0, 0).is_none());
     }
 
     /// The table finds what it added, and only that. (`reset` calls into the runtime, which

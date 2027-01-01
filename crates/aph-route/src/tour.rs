@@ -36,6 +36,8 @@ pub struct Tour {
     pub levels: Vec<u32>,
     /// Extra game variables for the Remastered run (`K=V,K=V`).
     pub remaster_env: String,
+    /// The looks to capture, of [`LOOKS`] (`APH_TOUR_LOOKS`).
+    pub looks: Vec<&'static str>,
     /// Seconds from Cross at the menu to the capture.
     pub wait_s: u64,
     /// Pad inputs after Cross, in both looks so both see the same place: (seconds after Cross,
@@ -48,6 +50,24 @@ pub struct Tour {
 const RUN: &str = "acit-headless-stk-tour";
 const WORK: &str = "tour-work";
 const LOOKS: [&str; 2] = ["classic", "remastered"];
+/// The game's line when it missed every press of LOAD and stays on its menu, how many times such a
+/// run is made in all, and the error of the last.
+const STUCK_LINE: &str = "the load list never came";
+const TRIES: u32 = 3;
+const STUCK: &str = "the game stayed on its menu";
+
+/// The looks `text` names (`remastered`, or `classic,remastered`): both when it is empty.
+pub fn parse_looks(text: &str) -> Result<Vec<&'static str>, String> {
+    if text.trim().is_empty() {
+        return Ok(LOOKS.to_vec());
+    }
+    text.split(',')
+        .map(|w| {
+            let known = LOOKS.into_iter().find(|l| *l == w.trim());
+            known.ok_or_else(|| format!("no look {w:?}: classic or remastered"))
+        })
+        .collect()
+}
 
 /// The seed folders to visit, by level number.
 pub(crate) fn seeds(t: &Tour) -> io::Result<Vec<(u32, String, PathBuf)>> {
@@ -161,9 +181,36 @@ fn wait_for_no_game() -> Result<(), String> {
     Ok(())
 }
 
+/// `game_env` with the game's own "continue at start" off, unless it names that setting itself.
+fn one_press(game_env: &str) -> String {
+    if game_env.contains("APH_AUTO_CONTINUE=") {
+        game_env.to_string()
+    } else {
+        format!("{game_env},APH_AUTO_CONTINUE=0")
+    }
+}
+
 /// Captures one frame of `seed` with `game_env` (passed as `RCCIT_GAME_ENV`), writing
-/// `<stem>.png`, `<stem>.game.log` and `<stem>.runner.log` in `dest_dir`.
+/// `<stem>.png`, `<stem>.game.log` and `<stem>.runner.log` in `dest_dir`. A run that never leaves
+/// the menu is made again.
 pub(crate) fn capture_one(
+    t: &Tour,
+    seed: &Path,
+    dest_dir: &Path,
+    stem: &str,
+    game_env: &str,
+) -> Result<PathBuf, String> {
+    let mut last = Err(STUCK.into());
+    for _ in 0..TRIES {
+        last = try_capture(t, seed, dest_dir, stem, game_env);
+        if !last.as_ref().is_err_and(|e| e == STUCK) || CANCEL.load(Ordering::SeqCst) {
+            break;
+        }
+    }
+    last
+}
+
+fn try_capture(
     t: &Tour,
     seed: &Path,
     dest_dir: &Path,
@@ -196,6 +243,9 @@ pub(crate) fn capture_one(
         fs::copy(seed.join(f), slot.join(f)).map_err(|e| format!("{f}: {e}"))?;
     }
     fs::copy(&t.bin, work.join("acit")).map_err(|e| format!("{}: {e}", t.bin.display()))?;
+    // One press of LOAD, this one: the game's own "continue at start" would race it, and a press it
+    // loses goes into the level and is logged as a run stuck on the menu.
+    let game_env = &one_press(game_env);
     // A marker left by an earlier run would start this run's capture at once.
     let mark = marker(game_env);
     if let Some(m) = &mark {
@@ -242,7 +292,11 @@ pub(crate) fn capture_one(
                     }
                     request(&run, &format!("input {input}")).map_err(|e| e.to_string())?;
                 }
-                sleep_unless_cancelled(t.wait_s.saturating_sub(at));
+                let left = t.wait_s.saturating_sub(at);
+                let stuck = || fs::read_to_string(&game_log).is_ok_and(|l| l.contains(STUCK_LINE));
+                if wait_for(&mut child, left, stuck) || stuck() {
+                    return Err(STUCK.into());
+                }
                 request(&run, "capture").map_err(|e| e.to_string())
             })
             .and_then(|()| {
@@ -358,7 +412,7 @@ pub(crate) fn check_scratch(t: &Tour, prefix: &str, emit: &mut dyn FnMut(&str)) 
     true
 }
 
-/// Runs the tour; true if every level was captured in both looks.
+/// Runs the tour; true if every level was captured in every look asked for.
 pub fn run(t: &Tour, emit: &mut dyn FnMut(&str)) -> bool {
     if !check_scratch(t, "tour", emit) {
         return false;
@@ -382,7 +436,7 @@ pub fn run(t: &Tour, emit: &mut dyn FnMut(&str)) -> bool {
     let mut pairs = Vec::new();
     for (n, slug, seed) in &levels {
         let mut shots = Vec::new();
-        for look in LOOKS {
+        for look in &t.looks {
             if CANCEL.load(Ordering::SeqCst) {
                 return false;
             }
@@ -640,6 +694,16 @@ mod tests {
     }
 
     #[test]
+    fn a_tour_presses_load_once_unless_told_otherwise() {
+        assert_eq!(
+            one_press("APH_LOOK=remastered"),
+            "APH_LOOK=remastered,APH_AUTO_CONTINUE=0"
+        );
+        let own = "APH_LOOK=original,APH_AUTO_CONTINUE=1";
+        assert_eq!(one_press(own), own);
+    }
+
+    #[test]
     fn the_capture_marker_comes_from_the_game_variables() {
         assert_eq!(
             marker("APH_LOOK=remastered,RSX_CAPTURE=/c,RSX_CAPTURE_AFTER_FILE=/m/go"),
@@ -665,6 +729,13 @@ mod tests {
         assert!(parse_steps("5 stop").is_err());
         assert_eq!(parse_steps("5 0x1000; 6 mark").unwrap()[1].1, "mark");
         assert!(parse_steps("5").is_err());
+    }
+
+    #[test]
+    fn looks_default_to_both_and_a_wrong_one_is_refused() {
+        assert_eq!(parse_looks("").unwrap(), LOOKS);
+        assert_eq!(parse_looks(" remastered ").unwrap(), ["remastered"]);
+        assert!(parse_looks("remastered,remade").is_err());
     }
 
     #[test]

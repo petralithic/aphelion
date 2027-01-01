@@ -5,7 +5,9 @@
 //!
 //!     lift-spu-jobs [EBOOT.ELF] [--only 0xB9B580,0xB8A980,...] [--root APH] [--jobs N]
 //!     lift-spu-jobs [EBOOT.ELF] --extra | --sub | --policy
+//!     lift-spu-jobs [EBOOT.ELF] --game DIR [--extra | --sub | --policy]
 //!     lift-spu-jobs --merge-starts FILE
+//!     lift-spu-jobs --replay DIR [LIFT]
 //!
 //! Insomniac's igPm SPURS policy module DMAs each job binary into LS 0x100 and branches into
 //! it, so dozens of different programs share the same local-store addresses. Each job starts
@@ -18,6 +20,9 @@
 //! --extra: code blocks a policy module copies into LS at run time -> spu_extra.c.
 //! --sub: job modules a parent job loads above itself, lifted relocatable -> spu_sub.c.
 //! --policy: the raw SPURS policy modules -> policy_modules.c (was lift_policy_modules.py).
+//! --replay: a copy of a lift (default: out/BCUS98124-1.20) with what crates/lifted-replay's tests
+//! need besides (replay.rs).
+//! --game: another game, by the tables of DIR/game.toml (game.rs), DIR as the root.
 //!
 //! APH_OUT, APH_SPU_DIR: where the raw blocks and the lifts go (as the Python).
 //!
@@ -33,10 +38,13 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 mod direct;
+mod game;
 mod kernels;
 mod leaves;
-mod modules;
+mod listed;
+mod nexus;
 mod policy;
+mod replay;
 
 use kernels::*;
 use policy::*;
@@ -81,7 +89,7 @@ const SUB_SKIP: &[(u64, u64)] = &[(0xC17B00, 0xA00), (0xAD8F80, 0x3F580)];
 /// on where no other module has the same.
 ///
 /// At a module's usual address the runtime compares these and the function it enters, no more
-/// (spu_channels.c, spu_lookup_fixed). BD5500 and BD6300 share their first function and what is at
+/// (Perihelion, `spu::code`). BD5500 and BD6300 share their first function and what is at
 /// [`SUB_ANCHOR`], so with that as both their anchors one ran as the other. BCF400 and BD0480 are
 /// alike for their first 0x373 bytes.
 fn anchor(modules: &[&[u8]], i: usize) -> Result<usize> {
@@ -251,6 +259,30 @@ fn read_starts(root: &Path) -> BTreeMap<String, BTreeSet<u64>> {
     out
 }
 
+/// Entry points of relocatable modules, as offsets into them (scripts/spu_submodule_entries.txt,
+/// "<module address> <offset>" per line): {module address: {offset}}
+fn read_offsets(root: &Path) -> Result<HashMap<u64, BTreeSet<u64>>> {
+    let mut offsets: HashMap<u64, BTreeSet<u64>> = HashMap::new();
+    if let Ok(text) = fs::read_to_string(root.join("scripts/spu_submodule_entries.txt")) {
+        for line in text.lines() {
+            let p: Vec<&str> = line
+                .split('#')
+                .next()
+                .unwrap_or("")
+                .split_whitespace()
+                .collect();
+            if p.len() >= 2 {
+                let (ea, o) = (
+                    u64::from_str_radix(p[0], 16).map_err(|e| e.to_string())?,
+                    u64::from_str_radix(p[1], 16).map_err(|e| e.to_string())?,
+                );
+                offsets.entry(ea).or_default().insert(o);
+            }
+        }
+    }
+    Ok(offsets)
+}
+
 fn merge_starts(root: &Path, path: &Path) -> Result<()> {
     let mut cur = read_starts(root);
     let n0: usize = cur.values().map(BTreeSet::len).sum();
@@ -275,6 +307,22 @@ fn merge_starts(root: &Path, path: &Path) -> Result<()> {
     let n1: usize = cur.values().map(BTreeSet::len).sum();
     println!("{n1} start(s) in scripts/spu_starts.txt ({} new)", n1 - n0);
     Ok(())
+}
+
+/// The top of igPm's loop goes to the Rust one (crates/engine `ffi::igpm`), which runs the lanes: the
+/// lifted loop only runs what is left of a turn whose job left the call stack behind.
+fn patch_igpm_loop(path: &Path) -> Result<()> {
+    let text = acit_lift::read(path)?;
+    let top: &[u8] = b"void igpm_rt_spu_func_0003F67C(spu_context* SPU_RESTRICT ctx) {";
+    if !acit_lift::contains(&text, top) {
+        return Err(
+            "igpm_rt: no function at its loop's top 0x3F67C: review patch_igpm_loop".into(),
+        );
+    }
+    let mut to = b"extern int aph_igpm_again(void*);\n".to_vec();
+    to.extend_from_slice(top);
+    to.extend_from_slice(b"\n        if (aph_igpm_again(ctx)) return;");
+    acit_lift::write(path, &acit_lift::replace_first(&text, top, &to))
 }
 
 /// igPm clears local store 16 bytes a turn before each job: a plain loop, not two
@@ -507,6 +555,78 @@ fn main_jobs(
     write_if_changed(&c.spu_dir.join("spu_jobs.c"), text.as_bytes())
 }
 
+/// Puts the kernels and the recorder into the lifts of the game's SPU ELF images (lift-libsre has
+/// just made them).
+fn hook_images(
+    c: &Ctx,
+    d: &[u8],
+    sg: &[(u64, u64, u64)],
+    version: Option<&UpdateInputs>,
+) -> Result<()> {
+    let dirs = fs::read_dir(&c.spu_dir).map_err(|e| format!("{}: {e}", c.spu_dir.display()))?;
+    for dir in dirs.flatten() {
+        let name = dir.file_name().to_string_lossy().into_owned();
+        let file = dir.path().join("spu_recomp.c");
+        for &(start, image, sha, entry, kernel) in NATIVE_IMAGES {
+            let batch = format!("{kernel}_batch(");
+            if !name.starts_with(start)
+                || acit_lift::contains(&acit_lift::read(&file)?, batch.as_bytes())
+            {
+                continue;
+            }
+            let (_, ea, size, _) = ELF_OVERLAYS[image];
+            let code = spu::read(d, sg, spu::mapped(version, ea)?, size)
+                .ok_or_else(|| format!("{name}: not in a loaded segment"))?;
+            let got = acit_lift::sha256_hex(code);
+            if got != sha {
+                return Err(format!(
+                    "{name}: {kernel} was written for the image {sha}, but this one is {got}; check \
+                     the kernel against it first"
+                ));
+            }
+            patch_native_batch(&file, &name, entry, kernel)?;
+        }
+        for &(start, entry, id) in RECORDED_IMAGES {
+            if name.starts_with(start)
+                && !acit_lift::contains(&acit_lift::read(&file)?, b"aph_record_begin")
+            {
+                patch_record(&file, &name, entry, id, true)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The same kernels in the second lift of such a program, which goes wherever it is loaded (the one
+/// of ELF_OVERLAYS whose EBOOT address `ea` is; no other module has any). Once the program branches
+/// indirectly, the runtime may go on in this lift, and its calls then stay there. The kernels know
+/// the program's addresses, so they run only where it usually is.
+fn hook_second_lift(file: &Path, name: &str, ea: u64, raw: &[u8]) -> Result<()> {
+    for &(_, image, sha, entry, kernel) in NATIVE_IMAGES {
+        let (_, at, size, _) = ELF_OVERLAYS[image];
+        if at != ea {
+            continue;
+        }
+        let code = raw.get(..size as usize);
+        if code.is_none_or(|code| acit_lift::sha256_hex(code) != sha) {
+            return Err(format!(
+                "{name}: not the image that {kernel} was written for ({sha}); check the kernel \
+                 against it first"
+            ));
+        }
+        patch_native_batch(file, name, entry, kernel)?;
+        let call = format!("const int aph = {kernel}_batch(");
+        let text = acit_lift::read(file)?;
+        let moved = "((ctx->ls_delta + (uint32_t)ctx->reloc_delta) & 0x3FFFFu)";
+        let there = format!("const int aph = {moved} ? 0 : {kernel}_batch(");
+        acit_lift::write(
+            file,
+            &acit_lift::replace_first(&text, call.as_bytes(), there.as_bytes()),
+        )?;
+    }
+    Ok(())
+}
+
 fn main_extra(
     c: &Ctx,
     d: &[u8],
@@ -536,6 +656,7 @@ fn main_extra(
             args: extra_hints(name),
         });
     }
+    hook_images(c, d, sg, version)?;
     let ok = lift_all(c, &blocks)?;
     let (mut decls, mut regs) = (Vec::new(), Vec::new());
     for (((&(name, _, size, base, img), b), ok), ea) in
@@ -543,7 +664,9 @@ fn main_extra(
     {
         lifted(name, ok)?;
         if b.name == "igpm_rt" {
-            patch_igpm_clear(&c.spu_dir.join(name).join("spu_recomp.c"))?;
+            let path = c.spu_dir.join(name).join("spu_recomp.c");
+            patch_igpm_clear(&path)?;
+            patch_igpm_loop(&path)?;
         }
         decls.push(format!("extern void {name}_spu_recomp_register(void);"));
         regs.push(format!(
@@ -606,25 +729,7 @@ fn main_sub(
             }
         }
     }
-    // Entry points as module offsets (scripts/dev/miss_bases.py --write).
-    let mut offsets: HashMap<u64, BTreeSet<u64>> = HashMap::new();
-    if let Ok(text) = fs::read_to_string(c.root.join("scripts/spu_submodule_entries.txt")) {
-        for line in text.lines() {
-            let p: Vec<&str> = line
-                .split('#')
-                .next()
-                .unwrap_or("")
-                .split_whitespace()
-                .collect();
-            if p.len() >= 2 {
-                let (ea, o) = (
-                    u64::from_str_radix(p[0], 16).map_err(|e| e.to_string())?,
-                    u64::from_str_radix(p[1], 16).map_err(|e| e.to_string())?,
-                );
-                offsets.entry(ea).or_default().insert(o);
-            }
-        }
-    }
+    let offsets = read_offsets(&c.root)?;
     // One relocatable lift per module: a parent may load it at any base, and the lifted code
     // runs wherever the runtime finds it (ls_delta). Lift at the first base recorded from a
     // snapshot (else the lowest seen), and translate every base's interpreter starts into
@@ -700,6 +805,10 @@ fn main_sub(
         // The entry the header itself names, recorded or not: without it the module's start runs
         // in the SPU interpreter.
         hints.extend(spu::module_entry(&raw).map(|o| u64::from(o) + base));
+        // The same goes for what its jump tables lead to. In a job, whose lift isn't of one function a
+        // block (--regions), that would cut the regions the kernels replace: there spu_starts.txt has
+        // the ones its regions don't.
+        hints.extend((spu::jump_targets(&raw).iter()).map(|&o| u64::from(o) + base));
         let mut args = vec!["--reloc".to_string()];
         if !hints.is_empty() {
             args.push("--extra-funcs".into());
@@ -773,9 +882,8 @@ fn main_sub(
                 for f in NATIVE_SUB_FUNCS.iter().filter(|f| f.0 == name.as_str()) {
                     patch_sub_func(&c.spu_dir.join(name).join("spu_recomp.c"), f)?;
                 }
-                let path = c.spu_dir.join(name).join("spu_recomp.c");
-                modules::patch(&path, name, &b.raw, b.base)?;
-                direct::patch_direct_exits(&path, name)?;
+                hook_second_lift(&c.spu_dir.join(name).join("spu_recomp.c"), name, ea, &b.raw)?;
+                direct::patch_direct_exits(&c.spu_dir.join(name).join("spu_recomp.c"), name)?;
                 let base = b.base;
                 let anchor = anchor(&modules, block)?;
                 decls.push(format!("extern void {name}_spu_recomp_register(void);"));
@@ -824,8 +932,10 @@ fn run() -> Result<()> {
             None => Ok(None),
         }
     };
+    let game = take("--game")?.map(PathBuf::from);
     let root = take("--root")?
         .map(PathBuf::from)
+        .or_else(|| game.clone())
         .unwrap_or_else(acit_lift::default_root);
     let jobs: usize = take("--jobs")?
         .map(|j| j.parse().map_err(|_| format!("--jobs {j}")))
@@ -834,6 +944,7 @@ fn run() -> Result<()> {
     if let Some(file) = take("--merge-starts")? {
         return merge_starts(&root, Path::new(&file));
     }
+    let to = take("--replay")?;
     let only: Option<BTreeSet<u64>> = take("--only")?
         .map(|o| {
             o.split(',')
@@ -846,6 +957,13 @@ fn run() -> Result<()> {
     let has = |f: &str| args.iter().any(|a| a == f);
     let (sub, extra, policy) = (has("--sub"), has("--extra"), has("--policy"));
     let positional: Vec<&String> = args.iter().filter(|a| !a.starts_with("--")).collect();
+    if let Some(to) = to {
+        let lift = positional
+            .first()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| root.join("out/BCUS98124-1.20"));
+        return replay::main_replay(&root, jobs, &lift, Path::new(&to));
+    }
     let elf = positional
         .first()
         .map(PathBuf::from)
@@ -865,6 +983,11 @@ fn run() -> Result<()> {
     };
     fs::create_dir_all(&c.out_raw).map_err(|e| format!("{}: {e}", c.out_raw.display()))?;
 
+    if let Some(dir) = &game {
+        let game = acit_lift::game::Game::load(dir)?;
+        let mode = args.iter().find(|a| a.starts_with("--"));
+        return game::run(&c, &elf, &game, mode.map_or("", String::as_str));
+    }
     let version = spu::update_inputs(&c.root, &elf)?;
     let d = acit_lift::read(&elf)?;
     let sg = spu::segments(&d);
@@ -893,6 +1016,18 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::lifted;
+
+    /// Only the lift of a program with kernels is looked at, and only when it is the one they
+    /// were written for.
+    #[test]
+    fn a_second_lift_is_checked_before_it_is_hooked() {
+        let none = std::path::Path::new("no such file");
+        super::hook_second_lift(none, "sub_BF2200_10680", 0xBF2200, &[]).unwrap();
+        for raw in [vec![], vec![0; 0xDC30]] {
+            let e = super::hook_second_lift(none, "sub_BFD480_04000", 0xBFD480, &raw).unwrap_err();
+            assert!(e.contains("aph_voices"), "{e}");
+        }
+    }
 
     /// The broad-phase pipelining patch on a game build's lift (`APH_BP_PIPE_LIFT`, the path of
     /// job_B9B580's spu_recomp.c; skipped without it): it applies to a copy, and refuses a region
@@ -1145,6 +1280,26 @@ mod tests {
         assert!(text.ends_with("void other(void) {}\n"));
         // Patched once, the old body is gone, so a second patch is an error, not a double hook.
         assert!(super::patch_native_batch(&p, "job_B89800", 0x168, "aph_moby_bounds").is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_batch_lifted_in_one_piece_keeps_its_body_beside_the_kernel() {
+        let dir = std::env::temp_dir().join(format!("lift-spu-whole-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("spu_recomp.c");
+        let lifted_fn = "void job_B5E400_spu_func_00000E50(spu_context* SPU_RESTRICT ctx) {\n        if (x) {\n        y();\n        }\nloc_00000E60:\n        SPU_RET(ctx);\n}\n";
+        std::fs::write(
+            &p,
+            format!("static int x;\n{lifted_fn}\nvoid other(void) {{}}\n"),
+        )
+        .unwrap();
+        super::patch_native_batch(&p, "job_B5E400", 0xE50, "aph_dust").unwrap();
+        let text = std::fs::read_to_string(&p).unwrap();
+        assert!(text.starts_with("static int x;\nstatic void job_B5E400_spu_lifted_00000E50(spu_context* SPU_RESTRICT ctx) {\n        if (x) {\n        y();\n        }\nloc_00000E60:\n        SPU_RET(ctx);\n}\nextern int aph_dust_batch("));
+        assert!(text.contains("aph_ret = ctx->gpr[0]._u32[0];\n    job_B5E400_spu_lifted_00000E50(ctx);\n    if (aph == 2) {"));
+        assert!(text.ends_with("    }\n}\n\nvoid other(void) {}\n"));
+        assert!(super::patch_native_batch(&p, "job_B5E400", 0xE50, "aph_dust").is_err());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

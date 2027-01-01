@@ -8,8 +8,8 @@
 //! the game would run fast; the frame end also sleeps until 0.9 * min_dt has passed. With a cap
 //! above 60 (APH_FPS_CAP, or display / unlocked; `aph_fps_cap_game` gives the rate) min_dt is
 //! lowered to 1/(2 * cap) at every tick, which also undoes the level-load reset and shortens
-//! that sleep. APH_CLOCK_LOG=1 (or a cap) logs game and real time against wall time every 5 s:
-//! both must stay 1.000.
+//! that sleep. The cap may change while the game runs, past 60 too. APH_CLOCK_LOG=1 (or a
+//! cap) logs game and real time against wall time every 5 s: both must stay 1.000.
 
 use std::ffi::c_int;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -46,9 +46,10 @@ fn cap() -> i32 {
     crate::ffi::aph_fps_cap_game()
 }
 
-/// The 60 Hz counter: clock+0xD0 counts ticks with dt != 0; this one advances by the unscaled
-/// dt (clock+0x44) of each such tick in 1/60 s steps, seeded from +0xD0, so at 60 FPS the two
-/// move together (docs/design/frame-unlock-audit.md, 2.A).
+/// The 60 Hz counter: clock+0xD0 counts ticks with dt != 0, so what the game times by it goes slow
+/// or fast with the frame rate. This one goes by the unscaled dt (clock+0x44) of each such tick in
+/// 1/60 s steps, seeded from +0xD0: timers count time, never frames, at every frame rate. A cap
+/// that changes while the game runs changes nothing here.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct Frame60 {
     clk: u32,
@@ -56,39 +57,66 @@ pub struct Frame60 {
     v: u32,
     acc: f32,
     seeded: bool,
-    /// The counter advanced at the last tick ("every N frames" gates, 2.B).
-    new: bool,
+    /// How far the last tick moved the counter: 0 or 1 above 60 FPS, 2 at 30.
+    step: u32,
 }
 
 impl Frame60 {
     /// A tick of clock `clk` whose +0xD0 is `d0` and whose last unscaled dt was `dt`.
     pub fn tick(&mut self, clk: u32, d0: u32, dt: f32) {
         self.clk = clk;
-        if !self.seeded {
-            (self.v, self.last, self.seeded) = (d0, d0, true);
+        if !self.seeded || d0 < self.last {
+            // The first tick, or Clock_Init reset it (a level load): follow.
+            *self = Self {
+                clk,
+                last: d0,
+                v: d0,
+                acc: 0.0,
+                seeded: true,
+                step: 1,
+            };
             return;
         }
-        if d0 < self.last {
-            // Clock_Init reset it (a level load): follow.
-            (self.v, self.last, self.acc) = (d0, d0, 0.0);
-            self.new = true;
-            return;
-        }
+        // Paused, the real counter doesn't move either, so the checks stay shut. Left as the last
+        // tick had it, one would pass on every frame of the pause.
+        self.step = 0;
         if d0 == self.last {
-            // Paused: the real counter didn't move either, so the gates stay shut. Left as the
-            // last tick had it, a gate would fire on every frame of the pause.
-            self.new = false;
             return;
         }
         self.last = d0;
         self.acc += dt;
-        let before = self.v;
-        while self.acc >= 1.0 / 60.0 {
-            self.v += 1;
+        // At 60 FPS a frame a little short of 1/60 s still counts: one step a frame, as the game's.
+        while self.acc >= 1.0 / 60.0 - 0.000_5 {
+            self.step += 1;
             self.acc -= 1.0 / 60.0;
         }
-        self.new = self.v != before;
+        self.v = self.v.wrapping_add(self.step);
     }
+
+    /// Whether a multiple of `n` came up in the last tick's step, for a count that is `sum` now
+    /// (the counter plus an object's own offset). At 30 FPS the counter moves by two and may pass
+    /// over the multiple; above 60 most ticks don't move it.
+    pub const fn every(&self, sum: u32, n: u32) -> bool {
+        n != 0 && sum % n < self.step
+    }
+}
+
+/// The shortest step (+0x04) as the game had it, while a cap above 60 keeps it lower: put back
+/// when the cap comes down to 60 or less.
+static MIN_DT: Mutex<Option<f32>> = Mutex::new(None);
+
+/// The shortest step for `cap`, when it isn't the one there (`now`); `own` keeps the game's.
+fn min_dt(cap: i32, now: f32, own: &mut Option<f32>) -> Option<f32> {
+    if cap <= 60 {
+        return own.take().filter(|&own| now < own);
+    }
+    #[allow(clippy::cast_precision_loss)]
+    let want = 1.0 / (2.0 * cap as f32);
+    // A step the game set itself (each level load does) is longer than any cap's.
+    if now >= 1.0 / 61.0 {
+        *own = Some(now);
+    }
+    (now > want).then_some(want)
 }
 
 static F60: Mutex<Frame60> = Mutex::new(Frame60 {
@@ -97,7 +125,7 @@ static F60: Mutex<Frame60> = Mutex::new(Frame60 {
     v: 0,
     acc: 0.0,
     seeded: false,
-    new: true,
+    step: 1,
 });
 static GATES: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
 
@@ -111,22 +139,21 @@ pub fn address() -> Option<u32> {
     f.seeded.then_some(f.clk)
 }
 
-/// "Every N frames" gates: 1 on frames where the 60 Hz counter advanced, so a gate fires at most
-/// once per 1/60 s of game time; always 1 without a cap above 60.
+/// The game's "every `n` frames" checks: 1 when `sum`, the 60 Hz counter plus an object's offset,
+/// came to a multiple of `n` since the last frame ([`Frame60::every`]).
 #[unsafe(no_mangle)]
-pub extern "C" fn acit_new60() -> c_int {
-    let r = cap() <= 60 || f60().new;
+pub extern "C" fn acit_every(sum: u32, n: u32) -> c_int {
+    let r = f60().every(sum, n);
     GATES[0].fetch_add(1, Ordering::Relaxed);
     GATES[1].fetch_add(u64::from(r), Ordering::Relaxed);
     c_int::from(r)
 }
 
-/// The 60 Hz counter when `base` is the game clock and a cap above 60 is set, otherwise the
-/// plain load of +0xD0 it replaces.
+/// The 60 Hz counter when `base` is the game clock, otherwise the plain load of +0xD0 it replaces.
 #[unsafe(no_mangle)]
 pub extern "C" fn acit_frame60_at(base: u32) -> u32 {
     let f = *f60();
-    if cap() <= 60 || base != f.clk || !f.seeded {
+    if base != f.clk || !f.seeded {
         return mem::r32(base + 0xD0);
     }
     if env_set("APH_CLOCK_LOG") {
@@ -157,16 +184,15 @@ pub extern "C" fn acit_frame60_at(base: u32) -> u32 {
 pub unsafe extern "C" fn acit_clock_tick(ctx: *mut Ctx) {
     let cap = cap();
     static LOG: OnceLock<bool> = OnceLock::new();
-    let log = *LOG.get_or_init(|| cap > 60 || (cap > 0 && cap < 60) || env_set("APH_CLOCK_LOG"));
+    let log = *LOG.get_or_init(|| env_set("APH_CLOCK_LOG")) || cap != 60;
     // SAFETY: as the caller promises.
     let clk = low32(unsafe { (*ctx).gpr[3] });
     f60().tick(clk, mem::r32(clk + 0xD0), mem::rf(clk + 0x44));
     super::photo::clock_tick();
-    if cap > 60 {
-        #[allow(clippy::cast_precision_loss)]
-        let want = 1.0 / (2.0 * cap as f32);
-        if mem::rf(clk + 0x04) > want {
-            mem::wf(clk + 0x04, want);
+    {
+        let mut own = MIN_DT.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(step) = min_dt(cap, mem::rf(clk + 0x04), &mut own) {
+            mem::wf(clk + 0x04, step);
         }
     }
     if !log {
@@ -344,24 +370,75 @@ mod tests {
         assert_eq!(f.v, 100);
         // 120 FPS: half a 60 Hz frame per tick.
         f.tick(1, 101, 1.0 / 120.0);
+        assert_eq!((f.v, f.step), (100, 0));
         f.tick(1, 102, 1.0 / 120.0);
-        assert!(f.v == 100 || f.v == 101);
-        f.tick(1, 103, 1.0 / 120.0);
-        assert_eq!(f.v, 101);
+        assert_eq!((f.v, f.step), (101, 1));
         // Paused: no change.
-        f.tick(1, 104, 1.0 / 60.0);
-        assert!(f.v == 102 && f.new);
-        f.tick(1, 104, 1.0);
-        assert_eq!(f.v, 102);
-        assert!(!f.new, "a pause right after an advance fires no gate");
+        f.tick(1, 102, 1.0);
+        assert_eq!(f.v, 101);
+        assert!(
+            !f.every(0, 1),
+            "a pause right after an advance passes no check"
+        );
         // A level load resets the real counter: follow it.
         f.tick(1, 5, 0.1);
-        assert_eq!(f.v, 5);
-        assert!(f.new);
+        assert_eq!((f.v, f.step), (5, 1));
+    }
+
+    /// Runs `seconds` at `fps` and gives the counter's advance and how often a check for every `n`
+    /// passed for each offset 0 to 6.
+    fn run(f: &mut Frame60, d0: &mut u32, fps: u32, seconds: u32, n: u32) -> (u32, [u32; 7]) {
+        let (from, mut passed) = (f.v, [0; 7]);
+        for k in 0..fps * seconds {
+            *d0 += 1; // Clock_Tick itself
+            // Frames come a little early and late.
+            let dt = 1.0 / f64::from(fps) + if k % 2 == 0 { 0.000_2 } else { -0.000_2 };
+            #[allow(clippy::cast_possible_truncation)]
+            f.tick(1, *d0, dt as f32);
+            for (offset, p) in passed.iter_mut().enumerate() {
+                *p += u32::from(f.every(f.v + offset as u32, n));
+            }
+        }
+        (f.v - from, passed)
+    }
+
+    /// Whatever the frame rate, and while it changes, a second is 60 counts, and a check for every
+    /// N counts passes as often as at 60 FPS, for every object.
+    #[test]
+    fn timers_count_time_at_every_frame_rate() {
+        for n in [3, 4, 6, 7, 10, 20, 30, 400] {
+            let (mut f, mut d0) = (Frame60::default(), 100);
+            f.tick(1, d0, 0.0);
+            for fps in [120, 60, 30, 240, 40, 25, 144, 60] {
+                let (counted, passed) = run(&mut f, &mut d0, fps, 40, n);
+                assert!(counted.abs_diff(2400) <= 3, "{fps} fps: {counted}");
+                for (offset, p) in passed.into_iter().enumerate() {
+                    assert!(
+                        p.abs_diff(2400 / n) <= 1,
+                        "{fps} fps, every {n}, offset {offset}: {p} times"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_shortest_step_comes_back_with_the_cap() {
+        let (game, mut own) = (1.0_f32 / 60.0, None);
+        assert_eq!(min_dt(60, game, &mut own), None);
+        let low = min_dt(120, game, &mut own).unwrap();
+        assert!((low - 1.0 / 240.0).abs() < 1e-7);
+        assert_eq!(min_dt(120, low, &mut own), None);
+        assert_eq!(min_dt(40, low, &mut own), Some(game));
+        assert_eq!(min_dt(40, game, &mut own), None);
+        // A level load set it back meanwhile: nothing to do.
+        min_dt(120, game, &mut own);
+        assert_eq!(min_dt(30, game, &mut own), None);
     }
 
     #[test]
     fn limiter_periods() {
+        assert!((period_secs(40, 1.0) - 1.0 / 40.0).abs() < 1e-12);
         assert!((period_secs(120, 1.0) - 1.0 / 120.0).abs() < 1e-12);
         assert!((period_secs(30, 1.0) - 1.0 / 30.0).abs() < 1e-12);
         assert!((period_secs(30, 3.0) - 3.0 / 59.94).abs() < 1e-12);

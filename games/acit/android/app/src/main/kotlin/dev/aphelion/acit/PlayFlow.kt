@@ -72,7 +72,8 @@ internal class PlayFlow(private val steps: Steps, private val say: (String) -> U
         fun note(sync: SyncGate.State, moved: String): String? = when {
             moved.isNotEmpty() -> moved
             else -> when (sync) {
-                SyncGate.State.OFF, SyncGate.State.SYNCED -> null
+                SyncGate.State.OFF, SyncGate.State.ASKS, SyncGate.State.SYNCED, SyncGate.State.CLOUD -> null
+                SyncGate.State.NO_CLOUD -> "Your cloud copy can't be reached. It is tried again after you play."
                 SyncGate.State.MISSED -> "Your other device is off or out of reach. Saves sync the next time both are on."
                 SyncGate.State.SKIPPED, SyncGate.State.STUCK -> "Your other device was slow to answer, so save sync was skipped. It runs again after you play."
                 SyncGate.State.FAILED -> "Save sync didn't work this time. It runs again after you play."

@@ -18,8 +18,8 @@ use perihelion_runtime::spu::float::{self, Fpu};
 use perihelion_runtime::spu::ls::{Ls, cmd};
 
 use super::fields::{
-    HALF, LockMfc, NEAR_ONE, Planes, all, all_over, byte, distances, gt, half, heap_take, lower,
-    planes, set_byte, set_half,
+    HALF, LockMfc, NEAR_ONE, Planes, all, all_over, byte, clear, distances, gt, half, heap_take,
+    lower, planes, set_byte, set_half,
 };
 use super::spu_ops::{Regs, W};
 
@@ -37,6 +37,8 @@ const LISTS_END: u32 = 0x2_5E80;
 const OCCLUSION_AT: u32 = 0x2_5E90;
 /// What a new constants block starts as.
 const BLOCK: u32 = 0x2_5EA0;
+/// How much of it is zeros: up to a word of the program's start, which ends the cleared memory.
+const BLOCK_SIZE: u32 = 0x400;
 /// The heap's lock line, in the context.
 const HEAP: u32 = 0x43C;
 const DMA_MAX: u32 = 16384;
@@ -162,6 +164,11 @@ const fn slot(i: u32) -> u32 {
     RECORDS + RECORD_SIZE * i
 }
 
+/// The context's size at `a`, in whole quadwords.
+fn w_end(ls: &Ls, a: u32) -> u32 {
+    (ls.w(CTX + a) + 15) & !15
+}
+
 impl Job {
     /// Reads the context and lays the lists out behind the occlusion table.
     fn new(ls: &mut Ls, f: Fpu, sp: u32) -> Self {
@@ -216,6 +223,8 @@ impl Job {
             nearest: nearest[0],
         };
         ls.set_q(LISTS_END, Q(end));
+        clear(ls, job.counts, w_end(ls, 0x498));
+        clear(ls, job.nearest, w_end(ls, 0x4A0));
         for i in 0..4 * (nearest_size >> 6) {
             ls.set_q(job.nearest + 16 * i, Q([FAR; 4]));
         }
@@ -306,7 +315,8 @@ impl Job {
             return;
         };
         let [a, b] = distances(self.f, &self.planes, s);
-        let visible = all_over(lower(a, b), all(s[3] ^ 1 << 31));
+        let visible =
+            all_over(lower(a, b), all(s[3] ^ 1 << 31)) && !super::tiny::skipped(dist, s[3]);
         // Ask about it again: always once it was hidden, else every fourth frame.
         if visible
             && gt(dist, self.f.fa(s[3], s[3]))
@@ -356,6 +366,8 @@ impl Job {
             let at = self.casters.push();
             ls.set_w(at, m.ea);
             ls.set_w(at + 4, draw);
+            ls.set_w(at + 8, 0);
+            ls.set_w(at + 12, 0);
         }
         let count = byte(ls, self.counts + kind) + u32::from(shows || listed);
         set_byte(ls, self.counts + kind, count);
@@ -371,6 +383,8 @@ impl Job {
             ls.set_q(at, Q([pose, m.ea, ls.w(rec + 0x98), bones]));
             ls.set_w(at + 16, ls.w(rec + 0xD0));
             ls.set_w(at + 20, joints);
+            ls.set_w(at + 24, 0);
+            ls.set_w(at + 28, 0);
         }
         let last = ls.w(rec + 0x178);
         if half(ls, rec + 0x6C) & 0x100 != 0 && last != self.frame {
@@ -414,7 +428,15 @@ impl Job {
     }
 
     /// Puts the lists out and their counts in the context.
-    fn finish(&self, ls: &mut Ls, mfc: &mut dyn LockMfc) {
+    fn finish(&mut self, ls: &mut Ls, mfc: &mut dyn LockMfc) {
+        // The entries to ask about go out in whole quadwords.
+        let asked = self.asked;
+        if asked.count & 1 != 0 {
+            let at = self.asked.push();
+            ls.set_w(at, 0);
+            ls.set_w(at + 4, 0);
+            self.asked = asked;
+        }
         let w = |a: u32| ls.w(CTX + a);
         for (l, ea) in [
             (self.draws, w(0x45C)),
@@ -453,9 +475,19 @@ fn shl(x: u32, by: u32) -> u32 {
     x.checked_shl(by & 63).unwrap_or(0)
 }
 
-/// The job, from its main function's entry to its return.
+/// The job as its main function is called: with registers, and memory that was cleared.
 pub fn run(ls: &mut Ls, r: &mut Regs, mfc: &mut dyn LockMfc, f: Fpu) {
-    let (ctx, first, last, sp) = (r[3][0], r[4][0], r[5][0], r[1][0]);
+    work(ls, mfc, f, r[1][0], [r[3][0], r[4][0], r[5][0]]);
+    // The DMA guard's check of the last PUT leaves the end address in r3.
+    r[3] = r[3].map(|x| x.wrapping_add(CTX_SIZE));
+}
+
+/// The job on the context at `ctx`: the mobies' records from `first` to number `last`. It needs
+/// nothing in local store, and works below `sp`.
+pub fn work(ls: &mut Ls, mfc: &mut dyn LockMfc, f: Fpu, sp: u32, [ctx, first, last]: [u32; 3]) {
+    // The first turn puts out a slot nothing was read into, and a new block starts as zeros.
+    clear(ls, slot(3), RECORD_SIZE);
+    clear(ls, BLOCK, BLOCK_SIZE);
     let end = first.wrapping_add(last.wrapping_mul(RECORD_SIZE));
     mfc.dma(ls, RECORDS, first, RECORD_SIZE, 0, cmd::GET);
     mfc.dma(ls, CTX, ctx, CTX_SIZE, 0, cmd::GET);
@@ -508,6 +540,4 @@ pub fn run(ls: &mut Ls, r: &mut Regs, mfc: &mut dyn LockMfc, f: Fpu) {
     job.finish(ls, mfc);
     mfc.dma(ls, CTX, ctx, CTX_SIZE, 0, cmd::PUT);
     mfc.wait_all(5);
-    // The DMA guard's check of that last PUT leaves the end address in r3.
-    r[3] = r[3].map(|x| x.wrapping_add(CTX_SIZE));
 }

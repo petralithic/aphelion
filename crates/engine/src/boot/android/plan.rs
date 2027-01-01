@@ -224,8 +224,20 @@ pub fn announcement(line: &str) -> Option<&str> {
 
 /// The lines the run log keeps after its first 800: the ones a diagnosis reads.
 pub fn run_log_wants(line: &str) -> bool {
-    const KEYS: [&str; 26] = [
+    const KEYS: [&str; 38] = [
+        // What held the picture still: a long frame, no frame at all, a save, a level's files.
+        "[stall",
+        "[hitch]",
+        "[present-slow]",
+        "[cellSaveData]",
+        "[autosave]",
+        "[world]",
+        "[savesync]",
         "[perf]",
+        "[about]",
+        "[heat]",
+        "[place]",
+        "[limit]",
         "[cellAudio]",
         "[settings]",
         "[android]",
@@ -234,6 +246,7 @@ pub fn run_log_wants(line: &str) -> bool {
         "[options]",
         "[log]",
         "[sched]",
+        "[gpu-time]",
         "[boot]",
         "[prof]",
         "[RSX vulkan]",
@@ -255,6 +268,27 @@ pub fn run_log_wants(line: &str) -> bool {
     KEYS.iter().any(|k| line.contains(k))
 }
 
+/// What stays of a run log that has grown past its size: its start, which has the device and the
+/// settings, and its newest lines, `head` and `tail` bytes at most, whole lines only.
+pub fn trimmed(log: &[u8], head: usize, tail: usize) -> Vec<u8> {
+    if log.len() <= head + tail {
+        return log.to_vec();
+    }
+    let start = log[..head]
+        .iter()
+        .rposition(|b| *b == b'\n')
+        .map_or(0, |i| i + 1);
+    let from = log.len() - tail;
+    let end = log[from..]
+        .iter()
+        .position(|b| *b == b'\n')
+        .map_or(log.len(), |i| from + i + 1);
+    let mut out = log[..start].to_vec();
+    out.extend_from_slice(b"[log] older lines were dropped here\n");
+    out.extend_from_slice(&log[end..]);
+    out
+}
+
 /// A `KEY=VALUE` settings line (`#` comments and lines without `=` skipped).
 pub fn setting(line: &str) -> Option<(&str, &str)> {
     let line = &line[..line.find(['\r', '\n']).unwrap_or(line.len())];
@@ -273,9 +307,62 @@ pub fn diag_switch(own: Option<&str>, profile: Option<&str>) -> bool {
     }
 }
 
+/// The start's settings, in the order they are put into the environment, each with its file: a
+/// later one wins. env.txt (old builds), the launcher's settings/settings.txt (the player's
+/// settings, which the game's own menu writes too) and launch.env (what the launcher sets up for
+/// this run: mods, a game folder used in place). `read` gives a file's text.
+pub fn settings(read: impl Fn(&str) -> Option<Vec<u8>>) -> Vec<(&'static str, String, String)> {
+    let mut all = Vec::new();
+    for name in ["env.txt", "settings/settings.txt", "launch.env"] {
+        let text = read(name).unwrap_or_default();
+        for (k, v) in String::from_utf8_lossy(&text).lines().filter_map(setting) {
+            if !k.is_empty() && !k.contains('\0') && !v.contains('\0') {
+                all.push((name, k.to_owned(), v.to_owned()));
+            }
+        }
+    }
+    all
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_run_log_keeps_its_start_and_its_newest_lines() {
+        assert_eq!(trimmed(b"a\nb\n", 10, 10), b"a\nb\n");
+        let got = trimmed(b"start\nset\nold\nold\nnew\nlast\n", 12, 11);
+        assert_eq!(
+            got,
+            b"start\nset\n[log] older lines were dropped here\nnew\nlast\n"
+        );
+    }
+
+    /// Cooler, picked in the game, then a start by Play or by Restart Game: both write launch.env
+    /// and read all three again. What an old build or the launcher left behind doesn't win.
+    #[test]
+    fn a_start_takes_the_rate_the_menu_saved() {
+        let files = [
+            ("env.txt", "APH_FPS_CAP=120\n"),
+            (
+                "settings/settings.txt",
+                "APH_BATTERY_SAVER=1\nAPH_FPS_CAP=40\n",
+            ),
+            ("launch.env", "# the launcher's\nAPH_MODS=\n"),
+        ];
+        let all = settings(|name| {
+            let text = files.iter().find(|f| f.0 == name)?.1;
+            Some(text.as_bytes().to_vec())
+        });
+        let last = |key: &str| all.iter().rev().find(|s| s.1 == key).map(|s| s.2.as_str());
+        assert_eq!(last("APH_BATTERY_SAVER"), Some("1"));
+        assert_eq!(last("APH_FPS_CAP"), Some("40"));
+        let saver = aphelion_settings::battery_saver_on(last("APH_BATTERY_SAVER"));
+        assert_eq!(
+            crate::limit::chosen(last("APH_FPS_CAP").unwrap(), saver),
+            40
+        );
+    }
 
     #[test]
     fn plans_follow_the_capacities() {
@@ -370,7 +457,13 @@ mod tests {
         assert_eq!(setting("nothing"), None);
         assert!(
             run_log_wants("[perf] 30 fps")
+                && run_log_wants("[gpu-time] 5.0 s: 300 frames")
+                && run_log_wants("[limit] fps=40")
+                && run_log_wants("[heat] battery_c=38.5")
                 && run_log_wants("Vulkan error")
+                && run_log_wants("[stall] no guest flip for 5 s at flip 9")
+                && run_log_wants("[hitch] frame 2 70.8 ms: 4 draws")
+                && run_log_wants("[cellSaveData] save 'X' done")
                 && !run_log_wants("[spu] ok")
         );
         assert!(diag_switch(Some("1"), None) && !diag_switch(Some("0"), Some("1")));

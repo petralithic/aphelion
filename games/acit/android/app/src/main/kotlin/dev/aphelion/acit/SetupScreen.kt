@@ -5,25 +5,31 @@ import android.widget.LinearLayout
 
 /* Set up: the three things to add, one open at a time, worked out from the files. */
 
-/** What each step is, in the player's words, and where it comes from. */
 private class About(val what: String, val how: String)
 
-private val ABOUT = mapOf(
+/** What each step is for [game], in the player's words, and where it comes from. */
+private fun about(game: GamesTable.Game) = mapOf(
     Step.FILE to About("The file ending in .aphgame that Aphelion on your computer makes from your own copy of the game.",
         "On your computer, get Aphelion, add your disc and build the game. Then press Help, Make the game file for Android. Copy the file it makes to this device " +
             "and choose it here.\n\nIt holds the game's program, made for phones from your own copy, and update 1.20. It's a program this app runs, so only add one you made yourself, " +
             "and don't pass yours on."),
-    Step.GAME to About("Your own copy of the USA disc: a disc image (.iso), a .zip, or a folder you dumped. It's about 25 GB.",
-        "Aphelion plays the USA disc of A Crack in Time (BCUS98124). Copy it from your own disc on a computer or a PS3, then " +
+    Step.GAME to About("Your own copy of the ${game.region} disc: a disc image (.iso), a .zip, or a folder you dumped. It's about ${game.gigabytes()}.",
+        "Aphelion plays the ${game.region} disc of ${game.name} (${game.titleIds.first()}). Copy it from your own disc on a computer or a PS3, then " +
             "put it on this device over USB or on a card.\n\nThree forms work: an .iso (with its .dkey beside it if it is encrypted), a .zip of the disc, " +
             "or the disc's folder, the one with PS3_GAME in it.\n\nAphelion comes with none of the game's files."),
     Step.UPDATE to About("The folder BCUS98124, which the update installs into. A .zip of it works too.",
         "Aphelion plays version 1.20. Let your PS3 download the update for the disc, then copy the folder BCUS98124 from " +
             "dev_hdd0/game. It has PARAM.SFO and USRDIR in it.\n\nIf your copy of the game already has the update in it, this step is done for you."),
-    Step.PROGRAM to About("EBOOT.elf, made from the update's EBOOT.BIN with RPCS3.",
+    Step.PROGRAM to if (game.update == null) About("EBOOT.elf, made from the disc's EBOOT.BIN with RPCS3.",
+        "The game's program is EBOOT.BIN, in PS3_GAME/USRDIR on the disc, and it is encrypted. On a computer, open RPCS3 and pick Utilities, then " +
+            "Decrypt PS3 Binaries, and choose that file. Copy the EBOOT.elf it makes to this device.")
+    else About("EBOOT.elf, made from the update's EBOOT.BIN with RPCS3.",
         "The update's program is EBOOT.BIN, in the USRDIR folder of BCUS98124, and it is encrypted. On a computer, open RPCS3 and pick Utilities, then " +
             "Decrypt PS3 Binaries, and choose that file. Copy the EBOOT.elf it makes to this device.\n\nThe disc has an EBOOT.BIN too, but that one is version 1.00 and doesn't work."),
 )
+
+/** "25 GB": the room its disc's files take. */
+internal fun GamesTable.Game.gigabytes() = "${(discBytes + 999_999_999) / 1_000_000_000} GB"
 
 /** [open]: the step to show in full; null for the first that isn't done. */
 internal fun LauncherActivity.showSetup(open: Step? = null) {
@@ -55,14 +61,15 @@ internal fun LauncherActivity.drawSetup(f: Facts, asked: Step?) {
     for (step in f.steps) {
         val p = f.problems[step]
         if (step == open) next = openStep(col, step, p, amber = !folderFirst && !f.ready, public)
-        else col.addView(button(step.title, if (p == null) f.found[step] else if (step.updates() && updateWay() == FolderScan.Way.COMING) "On its way" else if (p.wrong) p.said else null) { showSetup(step) }.apply { if (p == null) value = "✓ Done" })
+        else col.addView(button(step.title, if (p == null) f.found[step] else if (store.game.update != null && step.updates() && updateWay() == FolderScan.Way.COMING) "On its way" else if (p.wrong) p.said else null) { showSetup(step) }.apply { if (p == null) value = "✓ Done" })
     }
     if (!folderFirst && !f.ready && !public) col.addView(button("Add everything at once", "Pick a folder with the parts that are missing.") { pickTree(REQ_COPY) })
 
-    infoLine(info, "What you need", if (Bundled.inside(assets)) "A copy of A Crack in Time from your own USA disc. Update 1.20 came with this app: the computer that made it put your copy in, so keep the app to yourself."
-        else if (public) "Two things: the game file Aphelion on your computer makes, and a copy of A Crack in Time from your own USA disc. Aphelion has nothing from the game in it."
-        else "A copy of A Crack in Time from your own USA disc, with update 1.20. Aphelion comes with none of the game's files.")
-    infoLine(info, "Room for it", "Adding the game copies about 25 GB into this app, and " + Store.size(store.base.usableSpace) + " is free here. To save the space, open The game and choose Use it where it is.")
+    val copy = "A copy of ${store.game.name} from your own ${store.game.region} disc"
+    infoLine(info, "What you need", if (Bundled.inside(assets)) "$copy. Update 1.20 came with this app: the computer that made it put your copy in, so keep the app to yourself."
+        else if (public) "Two things: the game file Aphelion on your computer makes, and a ${copy.drop(2)}. Aphelion has nothing from the game in it."
+        else copy + (if (store.game.update != null) ", with update 1.20" else "") + ". Aphelion comes with none of the game's files.")
+    infoLine(info, "Room for it", "Adding the game copies about ${store.game.gigabytes()} into this app, and " + Store.size(store.base.usableSpace) + " is free here. To save the space, open The game and choose Use it where it is.")
     if (f.problems[Step.GAME]?.said != Store.NO_GAME) {
         heading(col, "The game's files")
         col.addView(button("Check the files", "Is every one of them there? Copies in the ones that aren't.") { showCheck() })
@@ -74,17 +81,17 @@ internal fun LauncherActivity.drawSetup(f: Facts, asked: Step?) {
 
 /** The step in full: what it is, where to find it, and its buttons. Returns the amber one, if there is one. */
 private fun LauncherActivity.openStep(col: LinearLayout, step: Step, p: Facts.Problem?, amber: Boolean, public: Boolean): PillButton? {
-    if (step.updates() && p != null && GetUpdate.available) return getStep(col, step, p, amber, public)
+    if (store.game.update != null && step.updates() && p != null && GetUpdate.available) return getStep(col, step, p, amber, public)
     var first: PillButton? = null
-    val about = ABOUT.getValue(step)
+    val about = about(store.game).getValue(step)
     fun words(s: String, color: Int, top: Float) = col.addView(text(s, Look.BODY, color), below(top).apply { leftMargin = dp(20f); rightMargin = dp(20f) })
     col.addView(text(step.title, 28f, face = Look.Face.TITLE), below(16f).apply { leftMargin = dp(20f) })
     if (p?.wrong == true) words(p.said, Look.CORAL, 6f)
     words(about.what, Look.MIST, 6f)
     if (step == Step.GAME && p != null) {
         val free = store.base.usableSpace
-        val short = GAME_NEEDS - free
-        words("Copying it in needs about 25 GB, and " + Store.size(free) + " is free on this device." +
+        val short = (if (store.game.folder.isEmpty()) GAME_NEEDS else store.game.discBytes + (512L shl 20)) - free
+        words("Copying it in needs about ${store.game.gigabytes()}, and " + Store.size(free) + " is free on this device." +
             if (short > 0) " Free " + Store.size(short) + " more, or use it where it is." else "", if (short > 0) Look.CORAL else Look.MIST, 6f)
         words("Is it in Download? Android doesn't let an app open the Download folder itself. Choose the file there, or move it into a folder of its own and choose that.", Look.MIST, 6f)
     }

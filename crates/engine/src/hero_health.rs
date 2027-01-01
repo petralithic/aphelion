@@ -24,9 +24,10 @@
 //! `+0x2510 + 0x10` (1.20 `0x0046A438`), and bit 1 of the word its state (`+0x14`) has at `+0x68`,
 //! set while the boots are off.
 
+use crate::boots_help::{self, LOOK_WAIT, Pad, Ride, V3};
 use guest_addr::Version;
 use perihelion_runtime::libs::input::pad;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::Instant;
 
 /// Big-endian guest words.
@@ -224,6 +225,11 @@ pub fn hit_this_frame() -> bool {
     dropped(last, now)
 }
 
+/// Whether Ratchet is there and out of health.
+pub fn down() -> bool {
+    hero().is_some_and(|(g, _, _, obj)| health(&g, obj) <= 0.0)
+}
+
 /// Once a frame on the main thread: tells the pad when Ratchet gets on and off the hoverboots.
 /// L2 boosts them then, and so does the left touch stick pushed all the way.
 pub fn hoverboots_frame() {
@@ -231,6 +237,162 @@ pub fn hoverboots_frame() {
     if on != pad::hoverboots() {
         eprintln!("[cellPad] hoverboots {}", if on { "on" } else { "off" });
         pad::set_hoverboots(on);
+    }
+    boots_help(on);
+}
+
+/// Objects the boots ride at: ramps and pads (moby classes, the same in every version).
+const PADS: [u32; 3] = [
+    0x577, // the jump ramp
+    0x5D2, // the wall pad
+    0x5A0, // the spring pad
+];
+const OBJECT_CLASS: u32 = 4;
+/// An object's place: its transform, and the position in that.
+const OBJECT_AT: u32 = 0x14;
+const AT_POS: u32 = 0x30;
+
+fn place(g: &impl Guest, obj: u32) -> Option<V3> {
+    let at = g.r32(obj + OBJECT_AT);
+    (at != 0).then(|| std::array::from_fn(|i| f32::from_bits(g.r32(at + AT_POS + 4 * i as u32))))
+}
+
+/// Every ramp and pad in the level now.
+fn pads(g: &impl Guest, l: &Layout) -> Vec<Pad> {
+    let Some((base, last)) = table(g, l) else {
+        return Vec::new();
+    };
+    (0..=last)
+        .filter_map(|i| {
+            let moby = base + i * MOBY_SIZE;
+            let obj = g.r32(moby + MOBY_OBJECT);
+            let live = obj != 0 && g.r32(moby + MOBY_INDEX) & 0xFFFF == i;
+            (live && PADS.contains(&g.r32(obj + OBJECT_CLASS)))
+                .then(|| place(g, obj))
+                .flatten()
+                .map(|pos| Pad { pos })
+        })
+        .collect()
+}
+
+/// `APH_BOOTS_CAM` and `APH_TOUCH_BOOTS_PULL`: whether the camera follows the boots, and
+/// whether the touch stick leans toward pads.
+fn boots_wants() -> (bool, bool) {
+    static WANTS: OnceLock<(bool, bool)> = OnceLock::new();
+    *WANTS.get_or_init(|| {
+        let var = |k| std::env::var(k).ok();
+        let touch = cfg!(target_os = "android") && var("APH_TOUCH").as_deref() != Some("0");
+        let camera = match var("APH_BOOTS_CAM").as_deref() {
+            Some("1") => true,
+            Some("touch") => touch,
+            _ => false,
+        };
+        (camera, var("APH_TOUCH_BOOTS_PULL").as_deref() != Some("0"))
+    })
+}
+
+struct Help {
+    ride: Ride,
+    then: Option<Instant>,
+    pads: Vec<Pad>,
+    listed: Option<Instant>,
+    looked: Option<Instant>,
+}
+
+/// The hero's pad: a ring of readings, the latest one's index, and in a reading the left stick's
+/// push (0 to 1) and angle.
+const INPUT: u32 = 0x6C;
+const INPUT_NOW: u32 = 0x1198;
+const INPUT_SIZE: u32 = 0x44;
+const STICK_PUSH: u32 = 0x20;
+const STICK_ANGLE: u32 = 0x28;
+
+/// `APH_BOOTS_TRACE=1`: a line a frame on the boots, to measure what a push does. The time (ms),
+/// where he is, his speed and its bearing from the camera, the way he faces from the camera, the
+/// camera's own bearing (degrees), the stick's push and angle and the buttons the game read.
+fn trace(g: &impl Guest, obj: u32, me: V3, ride: &Ride, (forward, right): (V3, V3)) {
+    static ON: OnceLock<bool> = OnceLock::new();
+    if !*ON.get_or_init(|| std::env::var("APH_BOOTS_TRACE").as_deref() == Ok("1")) {
+        return;
+    }
+    let ms = std::time::SystemTime::UNIX_EPOCH
+        .elapsed()
+        .map_or(0, |d| d.as_millis());
+    let f = |a: u32| f32::from_bits(g.r32(a));
+    let at = g.r32(obj + OBJECT_AT);
+    let row = |r: u32| -> V3 { std::array::from_fn(|i| f(at + r * 16 + 4 * i as u32)) };
+    let input = obj + INPUT + g.r32(obj + INPUT + INPUT_NOW).min(63) * INPUT_SIZE;
+    let deg = |v: V3| boots_help::bearing(v, forward, right).to_degrees();
+    let words: Vec<String> = (0..8)
+        .map(|i| format!("{:x}", g.r32(input + 4 * i)))
+        .collect();
+    eprintln!(
+        "[boots] {ms} at {:.2} {:.2} {:.2} speed {:.2} to {:.0} faces {:.0} {:.0} camera {:.0} stick {:.2} {:.2} pad {}",
+        me[0],
+        me[1],
+        me[2],
+        ride.speed[0].hypot(ride.speed[2]),
+        deg(ride.speed),
+        deg(row(0)),
+        deg(row(2)),
+        forward[0].atan2(forward[2]).to_degrees(),
+        f(input + STICK_PUSH),
+        f(input + STICK_ANGLE),
+        words.join(" "),
+    );
+}
+
+/// [`crate::boots_help`], once a frame: the camera's turn and the touch stick's pull.
+fn boots_help(on: bool) {
+    static HELP: Mutex<Option<Help>> = Mutex::new(None);
+    let mut help = HELP.lock().unwrap_or_else(PoisonError::into_inner);
+    let (camera, stick) = boots_wants();
+    let here = (on && (camera || stick))
+        .then(|| Some((hero()?, crate::acit::photo::camera_now()?)))
+        .flatten()
+        .and_then(|((g, l, _, obj), cam)| Some((place(&g, obj)?, g, l, obj, cam)));
+    let Some((me, g, l, obj, (forward, right))) = here else {
+        if help.take().is_some() {
+            aphelion_touch::set_pull(None);
+        }
+        return;
+    };
+    let now = Instant::now();
+    let h = help.get_or_insert_with(|| Help {
+        ride: Ride::default(),
+        then: None,
+        pads: Vec::new(),
+        listed: None,
+        looked: None,
+    });
+    let dt = h
+        .then
+        .replace(now)
+        .map_or(0.0, |t| now.duration_since(t).as_secs_f32());
+    h.ride.step(me, dt);
+    trace(&g, obj, me, &h.ride, (forward, right));
+    if camera {
+        let wait = (LOOK_WAIT * 1e9) as u64;
+        let (rx, ry) = pad::right_stick();
+        if rx.abs_diff(128).max(ry.abs_diff(128)) > 30 || aphelion_mouse::turned_within(wait) {
+            h.looked = Some(now);
+        }
+        let waits = h
+            .looked
+            .is_some_and(|t| now.duration_since(t).as_secs_f32() < LOOK_WAIT);
+        if !waits {
+            aphelion_mouse::nudge(boots_help::follow(&h.ride, forward, right, dt));
+        }
+    }
+    if stick {
+        if h.listed
+            .is_none_or(|t| now.duration_since(t).as_millis() >= 500)
+        {
+            h.pads = pads(&g, &l);
+            h.listed = Some(now);
+        }
+        let pull = boots_help::pull(&h.ride, me, &h.pads, forward, right);
+        aphelion_touch::set_pull(pull.map(|p| (p.bearing, p.strength)));
     }
 }
 
@@ -385,5 +547,68 @@ mod tests {
                 assert!((health - w).abs() < 1e-4, "{file}: {health} != {w}");
             }
         }
+    }
+
+    /// The wrench set to toggle (R2), as a player had it: on the hoverboots every second push of
+    /// the touch stick stopped him instead of boosting. The real controls into the real toggles,
+    /// as cellPad runs them.
+    #[test]
+    fn every_push_of_the_touch_stick_boosts_with_the_wrench_set_to_toggle() {
+        use aphelion_touch::{Settings, Touch, TouchControls, pad};
+        use perihelion_runtime::hold::{Shoulders, Toggles};
+        const WRENCH: u32 = 0b0010;
+        const CROSS: (f32, f32) = (0.885, 0.83);
+        // The triggers are on top by default.
+        const R2: (f32, f32) = (0.94, 0.10);
+        const REST: (f32, f32) = (0.15, 0.72);
+        const TOP: (f32, f32) = (0.15, 0.58);
+        let mut controls = TouchControls::new(Settings::default());
+        let mut toggles = Toggles::default();
+        let mut now = 1000;
+        // Whether the game reads R2 with these fingers down, one poll later.
+        let mut r2 = |boots: bool, fingers: &[(i64, (f32, f32))]| {
+            let touches: Vec<Touch> = fingers
+                .iter()
+                .map(|&(id, (x, y))| Touch {
+                    id,
+                    x,
+                    y,
+                    landed: None,
+                })
+                .collect();
+            now += 16;
+            controls.set_hoverboots(boots);
+            let o = controls.apply_at(&touches, 16.0 / 9.0, Some(now));
+            let mut s = Shoulders {
+                buttons: o.buttons,
+                held: o.held,
+                ..Shoulders::default()
+            };
+            toggles.apply(WRENCH, true, &mut s);
+            s.buttons & pad::R2 != 0
+        };
+        // Short and long pushes, short and long gaps, some with a jump or the R2 button as well.
+        for push in 0..24i64 {
+            let id = push * 10;
+            assert!(!r2(true, &[(id, REST)]), "push {push}: at rest");
+            for i in 0..2 + push % 5 {
+                assert!(r2(true, &[(id, TOP)]), "push {push}, poll {i}");
+                let other = [CROSS, R2][(push % 2) as usize];
+                assert!(
+                    r2(true, &[(id, TOP), (id + 1 + i, other)]),
+                    "push {push}, {i}"
+                );
+            }
+            for i in 0..1 + push % 4 {
+                assert!(!r2(true, &[]), "let go after push {push}, poll {i}");
+            }
+        }
+        // He gets off in the middle of a push: it stops, and nothing is left on.
+        r2(true, &[(500, REST)]);
+        assert!(r2(true, &[(500, TOP)]));
+        assert!(!r2(false, &[(500, TOP)]) && !r2(false, &[]));
+        // On foot the wrench still toggles.
+        assert!(r2(false, &[(501, R2)]) && r2(false, &[]));
+        assert!(!r2(false, &[(502, R2)]) && !r2(false, &[]));
     }
 }

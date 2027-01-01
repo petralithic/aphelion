@@ -26,16 +26,18 @@
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use perihelion_runtime::spu::float::Fpu;
-use perihelion_runtime::spu::ls::{LS_SIZE, Ls, Mfc};
+use perihelion_runtime::spu::ls::{LS_SIZE, Ls, Mfc, View};
 use perihelion_runtime::spu::private::ch::{RD_ATOMIC_STAT, RD_EVENT_STAT};
 
 use crate::jobs::broad_cmd::Lane;
 use crate::jobs::fields::{GETLLAR, LockMfc, PUTLLC};
 use crate::jobs::{
-    bp_ring, broad_static, caustics, moby_bounds, moby_prerender, particles, record_sort,
-    tie_render, vtx, vtx_job, wavy_mesh, xform_consts,
+    Dead, bp_ring, broad_static, caustics, cloth, dust, effects, groups, joints, moby_bounds,
+    moby_prerender, particles, physics, record_sort, sea, shapes, skeleton, sound, tie_render, vtx,
+    vtx_job, walkers, wavy_mesh, xform_consts,
 };
 
 pub const MAGIC: &[u8; 8] = b"APHREC01";
@@ -87,10 +89,40 @@ pub enum Job {
     WavyMesh,
     /// 4360B202 (job_B68E80), particles: the parent, whose own functions its modules call.
     Particles,
+    /// 433D3602 (job_B39700), physics: the whole job, its main function at 0xB288.
+    Physics,
+    /// 43BAE602 (job_B87D00), moving parts: the whole job, its main function at 0x1380.
+    Joints,
+    /// 439E4A02 (job_B5E400), dust in the air: the whole job, its main function at 0xE50.
+    Dust,
+    /// 42A6E002 (job_BB3980), animation: the whole job, its main function at 0x3078.
+    Skeleton,
+    /// 437E5002 (job_B55980), cloth and other loose parts: the whole job, its main function at
+    /// 0x3778.
+    Cloth,
+    /// 4346CE02 (job_BAEB80), blended shapes and moving textures: the whole job, its main function
+    /// at 0x1DC8.
+    Shapes,
+    /// 431AFA02 (job_BA9700), effects with programs of their own: the whole job, its main function
+    /// at 0x1E8.
+    Effects,
+    /// 43F5DC02 (job_B25480), physics groups: which bodies are solved together, the whole job, its
+    /// main function at 0x5610.
+    Groups,
+    /// 4372FE02 (job_B18180), which way the things that walk go: the whole job, its main function at
+    /// 0x4B58.
+    MeshPair,
+    /// 42061402 (job_B04E80), the sea (the game's igR2O): the whole job, its main function at
+    /// 0x11E78.
+    Sea,
+    /// 435B1002 (spu_0001, nextsynth), the sound's voices: the whole job, entered at 0x4080.
+    Synth,
+    /// spu_0002 (lr1), the sound's reverb: the whole job, entered at 0x4080.
+    Reverb,
 }
 
 impl Job {
-    pub const ALL: [Job; 16] = [
+    pub const ALL: [Job; 28] = [
         Job::Bounds,
         Job::Xform,
         Job::Collide,
@@ -107,6 +139,18 @@ impl Job {
         Job::Caustics,
         Job::WavyMesh,
         Job::Particles,
+        Job::Physics,
+        Job::Joints,
+        Job::Dust,
+        Job::Skeleton,
+        Job::Cloth,
+        Job::Shapes,
+        Job::Effects,
+        Job::Groups,
+        Job::MeshPair,
+        Job::Sea,
+        Job::Synth,
+        Job::Reverb,
     ];
 
     pub fn from_id(id: u32) -> Option<Job> {
@@ -133,6 +177,18 @@ impl Job {
             Job::Caustics => "caustics",
             Job::WavyMesh => "wavy-mesh",
             Job::Particles => "particles",
+            Job::Physics => "physics",
+            Job::Joints => "joints",
+            Job::Dust => "dust",
+            Job::Skeleton => "skeleton",
+            Job::Cloth => "cloth",
+            Job::Shapes => "shapes",
+            Job::Effects => "effects",
+            Job::Groups => "groups",
+            Job::MeshPair => "mesh-pair",
+            Job::Sea => "sea",
+            Job::Synth => "synth",
+            Job::Reverb => "reverb",
             Job::Prerender => "prerender",
         }
     }
@@ -141,45 +197,52 @@ impl Job {
         match self {
             // The transform job also leaves its last tag status in r2.
             Job::Xform => KEPT | 0b100,
-            // 0x3460 keeps nothing of r3 after the update handler.
-            Job::BpRing => KEPT & !0b1000,
+            // 0x3460 keeps nothing of r3 after the update handler; the effects, the physics groups,
+            // the walkers and the sea return nothing, and the sound's programs how long their first
+            // and last steps took.
+            Job::BpRing
+            | Job::Effects
+            | Job::Groups
+            | Job::MeshPair
+            | Job::Sea
+            | Job::Synth
+            | Job::Reverb => KEPT & !0b1000,
+            // Physics returns nothing either. What it leaves in r3 is from the last helper it ran: the
+            // copy of its settings when it takes no step, the heap's words before a step gave its
+            // room back, or an address with old stack in its other words when it puts the
+            // result. Nobody reads it: the exit code (0x10F78) leaves r3 alone, and the job
+            // system, back at 0x3258, sets it on both ways on (0x2CB8, 0x3320) before it reads it.
+            Job::Physics => KEPT & !0b1000,
             _ => KEPT,
         }
     }
     /// The part of local store the Rust kernel leaves as it was, for a run with these entry
     /// registers: its own stack frame, dead once it returns.
-    pub fn dead(self, regs: &Regs) -> std::ops::Range<usize> {
+    pub fn dead(self, regs: &Regs) -> Dead {
+        let r1 = regs[1][0];
         match self {
-            Job::Tie => {
-                let r = tie_render::dead(regs[1][0]);
-                r.start as usize..r.end as usize
-            }
-            Job::Prerender => {
-                let r = moby_prerender::dead(regs[1][0]);
-                r.start as usize..r.end as usize
-            }
-            Job::WavyMesh => {
-                let r = wavy_mesh::dead(regs[1][0]);
-                r.start as usize..r.end as usize
-            }
-            Job::Caustics => {
-                let r = caustics::dead(regs[1][0]);
-                r.start as usize..r.end as usize
-            }
-            Job::RecordSort => {
-                let r = record_sort::dead(regs[1][0]);
-                r.start as usize..r.end as usize
-            }
-            Job::Particles => {
-                let r = particles::whole::dead(regs[1][0]);
-                r.start as usize..r.end as usize
-            }
-            Job::Vtx => {
-                let r = vtx_job::dead(regs[1][0]);
-                r.start as usize..r.end as usize
-            }
+            Job::Tie => tie_render::dead(r1),
+            Job::Prerender => moby_prerender::dead(r1),
+            Job::WavyMesh => wavy_mesh::dead(r1),
+            Job::Caustics => caustics::dead(r1),
+            Job::RecordSort => record_sort::dead(r1),
+            Job::Particles => particles::whole::dead(r1),
+            Job::Physics => physics::native::dead(r1),
+            Job::Joints => joints::dead(r1),
+            Job::Shapes => shapes::dead(r1),
+            Job::MeshPair => walkers::dead(r1),
+            Job::Sea => sea::dead(r1),
+            Job::Groups => groups::dead(r1),
+            Job::Effects => effects::dead(r1),
+            Job::Cloth => cloth::dead(r1),
+            Job::Skeleton => skeleton::dead(r1),
+            Job::Dust => dust::dead(r1),
+            Job::Vtx => vtx_job::dead(r1),
+            Job::Synth => return sound::synth::dead(r1),
+            Job::Reverb => return sound::reverb::dead(r1),
             _ => 0..0,
         }
+        .into()
     }
     pub fn file(self, dir: &Path) -> PathBuf {
         dir.join(format!("{}.aphrec", self.name()))
@@ -294,8 +357,23 @@ pub struct Run {
     pub exit: Vec<Range>,
 }
 
+/// Tells one [`Recording`] in memory from another. Its address can't: a recording dropped and the
+/// next one read can have the same.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Id(u64);
+
+impl Id {
+    /// One no other recording has.
+    #[allow(clippy::new_without_default, reason = "each is another")]
+    pub fn new() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
 /// One job's recorded runs.
 pub struct Recording {
+    pub id: Id,
     pub job: Job,
     pub base: Box<[u8; LS_SIZE]>,
     pub runs: Vec<Run>,
@@ -608,7 +686,12 @@ pub fn load(path: &Path, sample: Option<usize>) -> io::Result<Recording> {
             exit,
         });
     }
-    Ok(Recording { job, base, runs })
+    Ok(Recording {
+        id: Id::new(),
+        job,
+        base,
+        runs,
+    })
 }
 
 /// Whether the benchmarks run in full (`APH_REPLAY_FULL=1`: every recorded run checked and
@@ -666,6 +749,20 @@ pub fn rust_kernel(job: Job) -> Option<Kernel> {
         Job::Caustics => Some(|ls, gpr, mfc| caustics::run(ls, gpr, mfc, Fpu::current())),
         Job::RecordSort => Some(|ls, gpr, mfc| record_sort::run(ls, gpr, mfc)),
         Job::Particles => Some(|ls, gpr, mfc| particles::whole::run(ls, gpr, mfc, Fpu::current())),
+        Job::Physics => Some(|ls, gpr, mfc| {
+            physics::native::run(ls, gpr, mfc, Fpu::current(), &mut |_| {});
+        }),
+        Job::Joints => Some(|ls, gpr, mfc| joints::run(ls, gpr, mfc, Fpu::current())),
+        Job::Dust => Some(|ls, gpr, mfc| dust::run(ls, gpr, mfc, Fpu::current())),
+        Job::Shapes => Some(|ls, gpr, mfc| shapes::run(ls, gpr, mfc, Fpu::current())),
+        Job::Effects => Some(|ls, gpr, mfc| effects::run(ls, gpr, mfc, Fpu::current())),
+        Job::Groups => Some(|ls, gpr, mfc| groups::run(ls, gpr, mfc, Fpu::current())),
+        Job::Sea => Some(|ls, gpr, mfc| sea::run(ls, gpr, mfc, Fpu::current())),
+        Job::MeshPair => Some(|ls, gpr, mfc| walkers::run(ls, gpr, mfc, Fpu::current())),
+        Job::Cloth => Some(|ls, gpr, mfc| cloth::run(ls, gpr, mfc, Fpu::current())),
+        Job::Skeleton => Some(|ls, gpr, mfc| skeleton::run(ls, gpr, mfc, Fpu::current())),
+        Job::Synth => Some(|ls, gpr, mfc| sound::synth::run(ls, gpr, mfc, Fpu::current())),
+        Job::Reverb => Some(|ls, gpr, mfc| sound::reverb::run(ls, gpr, mfc, Fpu::current())),
         Job::BpStart | Job::BpCmd | Job::NpCmd => None,
     }
 }
@@ -708,9 +805,46 @@ pub struct ReplayMfc<'a> {
     next_get: usize,
     next_put: usize,
     pub err: Option<String>,
+    /// Lock lines read to another place in local store than recorded: where, and where the
+    /// recording has it ([`Bench::check`]).
+    landed: Vec<[u32; 2]>,
     /// What the last lock-line command gives when the recording doesn't say.
     stat: u32,
+    /// The job reads in place ([`ReplayMfc::in_place`]): the part of local store it then leaves as
+    /// it happens to be.
+    in_place: Option<std::ops::Range<u32>>,
+    placed: Option<&'a Placed>,
     open: Option<Open>,
+}
+
+/// What a run's GETs bring, each as its address in main memory is aligned: in the recording, a mapped
+/// file, they are at any byte, which a job that reads them in place would pay for.
+pub struct Placed {
+    lines: Vec<Line>,
+    at: Vec<usize>,
+}
+
+#[repr(align(128))]
+#[derive(Clone, Copy)]
+struct Line([u8; 128]);
+
+impl Placed {
+    pub fn of(run: &Run) -> Self {
+        let (mut at, mut end) = (Vec::with_capacity(run.xfers.len()), 0);
+        for x in &run.xfers {
+            at.push(end + (x.ea & 127) as usize);
+            if !x.put {
+                end = (at[at.len() - 1] + x.data.len()).next_multiple_of(128);
+            }
+        }
+        let mut lines = vec![Line([0; 128]); end / 128];
+        for (x, &at) in run.xfers.iter().zip(&at).filter(|(x, _)| !x.put) {
+            for (k, &b) in (at..).zip(&x.data[..]) {
+                lines[k / 128].0[k % 128] = b;
+            }
+        }
+        Self { lines, at }
+    }
 }
 
 /// What a GET at (main memory address, local store address) brings, changed in place.
@@ -719,12 +853,59 @@ pub type Change = Box<dyn FnMut(u32, u32, &mut [u8])>;
 /// A replay on changed input ([`ReplayMfc::open`]).
 struct Open {
     change: Change,
-    /// The longest recorded GET at each main memory address.
-    gets: std::collections::HashMap<u32, usize>,
+    /// The longest recorded GET at each main memory address, with what was there before the run.
+    gets: std::collections::HashMap<u32, Vec<u8>>,
+    first: First,
     puts: Vec<(u32, Vec<u8>)>,
     own: Vec<(u32, usize, usize)>,
     /// What the SPU's clock shows: less at each look.
     clock: u32,
+}
+
+/// What main memory held before the run, as far as its GETs tell: each byte as the first GET brought
+/// it, unless the run had written it by then. A later, longer GET of the same place has what the run
+/// wrote in between.
+struct First(std::collections::HashMap<u32, Block>);
+
+/// Sixteen bytes, with a bit for each that is known and one for each the run wrote first.
+#[derive(Default)]
+struct Block {
+    bytes: [u8; 16],
+    known: u16,
+    written: u16,
+}
+
+impl First {
+    fn of(xfers: &[Xfer]) -> Self {
+        let mut blocks = std::collections::HashMap::<u32, Block>::new();
+        for x in xfers {
+            for (ea, &byte) in (x.ea..).zip(x.data.iter()) {
+                let b = blocks.entry(ea >> 4).or_default();
+                let (at, bit) = (ea as usize & 15, 1 << (ea & 15));
+                if (b.known | b.written) & bit != 0 {
+                    continue;
+                }
+                if x.put {
+                    b.written |= bit;
+                } else {
+                    b.known |= bit;
+                    b.bytes[at] = byte;
+                }
+            }
+        }
+        Self(blocks)
+    }
+
+    /// Puts the bytes that are known over `data`, which is for `ea` on.
+    fn over(&self, ea: u32, data: &mut [u8]) {
+        for (ea, to) in (ea..).zip(data) {
+            if let Some(b) = self.0.get(&(ea >> 4))
+                && b.known >> (ea & 15) & 1 != 0
+            {
+                *to = b.bytes[ea as usize & 15];
+            }
+        }
+    }
 }
 
 impl<'a> ReplayMfc<'a> {
@@ -744,9 +925,17 @@ impl<'a> ReplayMfc<'a> {
                 *best = i;
             }
         }
+        // Worked out here, so that a test's times don't have it.
+        let first = First::of(&run.xfers);
+        let gets = gets.into_iter().map(|(ea, i)| {
+            let mut data = run.xfers[i].data.to_vec();
+            first.over(ea, &mut data);
+            (ea, data)
+        });
         m.open = Some(Open {
             change,
-            gets,
+            gets: gets.collect(),
+            first,
             puts: Vec::new(),
             own: Vec::new(),
             clock: 0,
@@ -784,12 +973,18 @@ impl<'a> ReplayMfc<'a> {
             o.puts.push((ea, [&*head, &*tail].concat()));
             return true;
         }
-        let recorded = o.gets.get(&ea).map(|&i| &self.xfers[i]);
-        // A longer one than recorded (a changed count) goes round the recorded bytes again.
-        let mut data: Vec<u8> = recorded.map_or_else(
-            || vec![0; size],
-            |x| x.data.iter().copied().cycle().take(size).collect(),
-        );
+        let mut data = match o.gets.get(&ea) {
+            Some(x) if size <= x.len() => x[..size].to_vec(),
+            x => {
+                // A longer one than recorded (a changed count) goes round the recorded bytes again.
+                let mut data: Vec<u8> = x.map_or_else(
+                    || vec![0; size],
+                    |x| x.iter().copied().cycle().take(size).collect(),
+                );
+                o.first.over(ea, &mut data);
+                data
+            }
+        };
         // What the run itself has written there since.
         let mut after = 0;
         for (at, bytes) in &o.puts {
@@ -822,9 +1017,32 @@ impl<'a> ReplayMfc<'a> {
             next_get: 0,
             next_put: 0,
             err: None,
+            landed: Vec::new(),
             stat: 0,
+            in_place: None,
+            placed: None,
             open: None,
         }
+    }
+
+    /// From here on the job may read main memory in place ([`Mfc::view`]), which leaves `scratch`
+    /// in local store without what a GET brings: [`Bench::check`] then doesn't look there. The
+    /// PUTs, the rest of local store and the registers are checked as ever.
+    pub fn in_place(&mut self, scratch: std::ops::Range<u32>) {
+        self.in_place = Some(scratch);
+    }
+
+    /// Takes what the GETs bring from `placed`, this run's.
+    pub fn from_placed(&mut self, placed: &'a Placed) {
+        self.placed = Some(placed);
+    }
+
+    /// Where recorded transfer `i`'s bytes are.
+    fn source(&self, i: usize) -> *const u8 {
+        self.placed.map_or_else(
+            || self.xfers[i].data.as_ptr(),
+            |p| p.lines.as_ptr().cast::<u8>().wrapping_add(p.at[i]),
+        )
     }
 
     fn fail(&mut self, m: String) {
@@ -833,40 +1051,68 @@ impl<'a> ReplayMfc<'a> {
         }
     }
 
-    fn get(&mut self, lsa: u32, ea: u32, size: u32) {
-        // The runtime moves nothing for an empty transfer, and tells no hook.
-        if size == 0 || self.opened(false, lsa, ea, size) {
-            return;
-        }
+    /// The first recorded GET of those bytes not made yet.
+    fn find(&mut self, ea: u32, size: u32) -> Option<usize> {
         while self.next_get < self.xfers.len()
             && (self.used[self.next_get] || self.xfers[self.next_get].put)
         {
             self.next_get += 1;
         }
-        let found = (self.next_get..self.xfers.len()).find(|&i| {
-            let x = &self.xfers[i];
-            !self.used[i] && !x.put && x.ea == ea && x.data.len() == size as usize
+        (self.next_get..self.xfers.len()).find(|&i| self.is_get(i, ea, size))
+    }
+
+    fn is_get(&self, i: usize, ea: u32, size: u32) -> bool {
+        let x = &self.xfers[i];
+        !self.used[i] && !x.put && x.ea == ea && x.data.len() == size as usize
+    }
+
+    /// The recorded GETs of `[ea, ea + size)`, made now, when their bytes lie one after another: a
+    /// job brings more than a transfer's 16 KiB in several, one after another.
+    fn take(&mut self, ea: u32, size: u32) -> Option<*const u8> {
+        const MOST: u32 = 0x4000;
+        let first = self.find(ea, size.min(MOST))?;
+        let from = self.source(first);
+        let pieces = size.div_ceil(MOST) as usize;
+        let together = (1..pieces).all(|k| {
+            let (i, at) = (first + k, k as u32 * MOST);
+            i < self.xfers.len()
+                && self.is_get(i, ea + at, (size - at).min(MOST))
+                && self.source(i) == from.wrapping_add(at as usize)
         });
-        let Some(i) = found else {
+        if !together {
+            return None;
+        }
+        self.used[first..first + pieces].fill(true);
+        Some(from)
+    }
+
+    fn get(&mut self, lsa: u32, ea: u32, size: u32, lock_line: bool) {
+        // The runtime moves nothing for an empty transfer, and tells no hook.
+        if size == 0 || self.opened(false, lsa, ea, size) {
+            return;
+        }
+        let Some(i) = self.find(ea, size) else {
             return self.fail(format!("GET {ea:08X}+{size} to {lsa:05X} not recorded"));
         };
         self.used[i] = true;
         let x = &self.xfers[i];
         let mask = LS_SIZE as u32 - 1;
-        if x.lsa & mask != lsa & mask {
+        if x.lsa & mask != lsa & mask && lock_line {
+            self.landed.push([lsa & mask, x.lsa & mask]);
+        } else if x.lsa & mask != lsa & mask {
             let m = format!(
                 "GET {ea:08X}+{size} to {lsa:05X}, recorded to {:05X}",
                 x.lsa
             );
             self.fail(m);
         }
-        let data = &self.xfers[i].data;
-        let (a, n) = split(lsa, data.len());
+        let (from, len) = (self.source(i), self.xfers[i].data.len());
+        let (a, n) = split(lsa, len);
         // SAFETY: both pieces lie inside the local store (`new`'s contract), which the
         // recording's bytes don't overlap.
         unsafe {
-            std::ptr::copy_nonoverlapping(data.as_ptr(), self.ls.add(a), n);
-            std::ptr::copy_nonoverlapping(data.as_ptr().add(n), self.ls, data.len() - n);
+            std::ptr::copy_nonoverlapping(from, self.ls.add(a), n);
+            std::ptr::copy_nonoverlapping(from.add(n), self.ls, len - n);
         }
     }
 
@@ -935,7 +1181,7 @@ impl<'a> ReplayMfc<'a> {
     /// The value the game read from `channel` at this point of the run, or None (kept in
     /// `err`) when the run read another channel there or no more.
     pub fn chan(&mut self, channel: u32) -> Option<u32> {
-        if self.open.is_some() && channel == ATOMIC_STAT {
+        if self.open.is_some() && channel == RD_ATOMIC_STAT {
             return Some(self.stat);
         }
         if let Some(o) = &mut self.open
@@ -966,7 +1212,8 @@ impl<'a> ReplayMfc<'a> {
 
     /// Transfers and channel reads the run recorded that the replay didn't make.
     pub fn unused(&self) -> usize {
-        self.used.iter().filter(|u| !**u).count() + self.chans.len() - self.next_chan
+        let reads = self.chans[self.next_chan..].iter();
+        self.used.iter().filter(|u| !**u).count() + reads.filter(|c| c.0 != CLOCK).count()
     }
 }
 
@@ -978,7 +1225,7 @@ impl Mfc for ReplayMfc<'_> {
         match c {
             GETLLAR => {
                 self.stat = 4;
-                return self.get(l, e, LINE);
+                return self.get(l, e, LINE, true);
             }
             PUTLLC => {
                 self.stat = 0;
@@ -993,10 +1240,10 @@ impl Mfc for ReplayMfc<'_> {
                 // List elements as the runtime runs them (and as its transfer hook reports
                 // them): each starts a new quadword, and a stall-and-notify element ends it.
                 for (to, ea, n) in crate::ffi::list_pieces(ls, lsa, eal, size) {
-                    self.get(to, ea, n);
+                    self.get(to, ea, n, false);
                 }
             } else {
-                self.get(lsa, eal, size);
+                self.get(lsa, eal, size, false);
             }
         } else if c & 0x20 != 0 {
             if list {
@@ -1013,26 +1260,27 @@ impl Mfc for ReplayMfc<'_> {
         }
     }
     fn wait_all(&mut self, _mask: u32) {}
+    fn view(&mut self, _ls: &Ls, ea: u32, size: u32) -> Option<View> {
+        self.in_place.as_ref()?;
+        let from = self.take(ea, size)?;
+        // SAFETY: the recording's own bytes, or a copy, which outlive the replay.
+        Some(unsafe { View::new(from, size) })
+    }
 }
 
 impl LockMfc for ReplayMfc<'_> {
     fn atomic_stat(&mut self) -> u32 {
-        self.chan(ATOMIC_STAT).unwrap_or(self.stat)
+        self.chan(RD_ATOMIC_STAT).unwrap_or(self.stat)
     }
     fn clock(&mut self) -> u32 {
         self.chan(CLOCK).unwrap_or(0)
     }
 }
 
-/// The channel a lock-line command's result comes on.
-const ATOMIC_STAT: u32 = 27;
 /// The clock's channel (the decrementer).
 const CLOCK: u32 = 8;
 
 impl Lane for ReplayMfc<'_> {
-    fn atomic_status(&mut self) -> u32 {
-        self.chan(RD_ATOMIC_STAT).unwrap_or(0)
-    }
     fn wait_for_line(&mut self) {
         self.chan(RD_EVENT_STAT);
     }
@@ -1044,9 +1292,9 @@ pub struct Bench {
     ls: *mut u8,
     _own: Option<Box<[u8; LS_SIZE]>>,
     expect: Box<[u8; LS_SIZE]>,
-    /// Where `ls` may differ from the base of the recording at `base` (its address): the last
-    /// run's entry and exit ranges. None: it may differ anywhere.
-    dirty: Option<(usize, Vec<(u32, u32)>)>,
+    /// Where `ls` may differ from this recording's base: the last run's entry and exit ranges.
+    /// None: it may differ anywhere.
+    dirty: Option<(Id, Vec<(u32, u32)>)>,
 }
 
 impl Default for Bench {
@@ -1093,11 +1341,10 @@ impl Bench {
     /// entry and exit ranges) are put back from the base, not the whole store. That holds for
     /// a run that wasn't checked only if it would have matched: time runs after checking them.
     pub fn prepare(&mut self, rec: &Recording, run: &Run) -> Regs {
-        let base = rec.base.as_ptr() as usize;
         let dirty = self.dirty.take();
         let ls = self.store();
         match dirty {
-            Some((b, ranges)) if b == base => {
+            Some((of, ranges)) if of == rec.id => {
                 for (o, n) in ranges {
                     let r = o as usize..(o + n) as usize;
                     ls[r.clone()].copy_from_slice(&rec.base[r]);
@@ -1108,7 +1355,7 @@ impl Bench {
         apply(ls, &run.entry);
         let ranges = run.entry.iter().chain(&run.exit);
         self.dirty = Some((
-            base,
+            rec.id,
             ranges.map(|r| (r.off, r.bytes.len() as u32)).collect(),
         ));
         run.entry_regs()
@@ -1145,13 +1392,22 @@ impl Bench {
         // SAFETY: as in `store`; read only.
         let ls = unsafe { &*(self.ls as *const [u8; LS_SIZE]) };
         let dead = rec.job.dead(&run.entry_regs());
-        let differs = |i: &usize| ls[*i] != self.expect[*i] && !dead.contains(i);
+        let own = mfc.in_place.clone().unwrap_or(0..0);
+        let differs = |i: &usize| {
+            ls[*i] != self.expect[*i] && !dead.contains(*i) && !own.contains(&(*i as u32))
+        };
         if let Some(a) = (0..LS_SIZE).find(differs) {
             let n = (a..LS_SIZE).filter(differs).count();
             why += &format!(
                 " ls@{a:05X} got {:02X} recorded {:02X} ({n} bytes);",
                 ls[a], self.expect[a]
             );
+        }
+        // A lock line may land elsewhere than the lifted code has it, in what neither leaves for
+        // anyone: its place on the original's stack comes from how deep the calls are there.
+        let own = |a: u32| (a as usize..a as usize + 128).all(|i| dead.contains(i));
+        if let Some([at, was]) = mfc.landed.iter().find(|l| !l.iter().all(|a| own(*a))) {
+            why += &format!(" lock line to {at:05X}, recorded to {was:05X};");
         }
         let kept = rec.job.kept();
         if let Some(r) = (0..128).find(|&r| kept >> r & 1 != 0 && regs[r] != run.exit_reg(r)) {
@@ -1190,10 +1446,15 @@ pub fn per_run(
     t.mul_f64(iters as f64 / done as f64)
 }
 
+/// For a job that reads main memory in place: what it then leaves of local store as it happens to be.
+pub fn scratch(job: Job) -> Option<std::ops::Range<u32>> {
+    (job == Job::Vtx).then_some(vtx_job::SCRATCH)
+}
+
 /// Replays every run of `rec` through `f` once and checks each: the runs that differ, with why.
-pub fn verify(
-    rec: &Recording,
-    mut f: impl FnMut(&mut Ls, &mut Regs, &mut ReplayMfc),
+pub fn verify<'a>(
+    rec: &'a Recording,
+    mut f: impl FnMut(&mut Ls, &mut Regs, &mut ReplayMfc<'a>),
 ) -> Vec<(usize, String)> {
     let mut b = Bench::default();
     let mut bad = Vec::new();
@@ -1245,6 +1506,33 @@ mod tests {
         for (r, q) in exit.iter().enumerate() {
             assert_eq!(run.exit_reg(r), *q, "r{r}");
         }
+    }
+
+    /// A bench puts the whole store back for another recording, wherever that one lies in memory.
+    #[test]
+    fn a_bench_tells_recordings_apart() {
+        let mut rec = Recording {
+            id: Id::new(),
+            job: Job::Physics,
+            base: zeroed_ls(),
+            runs: vec![Run {
+                index: 0,
+                game_ns: 0,
+                entry_regs: regs_bytes(&[[0; 4]; 128]),
+                entry: Vec::new(),
+                xfers: Vec::new(),
+                chans: Vec::new(),
+                exit_regs: regs_bytes(&[[0; 4]; 128]),
+                exit: Vec::new(),
+            }],
+        };
+        let mut b = Bench::default();
+        b.prepare(&rec, &rec.runs[0]);
+        // Another one where the first was.
+        rec.base.fill(5);
+        rec.id = Id::new();
+        b.prepare(&rec, &rec.runs[0]);
+        assert!(b.store().iter().all(|&x| x == 5));
     }
 
     #[test]
@@ -1301,6 +1589,108 @@ mod tests {
             m.dma(ls, 0x3000, 0x2000_0000, 16, 0, cmd::PUT);
         };
         assert_eq!(verify(&rec, wrong_put).len(), 1);
+    }
+
+    /// A replay by address starts with what was there before the run, also where the run wrote it and
+    /// then read more: a list the job adds to would otherwise have the new link before the thing it
+    /// leads to is in the list, and be followed for ever.
+    #[test]
+    fn an_open_replay_does_not_know_what_the_run_writes_later() {
+        const EA: u32 = 0x5000_0008;
+        let xfer = |put, data: Vec<u8>| Xfer {
+            put,
+            lsa: 0x1000,
+            ea: EA,
+            data: data.into(),
+        };
+        let run = Run {
+            index: 0,
+            game_ns: 0,
+            entry_regs: Vec::new().into(),
+            entry: Vec::new(),
+            xfers: vec![
+                xfer(false, vec![1; 16]),
+                xfer(true, vec![2; 16]),
+                xfer(false, [[2; 16], [3; 16]].concat()),
+            ],
+            chans: Vec::new(),
+            exit_regs: Vec::new().into(),
+            exit: Vec::new(),
+        };
+        let mut b = Bench::default();
+        let p = b.ls_ptr();
+        // SAFETY: the bench's own local store, on this thread.
+        let (mut mfc, ls) = unsafe {
+            (
+                ReplayMfc::open(p, &run, Box::new(|_, _, _| ())),
+                Ls::from_ptr(p),
+            )
+        };
+        let get = |mfc: &mut ReplayMfc, size: usize| {
+            mfc.dma(&ls, 0x2000, EA, size as u32, 0, 0x40);
+            ls.snapshot()[0x2000..][..size].to_vec()
+        };
+        assert_eq!(get(&mut mfc, 16), [1; 16]);
+        assert_eq!(get(&mut mfc, 32), [[1; 16], [3; 16]].concat());
+        // 16 bytes the run wrote itself.
+        get(&mut mfc, 16);
+        mfc.dma(&ls, 0x2000, EA + 16, 16, 0, 0x20);
+        assert_eq!(get(&mut mfc, 32), [1; 32]);
+    }
+
+    /// A lock line may land in another part of the job's own stack than recorded, but not outside
+    /// it, not from another address, and nothing but a lock line may.
+    #[test]
+    fn only_a_lock_line_may_land_elsewhere_on_the_stack() {
+        const LINE_AT: u32 = 0x3_E780;
+        let mut entry: Regs = [[0; 4]; 128];
+        entry[1][0] = 0x3_FD00;
+        let run = |lsa| Run {
+            index: 0,
+            game_ns: 0,
+            entry_regs: regs_bytes(&entry),
+            entry: Vec::new(),
+            xfers: vec![Xfer {
+                put: false,
+                lsa,
+                ea: 0x5000_0000,
+                data: vec![1; 128].into(),
+            }],
+            chans: Vec::new(),
+            exit_regs: regs_bytes(&entry),
+            exit: Vec::new(),
+        };
+        let mut b = Bench::default();
+        let mut go = |recorded, lsa, ea, cmd| {
+            let rec = Recording {
+                id: Id::new(),
+                job: Job::Particles,
+                base: zeroed_ls(),
+                runs: vec![run(recorded)],
+            };
+            let run = &rec.runs[0];
+            let regs = b.prepare(&rec, run);
+            let p = b.ls_ptr();
+            // SAFETY: the bench's own local store, on this thread.
+            let mut m = unsafe { ReplayMfc::new(p, run) };
+            // SAFETY: as above.
+            m.dma(&unsafe { Ls::from_ptr(p) }, lsa, ea, 128, 0, cmd);
+            b.check(&rec, run, &regs, &m)
+        };
+        let line = 0x5000_0000;
+        assert_eq!(go(LINE_AT, LINE_AT, line, GETLLAR), Ok(()));
+        assert_eq!(go(LINE_AT, 0x3_EF80, line, GETLLAR), Ok(()));
+        for (recorded, lsa, ea, cmd) in [
+            (LINE_AT, 0x3_EF80, line, cmd::GET),
+            (LINE_AT, 0x3_EF80, line + 128, GETLLAR),
+            (LINE_AT, 0x1000, line, GETLLAR),
+            (0x1000, LINE_AT, line, GETLLAR),
+        ] {
+            assert!(
+                go(recorded, lsa, ea, cmd).is_err(),
+                "{lsa:X} {ea:X} {cmd:X}"
+            );
+        }
     }
 
     #[test]

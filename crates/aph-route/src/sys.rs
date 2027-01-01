@@ -298,6 +298,36 @@ pub fn pgrep_exact(pattern: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// Whether a process named by `pattern` (as [`pgrep_exact`]) is running rather than stopped. A
+/// game agentq has paused (SIGSTOP, state T) draws no CPU or GPU, so it does not keep a measured
+/// run from starting; before 2026-12-20 such a game sent every exclusive A/B back to the queue
+/// (exit 75) for as long as its job stayed paused.
+pub fn game_running(pattern: &str) -> bool {
+    let pids = pgrep_exact_pids(pattern);
+    if pids.is_empty() {
+        return false;
+    }
+    let list = pids
+        .iter()
+        .map(i32::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    Command::new("/bin/ps")
+        .args(["-o", "stat=", "-p", &list])
+        .output()
+        .map_or(true, |o| {
+            any_not_stopped(&String::from_utf8_lossy(&o.stdout))
+        })
+}
+
+/// Whether any `ps -o stat=` line is a state other than stopped (T).
+fn any_not_stopped(stats: &str) -> bool {
+    stats
+        .lines()
+        .map(str::trim)
+        .any(|st| !st.is_empty() && !st.starts_with('T'))
+}
+
 /// The pids of the processes whose names match the extended regex `pattern` exactly.
 pub fn pgrep_exact_pids(pattern: &str) -> Vec<i32> {
     Command::new("/usr/bin/pgrep")
@@ -714,5 +744,18 @@ mod tests {
             })
             .expect("CPU ticks never moved in 4 s");
         assert!((0.0..=f64::from(logical_cpus())).contains(&cores));
+    }
+}
+
+#[cfg(test)]
+mod game_state_tests {
+    use super::any_not_stopped;
+
+    #[test]
+    fn only_stopped_games_leave_the_gate_open() {
+        assert!(!any_not_stopped(""));
+        assert!(!any_not_stopped("T\nTs\n"));
+        assert!(any_not_stopped("T\nR\n"));
+        assert!(any_not_stopped("S+\n"));
     }
 }

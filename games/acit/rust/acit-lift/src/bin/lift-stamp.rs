@@ -9,7 +9,8 @@
 //! PS3RECOMP_STRAIGHT_MIN, and every
 //! file under the lift's code and data (Perihelion's compiler crate, which
 //! writes the lifted files, scripts/, versions/, this crate,
-//! analysis/ghidra). Outputs: path, size and modification time of every published file, so
+//! analysis/ghidra). `--game DIR` adds another game's game.toml and scripts/, and
+//! --libsre may then be left out. Outputs: path, size and modification time of every published file, so
 //! an edited or deleted lifted file means a fresh lift. Anything unreadable means a fresh
 //! lift too. APH_RELIFT=1 always lifts.
 //!
@@ -78,7 +79,13 @@ fn hash_file(h: &mut Sha256, label: &str, path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn inputs(root: &Path, elf: &Path, libsre: &Path, profile: &str) -> Result<String> {
+fn inputs(
+    root: &Path,
+    elf: &Path,
+    libsre: Option<&Path>,
+    game: Option<&Path>,
+    profile: &str,
+) -> Result<String> {
     let mut h = Sha256::new();
     h.update(b"lift-stamp 1\0");
     h.update(profile.as_bytes());
@@ -92,7 +99,18 @@ fn inputs(root: &Path, elf: &Path, libsre: &Path, profile: &str) -> Result<Strin
         h.update([0]);
     }
     hash_file(&mut h, "elf", elf)?;
-    hash_file(&mut h, "libsre", libsre)?;
+    if let Some(p) = libsre {
+        hash_file(&mut h, "libsre", p)?;
+    }
+    if let Some(dir) = game {
+        for p in std::iter::once(dir.join("game.toml")).chain(listed(&dir.join("scripts"))) {
+            hash_file(
+                &mut h,
+                &p.strip_prefix(dir).unwrap_or(&p).to_string_lossy(),
+                &p,
+            )?;
+        }
+    }
     let mut list = Vec::new();
     for d in INPUT_DIRS {
         files(&root.join(d), &mut list);
@@ -303,28 +321,29 @@ fn save(cache: &Path, key: &str, outs: &[PathBuf], keep: usize) -> Result<()> {
 
 fn run() -> Result<bool> {
     let mut args = std::env::args().skip(1);
-    let usage = "usage: lift-stamp check|write STAMP|restore CACHE|save CACHE --root ROOT --elf ELF --libsre PRX --profile ID OUTPUT_DIR...";
+    let usage = "usage: lift-stamp check|write STAMP|restore CACHE|save CACHE --root ROOT --elf ELF --libsre PRX [--game DIR] --profile ID OUTPUT_DIR...";
     let mode = args.next().ok_or(usage)?;
     let stamp = PathBuf::from(args.next().ok_or(usage)?);
-    let (mut root, mut elf, mut libsre, mut profile, mut outs) =
-        (None, None, None, None, Vec::new());
+    let (mut root, mut elf, mut libsre, mut game, mut profile, mut outs) =
+        (None, None, None, None, None, Vec::new());
     while let Some(a) = args.next() {
         let mut val = || args.next().ok_or(format!("{a} needs a value"));
         match a.as_str() {
             "--root" => root = Some(PathBuf::from(val()?)),
             "--elf" => elf = Some(PathBuf::from(val()?)),
             "--libsre" => libsre = Some(PathBuf::from(val()?)),
+            "--game" => game = Some(PathBuf::from(val()?)),
             "--profile" => profile = Some(val()?),
             _ => outs.push(PathBuf::from(a)),
         }
     }
-    let (Some(root), Some(elf), Some(libsre), Some(profile)) = (root, elf, libsre, profile) else {
+    let (Some(root), Some(elf), Some(profile)) = (root, elf, profile) else {
         return Err(usage.into());
     };
-    if outs.is_empty() {
+    if outs.is_empty() || (libsre.is_none() && game.is_none()) {
         return Err(usage.into());
     }
-    let input = inputs(&root, &elf, &libsre, &profile)?;
+    let input = inputs(&root, &elf, libsre.as_deref(), game.as_deref(), &profile)?;
     let relift = std::env::var("APH_RELIFT").is_ok_and(|v| v == "1");
     match mode.as_str() {
         "check" if relift => Ok(false),

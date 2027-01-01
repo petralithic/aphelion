@@ -294,6 +294,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "aphelion-check"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "aphelion-companion"
 version = "0.1.0"
 dependencies = [
@@ -308,17 +315,21 @@ version = "0.1.0"
 dependencies = [
  "aphelion-companion",
  "aphelion-game-files",
+ "aphelion-game-prep",
  "aphelion-get-update",
  "aphelion-guest-addr",
  "aphelion-hud-msdf",
  "aphelion-mod-api",
+ "aphelion-mod-level-gift",
  "aphelion-mod-lua-errors",
  "aphelion-mouse",
  "aphelion-profiler",
  "aphelion-savesync",
  "aphelion-settings",
  "aphelion-touch",
+ "ash",
  "bcdec_rs",
+ "cc",
  "criterion",
  "ddsfile",
  "delaunator",
@@ -349,6 +360,7 @@ name = "aphelion-game-files"
 version = "0.1.0"
 dependencies = [
  "aes 0.9.4",
+ "aphelion-games",
  "aphelion-savesync",
  "flate2",
  "jni 0.22.4",
@@ -363,6 +375,7 @@ version = "0.1.0"
 dependencies = [
  "aes 0.9.4",
  "aphelion-game-files",
+ "aphelion-games",
  "cbc",
  "ctr 0.10.1",
  "flate2",
@@ -373,6 +386,10 @@ dependencies = [
  "ureq",
  "zeroize",
 ]
+
+[[package]]
+name = "aphelion-games"
+version = "0.1.0"
 
 [[package]]
 name = "aphelion-get-update"
@@ -407,10 +424,11 @@ dependencies = [
 
 [[package]]
 name = "aphelion-launcher"
-version = "1.0.4"
+version = "1.1.0"
 dependencies = [
  "aphelion-game-files",
  "aphelion-game-prep",
+ "aphelion-games",
  "aphelion-savesync",
  "aphelion-settings",
  "flate2",
@@ -429,7 +447,7 @@ dependencies = [
 
 [[package]]
 name = "aphelion-launcher-gui"
-version = "1.0.4"
+version = "1.1.0"
 dependencies = [
  "ab_glyph",
  "accesskit",
@@ -437,12 +455,16 @@ dependencies = [
  "aes 0.9.4",
  "aphelion-game-files",
  "aphelion-game-prep",
+ "aphelion-games",
+ "aphelion-savesync",
  "aphelion-settings",
  "chrono",
  "flate2",
  "gilrs",
  "junction",
  "libc",
+ "objc2-app-kit 0.2.2",
+ "objc2-foundation 0.2.2",
  "rfd",
  "rustls",
  "serde_json",
@@ -451,6 +473,7 @@ dependencies = [
  "tar",
  "tiny-skia 0.12.0",
  "ureq",
+ "windows 0.62.2",
  "windows-sys 0.61.2",
  "winit",
  "zeroize",
@@ -492,6 +515,13 @@ name = "aphelion-mod-api"
 version = "1.0.0"
 
 [[package]]
+name = "aphelion-mod-level-gift"
+version = "1.0.0"
+dependencies = [
+ "aphelion-mod-api",
+]
+
+[[package]]
 name = "aphelion-mod-lua-errors"
 version = "1.0.0"
 dependencies = [
@@ -511,6 +541,7 @@ dependencies = [
  "libc",
  "memchr",
  "memmap2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -524,6 +555,7 @@ dependencies = [
 name = "aphelion-savesync"
 version = "0.1.0"
 dependencies = [
+ "aphelion-games",
  "iroh",
  "iroh-mdns-address-lookup",
  "meld",
@@ -603,6 +635,11 @@ checksum = "0bb44936d800fea8f016d7f2311c6a4f97aebd5dc86f09906139ec848cf3a46f"
 dependencies = [
  "libloading",
 ]
+
+[[package]]
+name = "astc-blocks"
+version = "0.1.0"
+source = "git+https://github.com/petralithic/perihelion?rev=5c779f2246e74d3f3c5655ee6e79ac636192f7bf#5c779f2246e74d3f3c5655ee6e79ac636192f7bf"
 
 [[package]]
 name = "async-broadcast"
@@ -3254,7 +3291,7 @@ dependencies = [
 [[package]]
 name = "meld"
 version = "0.1.0"
-source = "git+https://github.com/petralithic/meld?rev=27606c821e36ee5ebc12ca1ef8d520d0cec8c596#27606c821e36ee5ebc12ca1ef8d520d0cec8c596"
+source = "git+https://github.com/petralithic/meld?rev=64d9966d55bb980f876bf7bd0bf83e24db330d9f#64d9966d55bb980f876bf7bd0bf83e24db330d9f"
 dependencies = [
  "blake3",
  "compact_str",
@@ -4014,6 +4051,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "objc2-metal-fx"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2db6f3a9d3b07481d9e5884f592aff6fd3f99e155423d1d1af3977e77a90ea0e"
+dependencies = [
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
+ "objc2-metal 0.3.2",
+]
+
+[[package]]
 name = "objc2-quartz-core"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4267,7 +4315,7 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 [[package]]
 name = "perihelion-compiler"
 version = "0.1.0"
-source = "git+https://github.com/petralithic/perihelion?rev=a44d6423ad2873ed9ede6daf8c86e96a0de2f3c9#a44d6423ad2873ed9ede6daf8c86e96a0de2f3c9"
+source = "git+https://github.com/petralithic/perihelion?rev=5c779f2246e74d3f3c5655ee6e79ac636192f7bf#5c779f2246e74d3f3c5655ee6e79ac636192f7bf"
 dependencies = [
  "rayon",
  "regex",
@@ -4280,12 +4328,12 @@ dependencies = [
 [[package]]
 name = "perihelion-fast-libc"
 version = "0.1.0"
-source = "git+https://github.com/petralithic/perihelion?rev=a44d6423ad2873ed9ede6daf8c86e96a0de2f3c9#a44d6423ad2873ed9ede6daf8c86e96a0de2f3c9"
+source = "git+https://github.com/petralithic/perihelion?rev=5c779f2246e74d3f3c5655ee6e79ac636192f7bf#5c779f2246e74d3f3c5655ee6e79ac636192f7bf"
 
 [[package]]
 name = "perihelion-mesh"
 version = "0.1.0"
-source = "git+https://github.com/petralithic/perihelion?rev=a44d6423ad2873ed9ede6daf8c86e96a0de2f3c9#a44d6423ad2873ed9ede6daf8c86e96a0de2f3c9"
+source = "git+https://github.com/petralithic/perihelion?rev=5c779f2246e74d3f3c5655ee6e79ac636192f7bf#5c779f2246e74d3f3c5655ee6e79ac636192f7bf"
 dependencies = [
  "bytemuck",
  "meshopt",
@@ -4296,12 +4344,12 @@ dependencies = [
 [[package]]
 name = "perihelion-photo"
 version = "0.1.0"
-source = "git+https://github.com/petralithic/perihelion?rev=a44d6423ad2873ed9ede6daf8c86e96a0de2f3c9#a44d6423ad2873ed9ede6daf8c86e96a0de2f3c9"
+source = "git+https://github.com/petralithic/perihelion?rev=5c779f2246e74d3f3c5655ee6e79ac636192f7bf#5c779f2246e74d3f3c5655ee6e79ac636192f7bf"
 
 [[package]]
 name = "perihelion-rt"
 version = "0.1.0"
-source = "git+https://github.com/petralithic/perihelion?rev=a44d6423ad2873ed9ede6daf8c86e96a0de2f3c9#a44d6423ad2873ed9ede6daf8c86e96a0de2f3c9"
+source = "git+https://github.com/petralithic/perihelion?rev=5c779f2246e74d3f3c5655ee6e79ac636192f7bf#5c779f2246e74d3f3c5655ee6e79ac636192f7bf"
 dependencies = [
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",
@@ -4311,7 +4359,7 @@ dependencies = [
 [[package]]
 name = "perihelion-rt-vk"
 version = "0.1.0"
-source = "git+https://github.com/petralithic/perihelion?rev=a44d6423ad2873ed9ede6daf8c86e96a0de2f3c9#a44d6423ad2873ed9ede6daf8c86e96a0de2f3c9"
+source = "git+https://github.com/petralithic/perihelion?rev=5c779f2246e74d3f3c5655ee6e79ac636192f7bf#5c779f2246e74d3f3c5655ee6e79ac636192f7bf"
 dependencies = [
  "ash",
  "perihelion-rt",
@@ -4320,28 +4368,33 @@ dependencies = [
 [[package]]
 name = "perihelion-runtime"
 version = "0.1.0"
-source = "git+https://github.com/petralithic/perihelion?rev=a44d6423ad2873ed9ede6daf8c86e96a0de2f3c9#a44d6423ad2873ed9ede6daf8c86e96a0de2f3c9"
+source = "git+https://github.com/petralithic/perihelion?rev=5c779f2246e74d3f3c5655ee6e79ac636192f7bf#5c779f2246e74d3f3c5655ee6e79ac636192f7bf"
 dependencies = [
  "ab_glyph",
  "ab_glyph_rasterizer",
  "ash",
+ "astc-blocks",
  "bcdec_rs",
  "block2 0.6.2",
  "flate2",
  "getrandom 0.4.4",
  "gif",
  "libc",
+ "libloading",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
  "objc2-metal 0.3.2",
+ "objc2-metal-fx",
  "owned_ttf_parser",
  "perihelion-fast-libc",
  "perihelion-photo",
  "perihelion-rt",
  "perihelion-rt-vk",
  "png",
+ "rustc-hash",
  "sha1_smol",
+ "upscale-link",
  "windows 0.101.0",
  "windows-sys 0.61.2",
  "zune-core",
@@ -6030,6 +6083,11 @@ name = "untrusted"
 version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
+
+[[package]]
+name = "upscale-link"
+version = "0.1.0"
+source = "git+https://github.com/petralithic/perihelion?rev=5c779f2246e74d3f3c5655ee6e79ac636192f7bf#5c779f2246e74d3f3c5655ee6e79ac636192f7bf"
 
 [[package]]
 name = "ureq"

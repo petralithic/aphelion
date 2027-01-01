@@ -4,7 +4,7 @@
 #![allow(dead_code)]
 
 use super::{BuildInfo, GameInfo, Outcome, Store};
-use crate::profile::{ACIT, ELF_120_SHA256, GameProfile, LAUNCHER_FILE, NEXUS};
+use crate::profile::{ALL, ELF_120_SHA256, GameProfile, LAUNCHER_FILE};
 use crate::settings_file::{SettingsFile, line_key, same_key};
 use crate::util::{
     Progress, copy_tree, delete_tree, format_size, name_of, read_text, same_file, sha256_file,
@@ -15,12 +15,21 @@ use aphelion_files::game_import::{self, OnStop, Pending, StageOptions};
 use aphelion_files::iso::IsoImage;
 use aphelion_files::level_check::Recorded;
 use aphelion_files::zip::GameZip;
+use aphelion_games::ACIT_UPDATE;
+use aphelion_savesync::host;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs::{self, File};
 use std::io::{Read, Seek};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+
+/// A sync note that couldn't be made: the saves themselves are in place.
+fn note_saves(said: &str) {
+    if !said.is_empty() {
+        eprintln!("save sync: {said}");
+    }
+}
 
 mod launch;
 mod mods;
@@ -29,7 +38,7 @@ mod shaders;
 
 // The screens use these; the allow goes once they do.
 #[allow(unused_imports)]
-pub use mods::sanitize_id;
+pub use mods::{SaveLine, sanitize_id};
 #[allow(unused_imports)]
 pub use release::{
     compare_versions, fetch_latest_release, looks_like_macos_program, looks_like_program_head,
@@ -43,14 +52,31 @@ const SETTINGS_TEMPLATE_REST: &str = "# NAME=value lines, the same names as a re
 # by hand are kept.\r\n\
 #\r\n\
 # GAME = the folder that contains your disc dump's PS3_GAME folder (set by Import).\r\n\
-# A relative GAME path starts in the launcher folder.\r\n\
-# --- Cutscenes ---\r\n\
+# A relative GAME path starts in the launcher folder.\r\n";
+
+/// ...and A Crack in Time's own.
+const CUTSCENES: &str = "# --- Cutscenes ---\r\n\
 APH_START_SKIPS_MOVIES=1\r\n\
 APH_ALL_CUTSCENES_SKIPPABLE=1\r\n";
+
+/// A new settings.txt.
+fn new_settings(prof: &GameProfile, kind: &str) -> String {
+    let own = if prof.has_setting("APH_START_SKIPS_MOVIES") {
+        CUTSCENES
+    } else {
+        ""
+    };
+    format!(
+        "# {}{kind} -- game settings\r\n{SETTINGS_TEMPLATE_REST}{own}",
+        prof.full_name
+    )
+}
 
 const INI_TEMPLATE: &str = "# Aphelion Launcher options (NAME=value)\r\n\
 # Look for a new release on GitHub when the launcher opens (at most every 6 hours): 1 = yes\r\n\
 check_updates=1\r\n\
+# 1: saves sync with your other devices while the launcher is closed, once one is paired\r\n\
+sync_in_background=1\r\n\
 # The launcher once the game runs: close, hide or stay\r\n\
 while_playing=close\r\n\
 # Back up the saves each time Play is pressed: 1 = yes\r\n\
@@ -58,16 +84,6 @@ backup_on_play=1\r\n\
 # How many save backups and old logs to keep\r\n\
 keep_backups=8\r\n\
 keep_logs=10\r\n";
-
-/// `launcher/mods/dualsense_plus/mod.json`, for a game folder that has no copy (`Store::new`).
-const DS_PLUS_MOD_JSON: &str = "{\r\n\
-  \"id\": \"dualsense_plus\",\r\n\
-  \"name\": \"DualSense Plus\",\r\n\
-  \"version\": \"1.0\",\r\n\
-  \"author\": \"Aphelion\",\r\n\
-  \"description\": \"PS5 DualSense extras: game sounds on the controller speaker, haptic feedback, adaptive triggers, the light bar, motion, and Fire on R2 (Rift Apart layout) with prompts to match. Off: every controller, a DualSense too, plays as a plain pad with the game's own layout and prompts. Your choices in Settings > Controls are kept while it is off.\",\r\n\
-  \"settings\": { \"APH_DUALSENSE_PLUS\": \"1\" }\r\n\
-}\r\n";
 
 /// The settings the launcher sets itself: never taken from settings.txt or a mod.
 const LAUNCHER_OWNED: [&str; 12] = [
@@ -180,11 +196,49 @@ pub fn program_version(elf: &Path) -> Option<u32> {
     if sum == ELF_120_SHA256 {
         return Some(120);
     }
-    [&ACIT, &NEXUS]
-        .iter()
+    ALL.iter()
         .flat_map(|p| p.discs)
         .any(|d| sum == d.elf_sha256)
         .then_some(100)
+}
+
+/// The game that is built from this opened program of its disc, by its SHA-256. A Crack in Time
+/// isn't: it is built from its update's.
+pub fn program_game(elf: &Path) -> Option<&'static GameProfile> {
+    let sum = sha256_file(elf, None);
+    ALL.into_iter()
+        .find(|p| p.game.update.is_none() && p.discs.iter().any(|d| sum == d.elf_sha256))
+}
+
+/// The bytes only: `fs::copy` would make the copy read-only when the original is.
+fn copy_bytes(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::io::copy(&mut File::open(from)?, &mut File::create(to)?).map(|_| ())
+}
+
+/// `elf` is the program with this SHA-256. The screens ask often, so an unchanged file (size
+/// and time) is hashed once.
+fn is_program(elf: &Path, sha256: &str) -> bool {
+    type Seen = BTreeMap<PathBuf, (u64, std::time::SystemTime, String)>;
+    static SEEN: Mutex<Seen> = Mutex::new(BTreeMap::new());
+    let Ok(m) = fs::metadata(elf) else {
+        return false;
+    };
+    let Ok(mtime) = m.modified() else {
+        return sha256_file(elf, None) == sha256;
+    };
+    let mut seen = SEEN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((len, t, sum)) = seen.get(elf)
+        && *len == m.len()
+        && *t == mtime
+    {
+        return sum == sha256;
+    }
+    let sum = sha256_file(elf, None);
+    let ok = sum == sha256;
+    seen.insert(elf.to_path_buf(), (m.len(), mtime, sum));
+    ok
 }
 
 /// The 1.20 build's own copy of the disc's installed data: a clone where the disk can (APFS),
@@ -250,52 +304,50 @@ impl Store {
             launched_dir: PathBuf::new(),
             bench_result: PathBuf::new(),
         };
-        for d in [
-            s.data(),
-            s.cache(),
-            s.logs(),
-            s.builds_dir(),
-            s.mods_dir(),
-            s.backups(),
-        ] {
-            let _ = fs::create_dir_all(d);
-        }
         s.settings.path = s.data().join("settings.txt");
         // One launcher.ini for every game: the launcher's own options.
         s.ini.path = s.launcher_dir().join("launcher.ini");
-        if !s.settings.load() {
-            write_text_atomic(
-                &s.settings.path,
-                &format!(
-                    "# {} (PC recompilation) -- game settings\r\n{SETTINGS_TEMPLATE_REST}",
-                    prof.full_name
-                ),
-            );
-            s.settings.load();
+        // Another game's folder appears once the player adds that game.
+        if prof.folder.is_empty() || s.exists() {
+            s.create();
         }
         if !s.ini.load() {
             write_text_atomic(&s.ini.path, INI_TEMPLATE);
             s.ini.load();
         }
-        // An import cut off between its two renames left the last game set aside: put it back.
-        let _ = game_import::recover(&s.game_copy());
-        // Into the Nexus's copy of the stock DualSense Plus mod (A Crack in Time's comes in the
-        // release's mods/), once per install (a marker in data/), so removing it keeps it gone.
-        let seeded = s.data().join("ds_plus_seeded.txt");
-        if !prof.folder.is_empty()
-            && !seeded.exists()
-            && !aphelion_settings::hidden("APH_DUALSENSE_PLUS")
-        {
-            let d = s.mods_dir().join("dualsense_plus");
-            if !d.join("mod.json").exists() {
-                let _ = fs::create_dir_all(&d);
-                write_text_atomic(&d.join("mod.json"), DS_PLUS_MOD_JSON);
-            }
-            write_text_atomic(
-                &seeded,
-                "The launcher added mods\\dualsense_plus here once (Store::Store).\r\n",
-            );
+        s
+    }
+
+    /// This game has its folders. A Crack in Time always does.
+    pub fn exists(&self) -> bool {
+        self.data().is_dir()
+    }
+
+    /// Makes this game's folders and a new settings.txt, where they aren't there yet.
+    pub fn create(&mut self) {
+        for d in [
+            self.data(),
+            self.cache(),
+            self.logs(),
+            self.builds_dir(),
+            self.mods_dir(),
+            self.backups(),
+        ] {
+            let _ = fs::create_dir_all(d);
         }
+        if !self.settings.load() {
+            let new = new_settings(self.prof, " (PC recompilation)");
+            write_text_atomic(&self.settings.path, &new);
+            self.settings.load();
+        }
+        // An import cut off between its two renames left the last game set aside: put it back.
+        let _ = game_import::recover(&self.game_copy());
+    }
+
+    /// This store with its settings as they are on disk now.
+    pub fn reloaded(&self) -> Self {
+        let mut s = self.clone();
+        s.reload();
         s
     }
 
@@ -313,10 +365,7 @@ impl Store {
         fs::copy(&self.settings.path, self.data().join(&kept))
             .map_err(|e| format!("Nothing was reset: the settings can't be copied ({e})."))?;
         let path = self.settings.path.clone();
-        let text = format!(
-            "# {} -- game settings\r\n{SETTINGS_TEMPLATE_REST}",
-            self.prof.full_name
-        );
+        let text = new_settings(self.prof, "");
         if !write_text_atomic(&path, &text) {
             return Err(format!("Could not write {}", u8p(&path)));
         }
@@ -391,7 +440,7 @@ impl Store {
         }
         if self.supports_update120() {
             // A Crack in Time plays update 1.20 over the disc's data.
-            if let Some(why) = crate::setup::game_problem(&g.root) {
+            if let Some(why) = crate::setup::game_problem(&g.root, self.prof) {
                 g.status = why;
                 return g;
             }
@@ -404,8 +453,7 @@ impl Store {
             .into();
             return g;
         }
-        let eb = g.root.join("PS3_GAME").join("USRDIR").join("EBOOT.elf");
-        let head = read_bytes(&eb, 4);
+        let head = read_bytes(&self.elf_for(&g.root), 4);
         if !head.starts_with(b"\x7FELF") {
             g.need_decrypt = true;
             g.status = if head.len() < 4 {
@@ -462,11 +510,46 @@ impl Store {
 
     pub fn use_game_in_place(&mut self, picked: &Path) -> Result<(), String> {
         let g = Self::game_folder_from_pick(picked)?;
+        self.create();
+        let g = self.with_whole_names(g)?;
+        self.forget_disc();
         self.settings.put("GAME", &u8p(&g));
         if !self.settings.save() {
             return Err(format!("Could not write {}", u8p(&self.settings.path)));
         }
         Ok(())
+    }
+
+    /// The player's copy `g` itself, or, if its file names were shortened when it was made, a folder
+    /// of links to its files under the names the game asks for. The copy is only read.
+    fn with_whole_names(&self, g: PathBuf) -> Result<PathBuf, String> {
+        use aphelion_files::short_names::{link, lost};
+        // Which names are shortened is known for the other games only.
+        if self.supports_update120() || !lost(&g).map_err(|e| format!("{}: {e}", u8p(&g)))? {
+            return Ok(g);
+        }
+        let (dir, new) = (self.data().join("disc"), self.data().join("disc.new"));
+        let clear = |d: &Path| {
+            if delete_tree(d) {
+                Ok(())
+            } else {
+                Err(format!("Could not replace {}", u8p(d)))
+            }
+        };
+        clear(&new)?;
+        if let Err(e) = link(&g, &new) {
+            let _ = delete_tree(&new);
+            return Err(format!(
+                "Some file names in this copy of the game were shortened when it was made, and the game wouldn't find those files. Aphelion can put that right only for a copy on the drive Aphelion is on. Move the copy there, or add the disc image (.iso) instead. ({e})"
+            ));
+        }
+        clear(&dir)?;
+        fs::rename(&new, &dir).map_err(|e| format!("{}: {e}", u8p(&dir)))?;
+        // Relative to the launcher's folder, so that one can be moved.
+        let launcher = self.launcher_dir();
+        Ok(dir
+            .strip_prefix(&launcher)
+            .map_or_else(|_| dir.clone(), Path::to_path_buf))
     }
 
     /// The game out of the player's disc image (a Redump .iso unlocked with one of `keys`, or a key beside it)
@@ -488,6 +571,7 @@ impl Store {
         f.rewind()
             .map_err(|e| failed(format!("Cannot read {name}: {e}")))?;
         let image = crate::util::canonical(source).unwrap_or_else(|_| source.to_path_buf());
+        self.create();
         let copy = self.game_copy();
         fs::create_dir_all(&copy)
             .map_err(|e| failed(format!("Cannot create {}: {e}", u8p(&copy))))?;
@@ -516,8 +600,9 @@ impl Store {
                 on_stop: OnStop::Keep,
                 source: Some(&record),
             };
-            let staged = aphelion_files::zip::stage(&mut zip, &copy, &options, &mut tick)
-                .map_err(stopped)?;
+            let staged =
+                aphelion_files::zip::stage(&mut zip, self.prof.game, &copy, &options, &mut tick)
+                    .map_err(stopped)?;
             (staged, "a .zip".to_string())
         } else {
             let mut img = IsoImage::open(f).map_err(stopped)?;
@@ -541,25 +626,20 @@ impl Store {
                 on_stop: OnStop::Keep,
                 source: Some(&record),
             };
-            // stage() also checks the files are A Crack in Time's; another game's disc was
-            // checked by unlock_iso.
-            let staged = if self.prof.is_acit() {
-                game_import::stage(&img, &copy, &options, &mut tick)
-            } else {
-                game_import::stage_files(&img, &copy, &options, &mut tick)
-            }
-            .map_err(stopped)?;
+            let staged = game_import::stage(&img, self.prof.game, &copy, &options, &mut tick)
+                .map_err(stopped)?;
             (staged, how)
         };
         let (stage, size) = staged;
         // The disc's EBOOT.elf the player added to the game being replaced is theirs: kept for
         // the new one.
         let old_elf = copy.join("PS3_GAME").join("USRDIR").join("EBOOT.elf");
-        if old_elf.exists() && !self.pending_elf().exists() && Self::check_elf(&old_elf).is_ok() {
-            fs::copy(&old_elf, self.pending_elf())
+        if old_elf.exists() && !self.own_elf().exists() && Self::check_elf(&old_elf).is_ok() {
+            copy_bytes(&old_elf, &self.own_elf())
                 .map_err(|e| failed(format!("Could not keep your EBOOT.elf: {e}")))?;
         }
         game_import::commit(&copy, &stage).map_err(stopped)?;
+        self.forget_disc();
         self.settings.remove("GAME"); // the launcher's own copy (game/)
         if !self.settings.save() {
             return Err(failed(format!(
@@ -567,13 +647,10 @@ impl Store {
                 u8p(&self.settings.path)
             )));
         }
-        let elf_note = if self.pending_elf().exists() {
-            match self.add_elf(&self.pending_elf()) {
-                Ok(()) => " EBOOT.elf is in place.".into(),
-                Err(e) => format!(" EBOOT.elf: {e}"),
-            }
+        let elf_note = if self.own_elf().exists() {
+            " EBOOT.elf is in place."
         } else {
-            String::new()
+            ""
         };
         // A level that is damaged in the image itself is said when the build or Play needs it.
         p.set_line("Checking the game's files");
@@ -606,7 +683,7 @@ impl Store {
             let id = sfo_get(&info, "TITLE_ID");
             Some(
                 (!self.supported(&id))
-                    .then(|| crate::setup::other_game(&id, &sfo_get(&info, "TITLE"))),
+                    .then(|| crate::setup::other_game(&[self.prof], &id, &sfo_get(&info, "TITLE"))),
             )
         };
         let known = other(img);
@@ -668,7 +745,7 @@ impl Store {
     pub fn check_elf(elf: &Path) -> Result<Option<u32>, String> {
         let h = read_bytes(elf, 64);
         if h.starts_with(b"SCE\0") {
-            return Err("This is the locked EBOOT.BIN (or a copy of it). Unlock it with RPCS3 first: Utilities > Decrypt PS3 Binaries.".into());
+            return Err("This is a locked EBOOT.BIN, or a copy of one. Add the whole disc in Set up instead, and for A Crack in Time the update's .pkg: Aphelion opens the program itself.".into());
         }
         if h.len() < 20 || !h.starts_with(b"\x7FELF") {
             return Err(format!("{} is not an ELF program.", name_of(elf)));
@@ -679,38 +756,23 @@ impl Store {
         Ok(program_version(elf))
     }
 
-    /// EBOOT.elf, the game's main program unlocked with RPCS3: checked, then put in
-    /// `PS3_GAME/USRDIR`, or kept in data/ until the game is imported. A 1.20 one goes to
-    /// update/EBOOT.elf instead; the disc's stays where it is.
+    /// EBOOT.elf, the game's main program, opened: checked, then copied to data/. The game's
+    /// folder may be the player's only copy, or read-only, so nothing is put there. A 1.20 one
+    /// goes to data/update/ instead.
     pub fn add_elf(&self, elf: &Path) -> Result<(), String> {
-        let v = Self::check_elf(elf)?;
-        if v == Some(120) {
+        let to = if Self::check_elf(elf)? == Some(120) {
             if !self.supports_update120() {
                 return Err("Update 1.20 requires A Crack in Time.".into());
             }
-            let to = self.update_elf();
-            let _ = fs::create_dir_all(self.update_dir());
-            if !(to.exists() && same_file(elf, &to)) {
-                fs::copy(elf, &to)
-                    .map_err(|e| format!("Could not copy it to {}: {e}", u8p(&to)))?;
-            }
-            return Ok(());
-        }
-        let g = self.game();
-        let have_game = g.root.join("PS3_GAME").is_dir();
-        let to = if have_game {
-            g.root.join("PS3_GAME").join("USRDIR").join("EBOOT.elf")
+            self.update_elf()
         } else {
-            self.pending_elf()
+            self.own_elf()
         };
         if !(to.exists() && same_file(elf, &to)) {
             if let Some(d) = to.parent() {
                 let _ = fs::create_dir_all(d);
             }
-            fs::copy(elf, &to).map_err(|e| format!("Could not copy it to {}: {e}", u8p(&to)))?;
-        }
-        if have_game {
-            let _ = fs::remove_file(self.pending_elf());
+            copy_bytes(elf, &to).map_err(|e| format!("Could not copy it to {}: {e}", u8p(&to)))?;
         }
         Ok(())
     }
@@ -719,7 +781,8 @@ impl Store {
     /// update/PARAM.SFO is 1.20's.
     pub fn update_added(&self) -> bool {
         let sfo = read_sfo(&self.update_dir().join("PARAM.SFO"));
-        sfo_get(&sfo, "TITLE_ID") == "BCUS98124" && sfo_get(&sfo, "APP_VER") == "01.20"
+        sfo_get(&sfo, "TITLE_ID") == ACIT_UPDATE.title_id
+            && sfo_get(&sfo, "APP_VER") == ACIT_UPDATE.app_ver
     }
 
     /// And its EBOOT.elf is in place.
@@ -727,30 +790,57 @@ impl Store {
         self.update_added() && self.update_program_ok()
     }
 
-    /// update/EBOOT.elf is 1.20's, by its SHA-256. The screens ask often, so an unchanged file
-    /// (size and time) is hashed once.
+    /// update/EBOOT.elf is 1.20's.
     pub fn update_program_ok(&self) -> bool {
-        static LAST: Mutex<Option<(PathBuf, u64, std::time::SystemTime, bool)>> = Mutex::new(None);
-        let elf = self.update_elf();
-        let Ok(m) = fs::metadata(&elf) else {
-            return false;
-        };
-        let Ok(mtime) = m.modified() else {
-            return program_version(&elf) == Some(120);
-        };
-        let mut last = LAST
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some((p, len, t, ok)) = last.as_ref()
-            && *p == elf
-            && *len == m.len()
-            && *t == mtime
-        {
-            return *ok;
+        is_program(&self.update_elf(), ELF_120_SHA256)
+    }
+
+    /// The disc's opened program: the one in data/, or one that came with the game.
+    pub fn disc_elf(&self) -> PathBuf {
+        self.elf_for(&self.game().root)
+    }
+
+    /// [`Self::disc_elf`] with the game in `root`. A wrong one in data/ doesn't hide it.
+    pub(crate) fn elf_for(&self, root: &Path) -> PathBuf {
+        let own = self.own_elf();
+        let beside = root.join("PS3_GAME/USRDIR/EBOOT.elf");
+        if beside.is_file() && !is_program(&own, self.prof.discs[0].elf_sha256) {
+            beside
+        } else {
+            own
         }
-        let ok = program_version(&elf) == Some(120);
-        *last = Some((elf, m.len(), mtime, ok));
-        ok
+    }
+
+    /// The same program as the disc has it, locked.
+    pub fn disc_program_file(&self) -> PathBuf {
+        self.game().root.join("PS3_GAME/USRDIR/EBOOT.BIN")
+    }
+
+    /// Where the game in `root` keeps its cache (`/dev_hdd1`). A Crack in Time's own copy has
+    /// always had it inside.
+    pub(crate) fn cache_disk(&self, root: &Path) -> PathBuf {
+        if self.prof.is_acit() && !self.in_place(root) {
+            root.to_path_buf()
+        } else {
+            self.data().join("dev_hdd1")
+        }
+    }
+
+    /// What data/ holds about the disc's files that were here before: read from another folder.
+    fn forget_disc(&self) {
+        let _ = fs::remove_file(self.level_record());
+        delete_tree(&self.data().join("dev_hdd1/cache"));
+    }
+
+    /// `root` is a folder of the player's, not the launcher's own copy: nothing is written there.
+    pub(crate) fn in_place(&self, root: &Path) -> bool {
+        let copy = self.game_copy();
+        root != copy && !same_file(root, &copy)
+    }
+
+    /// And it is the one this game's builds are made from.
+    pub fn disc_program_ok(&self) -> bool {
+        is_program(&self.disc_elf(), self.prof.discs[0].elf_sha256)
     }
 
     /// Play runs the 1.20 build.
@@ -759,7 +849,7 @@ impl Store {
     }
 
     pub(crate) fn plays_update_for(&self, title_id: &str) -> bool {
-        self.supports_update120() && title_id == "BCUS98124" && self.update_ready()
+        self.supports_update120() && title_id == ACIT_UPDATE.title_id && self.update_ready()
     }
 
     pub fn supports_update120(&self) -> bool {
@@ -784,8 +874,8 @@ impl Store {
         if let Some(par) = picked.parent() {
             cands.push(par.to_path_buf());
         }
-        cands.push(picked.join("BCUS98124"));
-        cands.push(picked.join("game").join("BCUS98124"));
+        cands.push(picked.join(ACIT_UPDATE.title_id));
+        cands.push(picked.join("game").join(ACIT_UPDATE.title_id));
         let Some(d) = cands
             .into_iter()
             .find(|c| c.join("PARAM.SFO").exists() && c.join("USRDIR").is_dir())
@@ -797,7 +887,7 @@ impl Store {
         };
         let sfo = read_sfo(&d.join("PARAM.SFO"));
         let tid = sfo_get(&sfo, "TITLE_ID");
-        if tid != "BCUS98124" {
+        if tid != ACIT_UPDATE.title_id {
             return Err(if tid.is_empty() {
                 "This folder isn't a PS3 game update.".into()
             } else {
@@ -807,7 +897,7 @@ impl Store {
             });
         }
         let ver = sfo_get(&sfo, "APP_VER");
-        if ver != "01.20" {
+        if ver != ACIT_UPDATE.app_ver {
             return Err(format!(
                 "This is version {ver} of the game. Aphelion plays update 1.20: install that update, then add its folder."
             ));
@@ -915,7 +1005,7 @@ impl Store {
     /// data beside them (files the update does not have; cloned, so each version writes its
     /// own), and home (the saves) shared with the disc's `dev_hdd0`.
     pub(crate) fn prepare_update_hdd(&self) -> Result<(), String> {
-        let inst = self.hdd_update().join("game").join("BCUS98124");
+        let inst = self.hdd_update().join("game").join(ACIT_UPDATE.title_id);
         let _ = fs::create_dir_all(&inst);
         fs::copy(self.update_dir().join("PARAM.SFO"), inst.join("PARAM.SFO"))
             .map_err(|e| format!("cannot copy PARAM.SFO into {}: {e}", u8p(&inst)))?;
@@ -924,7 +1014,7 @@ impl Store {
             &inst.join("USRDIR"),
             &Progress::default(),
         )?;
-        let disc = self.hdd().join("game").join("BCUS98124");
+        let disc = self.hdd().join("game").join(ACIT_UPDATE.title_id);
         if disc.is_dir() {
             let mut stack = vec![disc.clone()];
             while let Some(dir) = stack.pop() {
@@ -1045,6 +1135,7 @@ impl Store {
             let total = tree_size(&src);
             p.set(0, total);
             copy_tree(&src, &self.hdd(), p)?;
+            note_saves(&host::brought_over(&self.saves()));
             let _ = write!(s, " Saves and HDD data copied ({}).", format_size(total));
         } else {
             s += " No dev_hdd0 to copy.";
@@ -1155,6 +1246,7 @@ impl Store {
             let total = tree_size(&src);
             p.set(0, total);
             copy_tree(&src, &self.hdd(), p)?;
+            note_saves(&host::brought_over(&self.saves()));
             let _ = write!(s, "Saves and HDD data copied ({}).", format_size(total));
         } else {
             s += "No saves to copy.";
@@ -1339,7 +1431,7 @@ impl Store {
             "ACIT_compat.exe",
             "ACIT_BCES00511.exe",
             "ACIT_BCES00511_compat.exe",
-            crate::profile::NEXUS_EXE,
+            crate::profile::OLD_NEXUS_EXE,
             "SDL2.dll",
             "README.txt",
             "version.txt",

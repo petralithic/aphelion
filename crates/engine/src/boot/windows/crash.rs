@@ -4,7 +4,7 @@
 //! lets the fault continue as before. Offsets resolve against ACIT.map from the build. A static
 //! buffer and a raw WriteFile, no allocation: it must work on an overflowed stack too.
 
-use std::ffi::{c_char, c_int, c_void};
+use std::ffi::{c_int, c_void};
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use windows_sys::Win32::Foundation::{
@@ -26,8 +26,6 @@ use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 
 unsafe extern "C" {
     fn _get_osfhandle(fd: c_int) -> isize;
-    /// mods.cpp: which code mods were in.
-    fn acit_mods_crash_note(buf: *mut c_char, cap: c_int) -> c_int;
 }
 
 const EXCEPTION_CONTINUE_SEARCH: i32 = 0;
@@ -195,7 +193,7 @@ unsafe fn describe(tag: &str, ep: *const EXCEPTION_POINTERS) {
         }
         if o.n < CAP - 2 {
             let room = c_int::try_from(CAP - o.n - 1).unwrap_or(0);
-            let k = acit_mods_crash_note(o.buf.add(o.n).cast(), room);
+            let k = crate::boot::game::crash_note(o.buf.add(o.n), room);
             o.n += usize::try_from(k).unwrap_or(0).min(CAP - 1 - o.n);
         }
         let _ = o.write_str("\n");

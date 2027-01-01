@@ -17,12 +17,26 @@ pub(super) const POLICY_MODULES: &[(&str, u64, u64)] = &[
     ("pm_igpm", 0x00AD9500, 560),     // Insomniac "igPm"
 ];
 
-/// As runtime/spu/spu_workload.c, whose offset basis is 1469598103934665603, not the
+/// As Perihelion's `spu::images`, whose offset basis is 1469598103934665603, not the
 /// standard FNV-1a 14695981039346656037.
 pub(super) fn fnv1a64(data: &[u8]) -> u64 {
     data.iter().fold(1469598103934665603u64, |h, &b| {
         (h ^ b as u64).wrapping_mul(0x100000001B3)
     })
+}
+
+/// igPm in Rust (crates/engine `jobs::igpm`) ahead of the lifted module, at its entry. It only
+/// comes back for the lifted one to run.
+fn patch_igpm(path: &Path) -> Result<()> {
+    let text = acit_lift::read(path)?;
+    let entry: &[u8] = b"void pm_igpm_spu_func_00000A00(spu_context* SPU_RESTRICT ctx) {";
+    if !acit_lift::contains(&text, entry) {
+        return Err("pm_igpm: no function at its entry 0xA00: review patch_igpm".into());
+    }
+    let mut to = b"extern int aph_igpm_run(void*);\n".to_vec();
+    to.extend_from_slice(entry);
+    to.extend_from_slice(b"\n        if (aph_igpm_run(ctx)) return;");
+    acit_lift::write(path, &acit_lift::replace_first(&text, entry, &to))
 }
 
 pub(super) fn main_policy(
@@ -60,6 +74,9 @@ pub(super) fn main_policy(
         let name = &b.name;
         if !ok {
             return Err(format!("{name}: lifter failed, see {name}.lift.log"));
+        }
+        if name == "pm_igpm" {
+            patch_igpm(&c.spu_dir.join(name).join("spu_recomp.c"))?;
         }
         let fp = fnv1a64(&b.raw);
         let img = PM_IMAGE_ID_BASE + n;

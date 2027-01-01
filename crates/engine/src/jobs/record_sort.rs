@@ -169,8 +169,8 @@ fn read(ls: &mut Ls, mfc: &mut dyn LockMfc, ea: u32, bytes: u32) {
     count(ls, RECORDS + last, (bytes - last) / 16, LOW);
 }
 
-/// Sorts the list whose table entry is at `entry_ea` and writes its groups' entries.
-fn list(ls: &mut Ls, mfc: &mut dyn LockMfc, entry_ea: u32, frame: u32) {
+/// Sorts the list whose table entry is at `entry_ea` and writes its groups' entries in `table`.
+fn list(ls: &mut Ls, mfc: &mut dyn LockMfc, entry_ea: u32, frame: u32, table: u32) {
     let buffer = frame + 0x20;
     mfc.dma(ls, buffer, entry_ea, 16, 1, cmd::GET);
     mfc.wait_all(1 << 1);
@@ -201,7 +201,6 @@ fn list(ls: &mut Ls, mfc: &mut dyn LockMfc, entry_ea: u32, frame: u32) {
         mfc.dma(ls, RECORDS + at, ea.wrapping_add(at), size, 3, cmd::PUT);
     }
 
-    let table = ls.w(ARGS + 0x10);
     let (mut start, mut used) = (0, 0);
     for g in 0..128 {
         let records = half(ls, entry(GROUPS, g)) >> 1;
@@ -218,12 +217,18 @@ fn list(ls: &mut Ls, mfc: &mut dyn LockMfc, entry_ea: u32, frame: u32) {
     mfc.wait_all(1 << 4);
 }
 
-/// The job, from its main function's entry to its return.
+/// The job as its main function is called: with registers, which it keeps in local store.
 pub fn run(ls: &mut Ls, r: &mut Regs, mfc: &mut dyn LockMfc) {
     for (i, a) in r[3..6].iter().enumerate() {
         ls.set_q(ARGS + 16 * i as u32, Q(*a));
     }
-    let (lists, line, sp) = (r[3][0], r[5][0], r[1][0]);
+    work(ls, mfc, r[1][0], [r[3][0], r[4][0], r[5][0]]);
+    r[3] = [2; 4];
+}
+
+/// The job: sorts lists of the table at `lists` into the groups at `groups` until the lanes' shared
+/// `line` has none left. It needs nothing in local store, and works below `sp`.
+pub fn work(ls: &mut Ls, mfc: &mut dyn LockMfc, sp: u32, [lists, groups, line]: [u32; 3]) {
     loop {
         mfc.dma(ls, LINE, line, 128, 0, GETLLAR);
         if mfc.atomic_stat() == 0 {
@@ -245,8 +250,7 @@ pub fn run(ls: &mut Ls, r: &mut Regs, mfc: &mut dyn LockMfc) {
             continue;
         }
         let at = lists.wrapping_add(next << 4);
-        list(ls, mfc, at, sp - MAIN_FRAME - LIST_FRAME);
+        list(ls, mfc, at, sp - MAIN_FRAME - LIST_FRAME, groups);
     }
     mfc.wait_all(0x1E);
-    r[3] = [2; 4];
 }

@@ -86,7 +86,6 @@ mod controls {
     use perihelion_runtime::touch::{Button, Controls, Held, Input, Stick};
 
     use super::event::{self, Raw};
-    #[cfg(target_os = "android")]
     use crate::StickShown;
     use crate::screen::Screen;
     use crate::{Cutout, Cutouts, Icon, Settings};
@@ -247,12 +246,6 @@ mod controls {
         }
     }
 
-    /// The right stick while a thumb holds it.
-    #[cfg(target_os = "android")]
-    pub fn right_stick() -> Option<StickShown> {
-        SDL.screen.right_stick()
-    }
-
     impl Controls for Sdl {
         fn active(&self) -> bool {
             self.screen.visible() && !host_ui::capturing()
@@ -285,12 +278,14 @@ mod controls {
         }
         fn held(&self) -> Held {
             let (buttons, stick) = self.screen.held();
+            let shown = |k: StickShown| Stick {
+                anchor: [k.ax, k.ay],
+                thumb: [k.tx, k.ty],
+            };
             Held {
                 buttons,
-                stick: stick.map(|k| Stick {
-                    anchor: [k.ax, k.ay],
-                    thumb: [k.tx, k.ty],
-                }),
+                stick: stick.map(shown),
+                right_stick: self.screen.right_stick().map(shown),
             }
         }
 
@@ -305,6 +300,7 @@ mod controls {
             let (rx, ry) = p.right.unwrap_or((128, 128));
             Input {
                 buttons: p.buttons,
+                held: p.held,
                 sticks: [lx, ly, rx, ry],
                 finger: p.finger,
             }
@@ -321,41 +317,6 @@ mod controls {
             // SAFETY: the caller's promise: a whole SDL_Event, which is aligned as Raw is.
             if let Some((kind, dev, finger, x, y)) = event::finger(unsafe { &*e.cast::<Raw>() }) {
                 self.screen.finger(kind, dev, finger, x, y);
-            }
-        }
-    }
-}
-
-/// The right stick, for Android's overlay (patches/ps3recomp-android.patch): the runtime's trait
-/// has the left one only.
-#[cfg(all(feature = "sdl", target_os = "android"))]
-mod android {
-    use std::ffi::c_int;
-
-    /// `void touch_controls_rstick(int* active, float* ax, float* ay, float* tx, float* ty)`:
-    /// where the thumb landed and where it is, 0 to 1 across the frame, while `*active`.
-    ///
-    /// # Safety
-    /// Each pointer is null or valid for a write of its type.
-    #[unsafe(no_mangle)]
-    pub unsafe extern "C" fn touch_controls_rstick(
-        active: *mut c_int,
-        ax: *mut f32,
-        ay: *mut f32,
-        tx: *mut f32,
-        ty: *mut f32,
-    ) {
-        let stick = super::controls::right_stick();
-        let s = stick.unwrap_or_default();
-        // SAFETY: the caller's promise.
-        unsafe {
-            if let Some(a) = active.as_mut() {
-                *a = c_int::from(stick.is_some());
-            }
-            for (to, v) in [(ax, s.ax), (ay, s.ay), (tx, s.tx), (ty, s.ty)] {
-                if let Some(to) = to.as_mut() {
-                    *to = v;
-                }
             }
         }
     }

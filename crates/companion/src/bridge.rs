@@ -168,8 +168,7 @@ fn space_word(level: i32) -> bool {
 /// The level to use: the word, unless it says space and the last level archive opened names a
 /// Ratchet level. The word may lag a space-to-planet trip (seen in one session:
 /// back on Nefarious Station from Space Sector 4, the wheel stayed empty until the next level),
-/// but the game opens the NEXT level's archive ahead of time (Vorselon's ship opened Space
-/// Sector 1's while Ratchet stood on the ship), so the files only win in that stale case.
+/// and the files only win in that stale case.
 pub fn resolve_level(word: u32, file_level: i32) -> i32 {
     let level = if (1..=22).contains(&word) {
         i32::try_from(word).unwrap_or(-1)
@@ -514,7 +513,7 @@ mod tests {
     #[test]
     fn files_win_only_over_a_space_word() {
         assert_eq!(resolve_level(15, 17), 17); // space word, Ratchet files: the stale trip
-        assert_eq!(resolve_level(4, 3), 4); // the next level's archive opened early
+        assert_eq!(resolve_level(4, 3), 4); // on a planet the word is right
         assert_eq!(resolve_level(15, 0), 15);
         assert_eq!(resolve_level(0, 2), -1);
         assert_eq!(resolve_level(23, 2), -1);

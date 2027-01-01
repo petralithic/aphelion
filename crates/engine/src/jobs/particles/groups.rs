@@ -1,5 +1,6 @@
 //! The particle job's groups: what plays in a group this frame, and starting the emitters in it.
 
+use crate::jobs::simd::map;
 use perihelion_runtime::spu::Q;
 use perihelion_runtime::spu::float::Fpu;
 use perihelion_runtime::spu::ls::{Ls, cmd};
@@ -144,7 +145,7 @@ fn tracks_unit(x: u32) -> u32 {
 pub fn visible(ls: &Ls, f: Fpu, v: W) -> bool {
     #[inline(always)]
     fn go<L: Lanes>(o: &mut L, [x, y, z, size]: W, planes: [[W; 4]; 2]) -> bool {
-        let [a, b] = planes.map(|p| {
+        let [a, b] = map!(planes, |p| {
             let p = p.map(L::v);
             let d = o.fma(L::dup(x), p[0], p[3]);
             let d = o.fma(L::dup(y), p[1], d);
@@ -347,11 +348,11 @@ fn quaternion<L: Lanes>(o: &mut L, m: [W; 3]) -> W {
     let mut by = |x: L::V| words::<L>(o.fm(half, x))[0];
     let _ = &mut by;
     let own = words::<L>(own)[0];
-    let less = [[yz, zy], [zx, xz], [xy, yx]].map(|[a, b]| {
+    let less = map!([[yz, zy], [zx, xz], [xy, yx]], |[a, b]| {
         let d = o.fs(c(a), c(b));
         words::<L>(o.fm(half, d))[0]
     });
-    let both = [[yz, zy], [zx, xz], [xy, yx]].map(|[a, b]| {
+    let both = map!([[yz, zy], [zx, xz], [xy, yx]], |[a, b]| {
         let s = o.fa(c(a), c(b));
         words::<L>(o.fm(half, s))[0]
     });

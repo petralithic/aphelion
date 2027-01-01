@@ -2,6 +2,7 @@
 //! the next, and beams, the same with two sides. The vertex program bends the strip; a draw only
 //! gives it the curves' points, the two ends' colours and how many pieces to make.
 
+use crate::jobs::simd::map;
 use perihelion_runtime::spu::Q;
 use perihelion_runtime::spu::ls::Ls;
 
@@ -176,7 +177,7 @@ fn sides<L: Lanes>(o: &mut L, [a, b]: [W; 2], part: W, wide: u32) -> [W; 2] {
     let (a, b, wide) = (L::v(a), L::v(b), L::dup(wide));
     let across = o.fs(b, a);
     let middle = o.fma(across, L::v(part), a);
-    [a, b].map(|x| {
+    map!([a, b], |x| {
         let off = o.fs(x, middle);
         words::<L>(o.fma(off, wide, middle))
     })

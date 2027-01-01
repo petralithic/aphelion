@@ -14,11 +14,10 @@ use perihelion_runtime::spu::Q;
 use perihelion_runtime::spu::float::Fpu;
 use perihelion_runtime::spu::ls::{Ls, Mfc, cmd};
 
-use super::fields::{byte, from_int, from_uint, half, set_half, to_int, to_uint};
+use super::fields::{byte, from_int, from_uint, half, pieces, set_half, to_int, to_uint};
 use super::lanes::{HALF, Lanes, ONE, run, st};
+use super::simd::{inlined, map};
 use super::spu_ops::{Regs, W};
-
-const DMA_MAX: u32 = 16384;
 
 /// The noise: 512 random points and the first 4 again, a quadword each.
 const NOISE: u32 = 0x4000;
@@ -87,17 +86,11 @@ pub const fn supported(r1: u32) -> bool {
 }
 
 fn get(ls: &mut Ls, mfc: &mut dyn Mfc, to: u32, ea: u32, size: u32) {
-    for at in (0..size).step_by(DMA_MAX as usize) {
-        let part = (size - at).min(DMA_MAX);
-        mfc.dma(ls, to + at, ea.wrapping_add(at), part, 0, cmd::GET);
-    }
+    pieces(ls, mfc, [to, ea, size], 0, cmd::GET);
 }
 
 fn put(ls: &mut Ls, mfc: &mut dyn Mfc, from: u32, ea: u32, size: u32) {
-    for at in (0..size).step_by(DMA_MAX as usize) {
-        let part = (size - at).min(DMA_MAX);
-        mfc.dma(ls, from + at, ea.wrapping_add(at), part, 1, cmd::PUT);
-    }
+    pieces(ls, mfc, [from, ea, size], 1, cmd::PUT);
 }
 
 /// The noise's random points, from -1 to 1, and the weights for a place between them.
@@ -171,7 +164,7 @@ fn place<L: Lanes>(o: &mut L, ls: &mut Ls, controls: u32, n: u32) {
         let first = o.fs(L::dup(ONE), second);
         let (b, a) = (64 * half(ls, c + 12), 64 * half(ls, c + 14));
         let mut on = |bone: u32| {
-            let [cx, cy, cz, there] = [0, 16, 32, 48].map(|i| L::ld(store, bone + i));
+            let [cx, cy, cz, there] = map!([0, 16, 32, 48], |i| L::ld(store, bone + i));
             let v = o.fm(cx, x);
             let v = o.fma(cy, y, v);
             let v = o.fma(cz, z, v);
@@ -236,12 +229,12 @@ fn walk<L: Lanes>(o: &mut L, ls: &mut Ls, patch: u32, n: u32) {
 fn noise<L: Lanes>(o: &mut L, ls: &Ls, point: u32, part: u32) -> L::V {
     let store = ls.as_ptr().cast_mut();
     let t = L::dup(ls.w(part));
-    let [one, first, second, third] = [0, 16, 32, 48].map(|i| L::ld(store, BASIS + i));
+    let [one, first, second, third] = map!([0, 16, 32, 48], |i| L::ld(store, BASIS + i));
     let w = o.fma(third, t, second);
     let w = o.fma(w, t, first);
     let w = L::w(o.fma(w, t, one));
     let at = NOISE + 16 * ls.w(point);
-    let [a, b, c, d] = [0, 16, 32, 48].map(|i| L::ld(store, at + i));
+    let [a, b, c, d] = map!([0, 16, 32, 48], |i| L::ld(store, at + i));
     let v = o.fm(a, L::dup(w[0]));
     let even = o.fma(c, L::dup(w[2]), v);
     let v = o.fm(b, L::dup(w[1]));
@@ -325,11 +318,11 @@ fn vertices<L: Lanes>(o: &mut L, ls: &mut Ls, patch: u32, buffer: u32, n: u32) {
     let least = L::ld(store, LEAST);
     let (one, half) = (L::dup(ONE), L::dup(HALF));
     for i in 0..n {
-        let mut place = |points, parts| {
+        let mut place = inlined!(|points, parts| {
             let noise = noise(o, ls, points + 4 * i, parts + 4 * i);
             let x = o.fma(noise, half, half);
             L::w(clamp::<L>(x, least))
-        };
+        });
         let now = place(POINT, PART);
         let last = place(LAST_POINT, LAST_PART);
         let least_everywhere = L::dup(L::w(least)[0]);

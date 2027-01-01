@@ -39,139 +39,40 @@ pub const SOURCE: &str = ".aphelion-source";
 /// Downloads, and without it a later repair can't read the image.
 const KEY: &str = ".aphelion-source.dkey";
 
-/// A level folder and, for the disc's levels, the disc copy's size and SHA-256.
-#[derive(Clone, Copy, Debug)]
-pub struct Level {
-    pub name: &'static str,
-    pub disc: Option<(u64, &'static str)>,
-}
-
-const fn disc(name: &'static str, size: u64, sha256: &'static str) -> Level {
-    Level {
-        name,
-        disc: Some((size, sha256)),
-    }
-}
-
-/// Every level on the A Crack in Time disc (BCUS98124), with its `level_cached.psarc` as the
-/// disc holds it.
-pub const DISC_LEVELS: [Level; 22] = [
-    disc(
-        "agorian_arena",
-        110_931_178,
-        "ba66d93eaf078592a84131bc48bff8a5d9c2319ff23ab149b3e3e26d3c906230",
-    ),
-    disc(
-        "axiom_city",
-        147_729_892,
-        "4e12d161eb21e0462a43270a96a337c3151bed89bfc913ec09785d753f62faae",
-    ),
-    disc(
-        "front_end",
-        22_881_065,
-        "5a13e2c21dbb0bf9b5f915a70cfe18541535e345de981f871bcfefa7b83daa19",
-    ),
-    disc(
-        "galacton_ship",
-        159_739_071,
-        "5527254900cae21f0ec1886d4cbbe7982be0d81759a0ae20a89fd174bba00c4e",
-    ),
-    disc(
-        "gimlick_valley",
-        152_180_008,
-        "36e79d5f24e145007699c382ea5553ca6ed181eb13a8dbd654dadb691a7181d9",
-    ),
-    disc(
-        "great_clock_a",
-        99_672_983,
-        "b01c13fd05e70166c950139fcb771c181db25bb78b99bb8255d397276051070a",
-    ),
-    disc(
-        "great_clock_b",
-        99_239_507,
-        "d61e60a53af90896753112512266774ad38eda604707c0dfe48a8aa82e4eb4ea",
-    ),
-    disc(
-        "great_clock_c",
-        91_819_494,
-        "78552228d74cfe81828a2814a287e037847e240a293cb4541ab93cea2ffca7b5",
-    ),
-    disc(
-        "great_clock_d",
-        105_797_485,
-        "340c758195516c488cd2d40d68604298963442c8be72773b6327536592cec58c",
-    ),
-    disc(
-        "great_clock_e",
-        137_110_875,
-        "277b6cef84b52a7a4b048e9654ea7ecf69ccd5e17935ed1a7a356c4688b8fab0",
-    ),
-    disc(
-        "insomniac_museum",
-        134_966_751,
-        "6f2c16bfa34059cff7b9ef4ad7711aff49ba1f38f9227225ca9de7ddc9ae72e2",
-    ),
-    disc(
-        "krell_canyon",
-        169_091_623,
-        "98fff107edc3c36599a16874d9e3c17fc0c18cb5f5d81f4d10afee54112cdb1a",
-    ),
-    disc(
-        "molonoth",
-        148_459_067,
-        "2d7979c2f4e03099850daa65c1a7b06c95116361d25ddbc208b20a051689ea80",
-    ),
-    disc(
-        "nefarious_station",
-        144_346_152,
-        "ae7a774e4a01a804e48dd463421c84d7db261846d94e97b2f658561d165cee1b",
-    ),
-    disc(
-        "space_sector_1",
-        134_875_469,
-        "5c2f428a1c9288af18355d06d98e45f57f34c6ce4d5b5f3570e880a7672ceb29",
-    ),
-    disc(
-        "space_sector_2",
-        148_514_392,
-        "05636777fa17d32ffeed9bd7ee5ef6d41a02b2772a328b819e4e48991d0d8c74",
-    ),
-    disc(
-        "space_sector_3",
-        157_249_890,
-        "21b766ba6a24f79b6a82ca2cf898630537585c84dff0118169071a3c33ea10cd",
-    ),
-    disc(
-        "space_sector_4",
-        129_344_738,
-        "5d30679bafb38f2f514c4997f6cc1a5d9c705d184ae8243d404a40d02dc3a866",
-    ),
-    disc(
-        "space_sector_5",
-        126_631_353,
-        "1b5ad6278ecca67da2997df0fa9675bdf6f381414d5feadd0b5a2b97ebb53df8",
-    ),
-    disc(
-        "tombli",
-        156_065_164,
-        "6462bad0b4f1942be8f02a31ade7df8781808f7ceec073f9412ffe0683821946",
-    ),
-    disc(
-        "valkyrie_fleet",
-        151_473_240,
-        "1d9a3cbb52a4866c79709eb0a395cae60794c3d18e65299193a0bd46877b650b",
-    ),
-    disc(
-        "zolar_forest",
-        178_673_804,
-        "22454dc84a154988b4264c551bc0dc5343887d818a570991e15f9d05d570058d",
-    ),
-];
+/// A Crack in Time's levels, as its disc (BCUS98124) holds them.
+pub use aphelion_games::ACIT_LEVELS as DISC_LEVELS;
+pub use aphelion_games::Level;
 
 /// A level archive's path inside a disc folder or image (`PS3_GAME/...`).
 #[must_use]
 pub fn archive_path(name: &str) -> String {
     format!("PS3_GAME/USRDIR/packed/levels/{name}/level_cached.psarc")
+}
+
+/// [`archive_path`] under `game_root`, spelled as the copy there spells it: Tools of Destruction's
+/// and Quest for Booty's discs have it all in capitals, and Linux tells the two apart. The first
+/// has levels with spaces (`rykan v`), which a copy may have as `_`, as our list does.
+#[must_use]
+pub fn level_file(game_root: &Path, name: &str) -> PathBuf {
+    let plain = game_root.join(archive_path(name));
+    if plain.exists() {
+        return plain;
+    }
+    archive_path(name)
+        .split('/')
+        .fold(game_root.to_path_buf(), |dir, part| {
+            fs::read_dir(&dir)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .find(|e| {
+                    let name = e.file_name();
+                    name.eq_ignore_ascii_case(part)
+                        || (name.to_str())
+                            .is_some_and(|n| n.replace(' ', "_").eq_ignore_ascii_case(part))
+                })
+                .map_or_else(|| dir.join(part), |e| e.path())
+        })
 }
 
 /// The player's own copy of the game, read one file at a time to rebuild a damaged one.
@@ -620,10 +521,10 @@ fn rebuild(
 }
 
 /// Removes the game's disc cache (`cache/<title>/cache.idx` and `cache.dat` under
-/// `game_root`), which may hold blocks of a file that was just replaced; the game builds it
-/// again from the disc files.
-fn clear_disc_cache(game_root: &Path, log: &mut dyn FnMut(&str)) {
-    let Ok(titles) = fs::read_dir(game_root.join("cache")) else {
+/// `hdd1`), which may hold blocks of a file that was just replaced; the game builds it again from
+/// the disc files.
+fn clear_disc_cache(hdd1: &Path, log: &mut dyn FnMut(&str)) {
+    let Ok(titles) = fs::read_dir(hdd1.join("cache")) else {
         return;
     };
     for title in titles.flatten() {
@@ -645,17 +546,30 @@ fn clear_disc_cache(game_root: &Path, log: &mut dyn FnMut(&str)) {
 pub fn check_levels(
     game_root: &Path,
     levels: &[Level],
-    mut source: Option<&mut dyn RepairSource>,
+    source: Option<&mut dyn RepairSource>,
     log: &mut dyn FnMut(&str),
 ) -> Result<Report> {
     let record = game_root.join(STAMPS);
-    let mut stamps = read_stamps(&record);
+    check_levels_with(game_root, &record, game_root, levels, source, log)
+}
+
+/// [`check_levels`] with the stamps in `record` and the game's disc cache in `hdd1`. Without a
+/// `source` nothing in `game_root` is written, so it can be a folder that isn't ours to change.
+pub fn check_levels_with(
+    game_root: &Path,
+    record: &Path,
+    hdd1: &Path,
+    levels: &[Level],
+    mut source: Option<&mut dyn RepairSource>,
+    log: &mut dyn FnMut(&str),
+) -> Result<Report> {
+    let mut stamps = read_stamps(record);
     let old = stamps.clone();
     let mut report = Report::default();
     let mut broken: Vec<(&str, String)> = Vec::new();
     let mut missing = 0usize;
     for level in levels {
-        let path = game_root.join(archive_path(level.name));
+        let path = level_file(game_root, level.name);
         let at = stamps.iter().position(|(n, _)| n == level.name);
         let stamp = at.map(|i| &stamps[i].1);
         let fresh = match assess(&path, level, stamp, &mut report.hashed) {
@@ -711,12 +625,12 @@ pub fn check_levels(
     }
     if stamps != old {
         // A stamp that can't be written only costs a rehash next time.
-        if let Err(e) = write_stamps(&record, &stamps) {
+        if let Err(e) = write_stamps(record, &stamps) {
             log(&format!("[levels] couldn't save the level stamps: {e}"));
         }
     }
     if !report.repaired.is_empty() {
-        clear_disc_cache(game_root, log);
+        clear_disc_cache(hdd1, log);
     }
     if broken.is_empty() {
         return Ok(report);
@@ -732,7 +646,7 @@ pub fn check_indexes(game_root: &Path, levels: &[Level]) -> Result<()> {
     let mut broken: Vec<(&str, String)> = Vec::new();
     let mut missing = 0usize;
     for level in levels {
-        let path = game_root.join(archive_path(level.name));
+        let path = level_file(game_root, level.name);
         if matches!(fs::metadata(&path), Err(e) if e.kind() == io::ErrorKind::NotFound) {
             missing += 1;
             broken.push((level.name, Fault::Missing.describe()));
@@ -761,7 +675,7 @@ pub fn verify_levels(
     let mut unread = Vec::new();
     let mut odd = Vec::new();
     for level in levels {
-        let path = game_root.join(archive_path(level.name));
+        let path = level_file(game_root, level.name);
         match size_and_time(&path) {
             Ok((size, mtime)) => {
                 let known = old
@@ -929,12 +843,27 @@ mod tests {
         (root, Files(files))
     }
 
-    fn level_file(root: &Path, name: &str) -> PathBuf {
-        root.join(archive_path(name))
-    }
-
     fn quiet() -> impl FnMut(&str) {
         |_| {}
+    }
+
+    /// A copy in capitals is checked, and a level put back goes beside the others.
+    #[test]
+    fn a_copy_in_capitals_is_the_same_copy() {
+        let (root, mut source) = game("caps");
+        let caps = root.join("caps");
+        let at = |name: &str| caps.join(archive_path(name).to_ascii_uppercase());
+        for l in LEVELS {
+            fs::create_dir_all(at(l.name).parent().unwrap()).unwrap();
+            fs::copy(level_file(&root, l.name), at(l.name)).unwrap();
+        }
+        check_indexes(&caps, &LEVELS).unwrap();
+        fs::remove_file(at("beta")).unwrap();
+        let report = check_levels(&caps, &LEVELS, Some(&mut source), &mut quiet()).unwrap();
+        assert_eq!(report.repaired, ["beta"]);
+        let folders = fs::read_dir(caps.join("PS3_GAME/USRDIR")).unwrap();
+        assert_eq!(folders.count(), 1, "no second folder in small letters");
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
@@ -1027,6 +956,22 @@ mod tests {
         fs::remove_file(&p).unwrap();
         let err = check_indexes(&root, &LEVELS).unwrap_err().to_string();
         assert!(err.contains("alpha (is missing)"), "{err}");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_stamps_can_be_kept_outside_the_game() {
+        let (root, _) = game("outside");
+        let kept = root.with_extension("stamps");
+        fs::remove_file(root.join(STAMPS)).unwrap();
+        for hashed in [2, 0] {
+            let report =
+                check_levels_with(&root, &kept, &root, &LEVELS, None, &mut quiet()).unwrap();
+            assert_eq!(report.hashed, hashed);
+        }
+        let there: Vec<_> = fs::read_dir(&root).unwrap().collect();
+        assert_eq!(there.len(), 1, "only PS3_GAME: {there:?}");
+        fs::remove_file(&kept).unwrap();
         let _ = fs::remove_dir_all(&root);
     }
 

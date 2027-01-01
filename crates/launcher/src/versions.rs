@@ -2,6 +2,7 @@
 //! and the update's private VFS.
 
 use crate::os::symlink;
+use aphelion_games::ACIT_UPDATE;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -13,7 +14,7 @@ pub fn elf(game_data: &Path) -> PathBuf {
 }
 
 /// SHA-256 of the update's executable, checked before every launch.
-pub const ELF_SHA256: &str = "dd304912f85cb9afc344f4a0d4e071d05a08b2af8de216d458b26060417549ad";
+pub const ELF_SHA256: &str = aphelion_games::ACIT.program_sha256;
 
 /// Copies `source` to `target` unless `target` exists, publishing the finished copy with a
 /// hard link so a file created at the same time is never replaced. True if it copied.
@@ -76,8 +77,8 @@ pub fn sfo_string<'a>(bytes: &'a [u8], key: &str) -> Option<&'a str> {
 /// True if `game_data/update/PARAM.SFO` is BCUS98124's update 1.20.
 pub fn is_update_120(game_data: &Path) -> io::Result<bool> {
     let bytes = fs::read(game_data.join("update/PARAM.SFO"))?;
-    Ok(sfo_string(&bytes, "TITLE_ID") == Some("BCUS98124")
-        && sfo_string(&bytes, "APP_VER") == Some("01.20"))
+    Ok(sfo_string(&bytes, "TITLE_ID") == Some(ACIT_UPDATE.title_id)
+        && sfo_string(&bytes, "APP_VER") == Some(ACIT_UPDATE.app_ver))
 }
 
 fn copy_update_tree(source: &Path, dest: &Path) -> io::Result<()> {
@@ -171,7 +172,7 @@ pub fn update_vfs(game_data: &Path, out: &Path) -> io::Result<PathBuf> {
         }
     }
     copy_missing_file(&update.join("PARAM.SFO"), &game.join("PARAM.SFO"))?;
-    let install = out.join("hdd0/game/BCUS98124");
+    let install = out.join(format!("hdd0/{}", ACIT_UPDATE.install_dir));
     fs::create_dir_all(&install)?;
     copy_missing_file(&update.join("PARAM.SFO"), &install.join("PARAM.SFO"))?;
     copy_update_tree(&update.join("USRDIR"), &install.join("USRDIR"))?;

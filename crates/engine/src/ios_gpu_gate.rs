@@ -1,7 +1,7 @@
 //! No GPU work while the iPhone or iPad app is in the background.
 //!
 //! iOS stops an app that submits GPU work from the background. The renderer (Perihelion's
-//! `rsx_vulkan_backend.c`) loads Vulkan by `dlopen` of `PS3RECOMP_VULKAN_LIBRARY` and takes every
+//! `rsx::vulkan::start`) loads Vulkan by `dlopen` of `PS3RECOMP_VULKAN_LIBRARY` and takes every
 //! function from that library's `vkGetInstanceProcAddr`. The iOS shell (games/acit/ios/shell)
 //! points that variable at the app's own executable, whose `vkGetInstanceProcAddr` is the one
 //! here: it forwards everything to the real loader (`APH_VULKAN_LOADER`) except the calls that

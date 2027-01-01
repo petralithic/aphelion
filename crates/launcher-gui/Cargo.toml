@@ -1,6 +1,6 @@
 [package]
 name = "aphelion-launcher-gui"
-version = "1.0.4"
+version = "1.1.0"
 edition = "2024"
 license.workspace = true
 repository.workspace = true
@@ -12,11 +12,13 @@ name = "aphelion-launcher"
 path = "src/main.rs"
 
 [dependencies]
+aphelion-games = { version = "0.1.0", path = "../games" }
 accesskit = "0.25"
 accesskit_winit = "0.34"
 ab_glyph = "0.2.33"
 aphelion-game-files = { path = "../game-files" }
 aphelion-game-prep = { path = "../game-prep" }
+aphelion-savesync = { path = "../savesync" }
 aphelion-settings = { path = "../settings" }
 zeroize = "1.9"
 chrono = { version = "0.4.42", default-features = false, features = ["clock", "std"] }
@@ -39,8 +41,19 @@ aes = "0.9.4"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+# The Dock icon that comes and goes with the window. The versions winit uses.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { version = "0.2.2", features = ["NSApplication", "NSResponder", "NSRunningApplication"] }
+objc2-foundation = { version = "0.2.2", features = ["NSThread"] }
+
 [target.'cfg(windows)'.dependencies]
 junction = "2.1.0"
+# Shortcuts: COM, which windows-sys leaves out. The window and the controllers use it already.
+windows = { version = "0.62.2", features = [
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_UI_Shell",
+] }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",

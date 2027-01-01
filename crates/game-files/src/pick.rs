@@ -7,6 +7,8 @@ use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 
+use aphelion_games::ACIT;
+
 use crate::disc_key::{self, DiscKey};
 use crate::game_import::{self, OnStop, StageOptions};
 use crate::iso::IsoImage;
@@ -85,7 +87,7 @@ fn hidden(path: &Path) -> bool {
 
 /// `global_uncached.psarc.001`: a piece of a split transfer, not a game file.
 /// The size of update 1.20's package, to tell it from others in a folder.
-const PACKAGE_SIZE: u64 = 14_615_824;
+const PACKAGE_SIZE: u64 = aphelion_games::ACIT_UPDATE.package_size;
 
 fn is_package(path: &Path) -> bool {
     let mut start = [0; 4];
@@ -324,7 +326,7 @@ fn folder_files(dir: &Path) -> Result<Vec<Item>> {
         }
         Ok(bytes)
     };
-    if game_import::check_game("folder", &paths, &mut head)? {
+    if game_import::check_game("folder", &ACIT, &paths, &mut head)? {
         Ok(files)
     } else {
         Err(invalid(
@@ -371,8 +373,8 @@ fn unlocked(image: &Path, given: &[PathBuf]) -> Result<IsoImage<File>> {
 /// `game` is A Crack in Time and can be read.
 fn check(game: &Game, keys: &[PathBuf]) -> Result<()> {
     match game {
-        Game::Iso(image) => game_import::inspect(&unlocked(image, keys)?),
-        Game::Zip(zip) => GameZip::open(File::open(zip)?)?.inspect(),
+        Game::Iso(image) => game_import::inspect(&unlocked(image, keys)?, &ACIT),
+        Game::Zip(zip) => GameZip::open(File::open(zip)?)?.inspect(&ACIT),
         Game::Folder(dir) => check_folder(dir),
     }
 }
@@ -394,7 +396,7 @@ pub fn cost(found: &Found, base: &Path) -> Result<Cost> {
     let (bytes, shared) = match game {
         Game::Iso(image) => {
             let iso = unlocked(image, &found.keys)?;
-            game_import::inspect(&iso)?;
+            game_import::inspect(&iso, &ACIT)?;
             let of_game = |p: &str| p.starts_with("PS3_GAME/");
             let files = iso.files().iter().filter(|e| of_game(&e.path));
             (files.map(|e| e.size).sum(), false)
@@ -519,12 +521,12 @@ fn bring_game(
                 image: image.clone(),
                 dkey: None,
             };
-            game_import::stage(&iso, base, &options(&source), progress)?.0
+            game_import::stage(&iso, &ACIT, base, &options(&source), progress)?.0
         }
         Game::Zip(zip) => {
             let source = Recorded::Zip(zip.clone());
             let mut zip = GameZip::open(File::open(zip)?)?;
-            crate::zip::stage(&mut zip, base, &options(&source), progress)?.0
+            crate::zip::stage(&mut zip, &ACIT, base, &options(&source), progress)?.0
         }
         Game::Folder(dir) => {
             let shared = shares(&dir.join("PARAM.SFO"), base);

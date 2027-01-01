@@ -114,6 +114,7 @@ class UpdateJobTest {
         assertEquals(listOf(Step.UPDATE, Step.PROGRAM, Step.GAME), Step.order(public = false, get = true, bad = setOf(Step.PROGRAM)))
         assertEquals(Step.OWN, Step.order(public = false, get = false, bad = all))
         assertEquals(Step.PUBLIC, Step.order(public = true, get = false, bad = all))
+        assertEquals("no update, none asked for", listOf(Step.GAME, Step.PROGRAM), Step.order(public = false, get = true, bad = all, updates = false))
     }
 
     @Test fun aGameFileIsAskedForBeforePlay() {

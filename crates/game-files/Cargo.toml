@@ -12,6 +12,7 @@ name = "aphelion_files"
 crate-type = ["rlib", "cdylib"]
 
 [dependencies]
+aphelion-games = { version = "0.1.0", path = "../games" }
 aes = "0.9.4"
 flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
 sha2 = "0.11.3"

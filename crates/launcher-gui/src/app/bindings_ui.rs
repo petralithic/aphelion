@@ -133,12 +133,7 @@ pub static BINDS: [Bind; 37] = [
     b("R1", "Buttons", "R1 (RB): fire", "Mouse1"),
     b("L2", "Buttons", "L2 (LT): strafe", "Mouse3"),
     b("R2", "Buttons", "R2 (RT)", "Right Shift"),
-    b(
-        "L3",
-        "Buttons",
-        "L3 (left stick click): sprint",
-        "Left Shift,V",
-    ),
+    b("L3", "Buttons", "L3 (left stick click)", "Left Shift,V"),
     b("R3", "Buttons", "R3 (right stick click)", "Mouse2,B"),
     b("START", "Buttons", "Start: pause", "Escape,P"),
     b("SELECT", "Buttons", "Select (Back): map", "Tab,M"),

@@ -1,8 +1,9 @@
 //! lift-libsre: lifts Sony's SPURS library (libsre.prx) for LLE, per docs/FIRMWARE_LLE.md.
 //! Ported from scripts/lift_libsre.py; its files come out byte for byte as the Python's.
 //!
-//! `lift-libsre --root GAMES_ACIT LIBSRE.prx`, LIBSRE a DECRYPTED libsre.prx from your own
+//! `lift-libsre --root GAMES_ACIT [LIBSRE.prx]`, LIBSRE a DECRYPTED libsre.prx from your own
 //! firmware (RPCS3: Utilities > Decrypt PS3 Binaries on dev_flash/sys/external/libsre.sprx).
+//! Without it only the game's own SPU programs are lifted (step 5).
 //!
 //! 1. Relocates it at 0x0C000000 (Perihelion's `prx`, lift_prx.py's port): image, function
 //!    seeds and export table under `$APH_OUT/libsre`.
@@ -11,7 +12,7 @@
 //! 3. The PPU lifter (`perihelion_compiler::ppu::lift`, raw image at the base, TOC, symbol
 //!    prefix `libsre_`, the glue stubs as HLE stubs) into `$APH_PRX_DIR/libsre`.
 //! 4. Writes `$APH_PRX_DIR/libsre_module.c`: the embedded image and export table that
-//!    `ps3_load_prx_modules()` (crates/engine/src/acit) loads.
+//!    the engine (crates/engine/src/prx.rs) loads.
 //! 5. Lifts libsre's embedded SPU programs with the game's (Perihelion's build-spu-workloads,
 //!    in-process, one registry, `$APH_SPU_DIR/spu_workloads.c`).
 //!
@@ -241,7 +242,7 @@ fn lift(root: &Path, prx_path: &Path) -> Result<()> {
         }
     }
     let _ = write!(c, "}};\nconst uint32_t libsre_export_count = {count}u;\n");
-    // The engine (crates/engine/src/acit/start.rs) loads the module it is handed before main;
+    // The engine (crates/engine/src/prx.rs) loads the module it is handed before main;
     // a build without this file runs HLE cellSpurs.
     c.push_str(
         "\n/* The lifted functions (libsre/, extern \"C\"). */\n\
@@ -272,58 +273,79 @@ fn lift(root: &Path, prx_path: &Path) -> Result<()> {
     // game's in one registry: build_spu_workloads numbers images from 1 on each run.
     let spu_imgs = out.join("spu_images");
     let found = spu_image::extract(prx_path, &spu_imgs).unwrap_or(0);
-    let listed = |d: &Path| -> Vec<PathBuf> {
-        let mut v: Vec<PathBuf> = fs::read_dir(d)
-            .map(|r| r.flatten().map(|e| e.path()).collect())
-            .unwrap_or_default();
-        v.sort();
-        v
-    };
     if found > 0 || !listed(&spu_imgs).is_empty() {
-        let all = out_root.join("spu_images_all");
-        let _ = fs::remove_dir_all(&all);
-        fs::create_dir_all(&all).map_err(|e| format!("{}: {e}", all.display()))?;
-        for f in listed(&out_root.join("spu_images")) {
-            fs::copy(&f, all.join(f.file_name().unwrap_or_default()))
-                .map_err(|e| format!("{}: {e}", f.display()))?;
-        }
-        for f in listed(&spu_imgs) {
-            let name = f
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned();
-            if name.ends_with(".elf") {
-                fs::copy(&f, all.join(format!("sre_{name}")))
-                    .map_err(|e| format!("{}: {e}", f.display()))?;
-            }
-        }
-        let argv: Vec<String> = [
-            "--images".to_string(),
-            all.to_string_lossy().into_owned(),
-            "--lifted".into(),
-            spu_root.to_string_lossy().into_owned(),
-            "--out".into(),
-            spu_root
-                .join("spu_workloads.c")
-                .to_string_lossy()
-                .into_owned(),
-            "--register-fn".into(),
-            "acit_spu_register_all".into(),
-            "--constructor".into(),
-            "--title".into(),
-            "acit".into(),
-        ]
-        .into();
-        if spu_workloads::main(&argv) != 0 {
-            return Err("build-spu-workloads failed".into());
-        }
-        println!(
-            "game + libsre SPU images lifted -> {} (one registry)",
-            spu_root.display()
-        );
+        lift_spu_images(&out_root, &spu_root, &listed(&spu_imgs))?;
     }
     Ok(())
+}
+
+/// The files in a folder, sorted.
+fn listed(d: &Path) -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = fs::read_dir(d)
+        .map(|r| r.flatten().map(|e| e.path()).collect())
+        .unwrap_or_default();
+    v.sort();
+    v
+}
+
+/// The game's SPU ELFs (`$APH_OUT/spu_images`) and libsre's, lifted into one registry.
+fn lift_spu_images(out_root: &Path, spu_root: &Path, libsre: &[PathBuf]) -> Result<()> {
+    let all = out_root.join("spu_images_all");
+    let _ = fs::remove_dir_all(&all);
+    fs::create_dir_all(&all).map_err(|e| format!("{}: {e}", all.display()))?;
+    for f in listed(&out_root.join("spu_images")) {
+        fs::copy(&f, all.join(f.file_name().unwrap_or_default()))
+            .map_err(|e| format!("{}: {e}", f.display()))?;
+    }
+    for f in libsre {
+        let name = f
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        if name.ends_with(".elf") {
+            fs::copy(f, all.join(format!("sre_{name}")))
+                .map_err(|e| format!("{}: {e}", f.display()))?;
+        }
+    }
+    let argv: Vec<String> = [
+        "--images".to_string(),
+        all.to_string_lossy().into_owned(),
+        "--lifted".into(),
+        spu_root.to_string_lossy().into_owned(),
+        "--out".into(),
+        spu_root
+            .join("spu_workloads.c")
+            .to_string_lossy()
+            .into_owned(),
+        "--register-fn".into(),
+        "acit_spu_register_all".into(),
+        "--constructor".into(),
+        "--title".into(),
+        "acit".into(),
+    ]
+    .into();
+    if spu_workloads::main(&argv) != 0 {
+        return Err("build-spu-workloads failed".into());
+    }
+    println!(
+        "game + libsre SPU images lifted -> {} (one registry)",
+        spu_root.display()
+    );
+    Ok(())
+}
+
+/// No libsre.prx: the game's own SPU ELFs, if it has any.
+fn game_only(root: &Path) -> Result<()> {
+    let out_root = dir_env("APH_OUT", root.join("out"));
+    if listed(&out_root.join("spu_images")).is_empty() {
+        return Ok(());
+    }
+    lift_spu_images(
+        &out_root,
+        &dir_env("APH_SPU_DIR", root.join("game/spu")),
+        &[],
+    )
 }
 
 fn main() -> ExitCode {
@@ -333,14 +355,15 @@ fn main() -> ExitCode {
     unsafe { env::remove_var("PS3RECOMP_STRAIGHT_MIN") };
     let args: Vec<String> = env::args().skip(1).collect();
     let usage = || {
-        eprintln!("usage: lift-libsre --root GAMES_ACIT path/to/libsre.prx");
+        eprintln!("usage: lift-libsre --root GAMES_ACIT [path/to/libsre.prx]");
         ExitCode::from(2)
     };
-    let (root, prx) = match args.as_slice() {
-        [flag, root, prx] if flag == "--root" => (PathBuf::from(root), PathBuf::from(prx)),
+    let lifted = match args.as_slice() {
+        [flag, root, prx] if flag == "--root" => lift(Path::new(root), Path::new(prx)),
+        [flag, root] if flag == "--root" => game_only(Path::new(root)),
         _ => return usage(),
     };
-    match lift(&root, &prx) {
+    match lifted {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("lift-libsre: {e}");

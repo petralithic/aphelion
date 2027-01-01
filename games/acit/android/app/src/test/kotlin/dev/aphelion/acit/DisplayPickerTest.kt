@@ -103,6 +103,15 @@ class DisplayPickerTest {
         )
         // Existing APH_REFRESH behavior stays at current resolution.
         assertEquals(modes[1], DisplayPicker.pickFastestAtCurrentSize(modes, modes[0]))
+
+        /* a 165 Hz phone shows 40, 30 and 60 unevenly: 120 Hz is the fastest that doesn't */
+        val phone = listOf(60f, 90f, 120f, 144f, 165f).mapIndexed { i, hz -> DisplayPicker.ModeInfo(i + 1, 2772, 1272, hz) }
+        for (cap in listOf(30, 40, 60, -3)) assertEquals("cap $cap", phone[2], DisplayPicker.pickFitting(phone, phone[4], cap))
+        for (cap in listOf(-2, -1, 120)) assertEquals("cap $cap", phone[4], DisplayPicker.pickFitting(phone, phone[2], cap))
+        /* nothing fits 40 on 60 and 90 Hz: the game falls back to 30 by itself */
+        assertEquals(phone[1], DisplayPicker.pickFitting(phone.take(2), phone[0], 40))
+        assertEquals(phone[1], DisplayPicker.pickFitting(phone.take(2), phone[0], 30))   /* 90 is three times 30 */
+        assertEquals(phone[1], DisplayPicker.pickFitting(phone.take(2), phone[0], -3))
     }
 
     @Test

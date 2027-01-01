@@ -1,0 +1,286 @@
+# Ratchet & Clank: Quest for Booty, the European disc, as acit-lift's pipeline reads it
+# (rust/acit-lift/src/game.rs). The addresses are from HighDrexler/RACiT's qfb/ (CREDITS.md),
+# each checked against the executable. The game is built as Tools of Destruction is.
+title = "Ratchet & Clank: Quest for Booty"
+title_id = "BCES00301"
+version = "1.00"
+elf_sha256 = "4d35a01d5154d2ca301b813bf293965f96e44e0f964a67a0496b0256c1bf04f1"
+
+[boot]
+gcm_window = 0xE1000000
+# A job list's lanes start when the game raises its ready count, as the console's do. Started
+# before, the geometry jobs spin for their "go" and hold the SPU that sorting the draws needs.
+env = { SPURS_IDLE_PROBE = "0" }
+
+# The frame limit. The game never steps by less than 1/75 s, though frames may come sooner, so
+# above 75 fps it ran fast. Now 1/2000 s.
+[[boot.patch]]
+address = 0x855048
+from = 0x3C5A740E
+to = 0x3A03126F
+
+# Its main thread waits until 0.9 of that step has passed. Now all of it, so that a limit set
+# with -capfps keeps the right speed too.
+[[boot.patch]]
+address = 0x854EA4
+from = 0x3F666666
+to = 0x3F800000
+
+# The decrypter's stick average, as in Tools of Destruction (its game.toml): the last 0.016 s of
+# the stick, not 0.08 s, which 8 frames above 100 fps do not cover.
+[[boot.patch]]
+address = 0x84EDCC
+from = 0x3DA3D70A
+to = 0x3C83126F
+
+# A new game starts with "Controller Motion Sensors" off (Options, Control Options): with it on,
+# the decrypter ignores the stick. Players can still turn it on.
+[[store_byte]]
+function = 0x255198
+offset = 0x2F
+value = 0
+
+# Code that reads the frame counter as time. Quest for Booty runs at 60 on a console.
+[frame_count]
+clock = 0xE67B00
+tick = 0x5896E0
+hz = 60
+
+# Every 4 frames.
+[[frame_count.reader]]
+load = 0x5187C
+kind = "gate"
+[[frame_count.reader]]
+load = 0x5328C
+kind = "gate"
+[[frame_count.reader]]
+load = 0x165CA4
+kind = "gate"
+[[frame_count.reader]]
+load = 0x20BABC
+kind = "gate"
+[[frame_count.reader]]
+load = 0x20BC4C
+kind = "gate"
+
+# Every 6.
+[[frame_count.reader]]
+load = 0x18178
+kind = "gate"
+[[frame_count.reader]]
+load = 0x18774
+kind = "gate"
+[[frame_count.reader]]
+load = 0x48650
+kind = "gate"
+[[frame_count.reader]]
+load = 0x48C20
+kind = "gate"
+[[frame_count.reader]]
+load = 0x48F48
+kind = "gate"
+[[frame_count.reader]]
+load = 0x171C14
+kind = "gate"
+
+# Every 8. One load, two tests, at 0x2CEF34 and 0x2CF774.
+[[frame_count.reader]]
+load = 0x2CEE18
+kind = "gate"
+
+# Every 15.
+[[frame_count.reader]]
+load = 0x23048C
+kind = "gate"
+
+# Every 16.
+[[frame_count.reader]]
+load = 0x2397D0
+kind = "gate"
+
+# Every 20.
+[[frame_count.reader]]
+load = 0x2072D0
+kind = "gate"
+[[frame_count.reader]]
+load = 0x21B324
+kind = "gate"
+[[frame_count.reader]]
+load = 0x2E0C54
+kind = "gate"
+
+# Every 30.
+[[frame_count.reader]]
+load = 0x354FFC
+kind = "gate"
+
+# Every 60.
+[[frame_count.reader]]
+load = 0x135DA8
+kind = "gate"
+[[frame_count.reader]]
+load = 0x29D250
+kind = "gate"
+[[frame_count.reader]]
+load = 0x2B7A84
+kind = "gate"
+[[frame_count.reader]]
+load = 0x2C2A08
+kind = "gate"
+[[frame_count.reader]]
+load = 0x2E2E98
+kind = "gate"
+
+# An object's +0x12C (3 and 8 frames): 0x5147C writes it, the others compare.
+[[frame_count.reader]]
+load = 0x5142C
+kind = "plain"
+[[frame_count.reader]]
+load = 0x5147C
+kind = "plain"
+[[frame_count.reader]]
+load = 0x5330C
+kind = "plain"
+
+# 0x9CE73C (300 frames): 0x23595C compares, the others write it.
+[[frame_count.reader]]
+load = 0x233914
+kind = "plain"
+[[frame_count.reader]]
+load = 0x2358E0
+kind = "plain"
+[[frame_count.reader]]
+load = 0x235F5C
+kind = "plain"
+[[frame_count.reader]]
+load = 0x23595C
+kind = "plain"
+
+# Against frame 60.
+[[frame_count.reader]]
+load = 0x28F890
+kind = "plain"
+[[frame_count.reader]]
+load = 0x34E9B0
+kind = "plain"
+
+[lua]
+# The caller's linker stub to setjmp, as in Tools of Destruction.
+setjmp = 0x725328
+longjmp = 0x6FF864
+
+[spu]
+# 21 modules, from 0x8E1340.
+wws_jobs = true
+direct_exits = true
+
+# Jumps as high as at 60 frames a second. A step's worth of gravity comes after the move, so
+# shorter steps made them up to 5% lower. The push also started late by a part of a frame and
+# lost that at its end.
+[half_step]
+load = 0x504F34
+pull = 0x508400
+measure = 0x504550
+steepest = 40
+push = 0x1818C0
+wind_up = 0x182170
+
+# Byte for byte Tools of Destruction's.
+[[spu.policy]]
+name = "pm_wwsjob"
+address = 0x7DD800
+size = 0x2B80
+entries = [0xA2C]
+image = 2
+
+[[spu.raw]]
+name = "igCollBroadSpu"
+address = 0x95F400
+size = 0x6DA0
+base = 0x60
+entry = 0x100
+varies = [0x6D50, 0x50]
+
+[[spu.raw]]
+name = "igcollspu"
+address = 0x966200
+size = 0x13150
+base = 0x60
+entry = 0x100
+
+# The physics job's collision and contact code (jobmod_aed7fd041414_eDEA0, "PhysColl"). The job
+# copies these into local store above itself, the last seven wherever there is room. They have no
+# header. The addresses and sizes are from func_004FEE48, which fills the job's table of them;
+# the bases are from local store as the job ran.
+[[spu.module]]
+address = 0x8CDE80
+size = 0x1A0
+base = 0x19FB0
+
+[[spu.module]]
+address = 0x8CE080
+size = 0x420
+base = 0x1A150
+
+[[spu.module]]
+address = 0x8CE500
+size = 0x3C0
+base = 0x1A570
+
+[[spu.module]]
+address = 0x8CE900
+size = 0xBC0
+base = 0x1A930
+
+[[spu.module]]
+address = 0x8CF500
+size = 0x910
+base = 0x1B4F0
+
+[[spu.module]]
+address = 0x8CFE80
+size = 0x36E0
+base = 0x1BE00
+
+[[spu.module]]
+address = 0x8D3580
+size = 0x6E0
+base = 0x1E420
+
+[[spu.module]]
+address = 0x8D3C80
+size = 0x1380
+base = 0x1EB00
+
+[[spu.module]]
+address = 0x8D5000
+size = 0x30C0
+base = 0x1B360
+
+[[spu.module]]
+address = 0x8D8100
+size = 0x850
+
+[[spu.module]]
+address = 0x8D8980
+size = 0x5B0
+
+[[spu.module]]
+address = 0x8D8F80
+size = 0xA20
+
+[[spu.module]]
+address = 0x8D9A00
+size = 0xDF0
+
+[[spu.module]]
+address = 0x8DA800
+size = 0x550
+
+[[spu.module]]
+address = 0x8DAE00
+size = 0xB80
+
+[[spu.module]]
+address = 0x8DB980
+size = 0x8C0

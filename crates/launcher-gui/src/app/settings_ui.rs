@@ -7,7 +7,7 @@ use super::{App, Screen, button, header, option, text};
 use crate::gfx::{Font, col};
 use crate::sys::shell_open;
 use crate::util::{lower, short_path, trim};
-use aphelion_settings::Setting;
+use aphelion_settings::{GROUPS, Only, Setting};
 use std::rc::Rc;
 
 type Choices = Vec<(String, String)>;
@@ -18,9 +18,7 @@ const HERE: [&str; 1] = ["APH_DISPLAY_MODE"];
 
 /// Shown until the game's own menu has them: without these rows a player could only change them
 /// in settings.txt. They go together with the key and button pages.
-const GAMEPLAY: [&str; 8] = [
-    "APH_SPRINT",
-    "APH_SPRINT_MODE",
+const GAMEPLAY: [&str; 6] = [
     "APH_LONG_RANGE_SHOTS",
     "APH_SHOW_HELMET",
     "APH_ZURKON_COMPANION",
@@ -38,6 +36,19 @@ const CONTROLS: &[&str] = &[
 
 fn setting(key: &str) -> Option<&'static Setting> {
     aphelion_settings::shown().find(|s| s.key == key)
+}
+
+/// The rows of a game with no Settings menu of ours in it, group by group: here is the only
+/// place to change them. A setting with no choices to step through stays in settings.txt.
+fn all_rows() -> impl Iterator<Item = (&'static str, Vec<&'static Setting>)> {
+    GROUPS.iter().filter_map(|group| {
+        let rows: Vec<_> = aphelion_settings::shown()
+            .filter(|s| s.group == *group && s.only != Only::Android && !s.choices.is_empty())
+            .filter(|s| aphelion_settings::shared(s.key) && s.key != "APH_MONITOR")
+            .filter(|s| s.key != "APH_TRACKPAD" || cfg!(target_os = "macos"))
+            .collect();
+        (!rows.is_empty()).then_some((*group, rows))
+    })
 }
 
 fn default_of(o: &Setting) -> &'static str {
@@ -102,7 +113,20 @@ pub fn settings_screen(a: &mut App) {
             .map(|(o, v)| option(o.label, v, move |a: &mut App, d| step(a, o, d)))
             .collect()
     };
-    let (before, gameplay, controls) = (rows(&HERE), rows(&GAMEPLAY), rows(CONTROLS));
+    // A Crack in Time has the rest in its own Settings menu.
+    let in_game = a.s().prof.settings == aphelion_games::Settings::All;
+    let groups: Vec<_> = if in_game {
+        vec![
+            ("Before the game starts", rows(&HERE)),
+            ("Gameplay", rows(&GAMEPLAY)),
+            ("Controls", rows(CONTROLS)),
+        ]
+    } else {
+        all_rows()
+            .map(|(group, set)| (group, rows(&set.iter().map(|s| s.key).collect::<Vec<_>>())))
+            .collect()
+    };
+    let upscaler = in_game.then(|| super::upscaler_ui::row(a)).flatten();
     let size = (text_size(a) * 100.0).round() as u32;
     let moves = a.r().ini.get_or("animations", "1") != "0";
     let updates = a.r().ini.get_or("check_updates", "1") != "0";
@@ -115,16 +139,14 @@ pub fn settings_screen(a: &mut App) {
         ..Default::default()
     };
     let scr = &mut a.scr;
-    scr.push(header("Before the game starts"));
-    for r in before {
-        scr.push(r);
+    for (group, rows) in groups {
+        scr.push(header(group));
+        for r in rows {
+            scr.push(r);
+        }
     }
-    scr.push(header("Gameplay"));
-    for r in gameplay {
-        scr.push(r);
-    }
-    scr.push(header("Controls"));
-    for r in controls {
+    if let Some(r) = upscaler {
+        scr.push(header("Graphics"));
         scr.push(r);
     }
     // Until the game's menu has them (bindings_ui.rs).
@@ -184,14 +206,16 @@ pub fn settings_screen(a: &mut App) {
         )
         .enabled(idle),
     );
-    scr.push(
-        text(
-            "Everything else is in the game: choose Settings in its main menu or pause menu.",
-            Font::BODY,
-            col::CREAM,
-        )
-        .gap(16.0),
-    );
+    if in_game {
+        scr.push(
+            text(
+                "Everything else is in the game: choose Settings in its main menu or pause menu.",
+                Font::BODY,
+                col::CREAM,
+            )
+            .gap(16.0),
+        );
+    }
 }
 
 #[cfg(test)]
@@ -199,6 +223,42 @@ mod tests {
     use super::*;
     use crate::gfx::Gfx;
     use crate::store::Store;
+
+    /// Into the Nexus shows what it reads and nothing of A Crack in Time's, on screen or in a new
+    /// settings.txt.
+    #[test]
+    fn another_game_has_only_the_settings_it_reads() {
+        let t = std::env::temp_dir().join(format!("aph-settings-other-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&t);
+        let mut s = Store::new(t.join("nexus"), &crate::profile::NEXUS);
+        s.create();
+        let new = std::fs::read_to_string(&s.settings.path).unwrap();
+        assert!(!new.lines().any(|l| l.starts_with("APH_")), "{new}");
+        let mut a = App::new(Gfx::new(1280.0, 720.0, 1.0), vec![s], 0);
+        a.go(settings_screen);
+        let shown = |label: &str| a.scr.items.iter().any(|i| i.label == label);
+        for (_, rows) in all_rows() {
+            for o in rows {
+                assert!(shown(o.label), "{}", o.key);
+                assert!(
+                    read(&a, o).1.is_some(),
+                    "{}: its default isn't a choice",
+                    o.key
+                );
+            }
+        }
+        assert!(shown(setting("APH_RES_SCALE").unwrap().label));
+        for k in GAMEPLAY {
+            assert!(!shown(setting(k).unwrap().label), "{k}");
+        }
+        assert!(
+            !a.scr
+                .items
+                .iter()
+                .any(|i| i.label.contains("Everything else"))
+        );
+        std::fs::remove_dir_all(&t).unwrap();
+    }
 
     #[test]
     fn a_step_changes_only_its_own_setting() {

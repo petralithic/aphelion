@@ -105,7 +105,7 @@ internal object GetUpdate {
         override fun needed() = !store.updateInstalled() || !programGood()
         override fun put(ready: File) = place(ready, store.update(), store.privateEboot(), store::updateInstalled, ::programGood)
 
-        private fun programGood() = store.eboot().let { it.isFile && EbootFile.isKnown(it) }
+        private fun programGood() = store.eboot().let { it.isFile && EbootFile.isKnown(it, store.game) }
 
         companion object {
             fun online(m: ConnectivityManager?, anyNetwork: Boolean): Boolean {

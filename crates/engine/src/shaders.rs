@@ -1668,6 +1668,7 @@ pub const REPLACEMENTS: &[Replacement] = &[
         source: concat!(
             "#define FP_N 4\n",
             include_str!("../shaders/post_head.hlsl"),
+            include_str!("../shaders/came_from.hlsl"),
             include_str!("../shaders/post_final.hlsl")
         ),
         effects: TONE | AA | HIT | TEMPORAL | CFRAME,
@@ -1916,6 +1917,21 @@ pub fn dof_half_programs(effects: Effects) -> Option<[String; 2]> {
         ]
         .map(|m| with_defines(&format!("{HEAD}{m}"), FOCUS))
     })
+}
+
+/// The program of the frame's motion image (Perihelion's `rsx::motion`), for the final pass when it
+/// reads one.
+#[must_use]
+pub fn motion_program() -> String {
+    with_defines(
+        concat!(
+            "#define FP_N 4\n",
+            include_str!("../shaders/post_head.hlsl"),
+            include_str!("../shaders/came_from.hlsl"),
+            include_str!("../shaders/motion.hlsl")
+        ),
+        TEMPORAL,
+    )
 }
 
 /// The compiled text for a replacement, built once per (hash, effects) and kept for the
@@ -3065,6 +3081,8 @@ mod tests {
         // the emissive lights' block, under `#if EMISSIVE_MERGE`.
         let alone = with_defines(fog.source, EMERGE);
         assert!(!alone.contains("void emissive_merge(") && !alone.contains("rsx_fx_lights"));
+        // A Windows checkout may end the file's lines with \r\n.
+        let per_pixel = per_pixel.replace("\r\n", "\n");
         assert!(
             per_pixel.contains("#if EMISSIVE_MERGE\n// The emissive lights merged once a frame")
         );
@@ -3361,6 +3379,8 @@ mod tests {
         assert!(fin.effects & TEMPORAL != 0);
         let on = with_defines(fin.source, TEMPORAL);
         assert!(on.contains("rsx_velocity") && on.contains("taa_velocity(uv, z, hd, mv)"));
+        let motion = motion_program();
+        assert!(motion.contains("rsx_velocity") && motion.contains("came_from(i.pos.xy"));
         assert!(on.contains("rsx_fx_params[11].x > 0.5") && on.contains("m2 / 9.0"));
         assert!(!with_defines(fin.source, TONE | AA).contains("rsx_velocity"));
     }

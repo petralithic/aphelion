@@ -86,6 +86,17 @@ fn config() -> &'static Config {
     })
 }
 
+/// Whether the lifted job functions are recorded, timed or traced, which needs them to run.
+pub fn on() -> bool {
+    match g_aph_record.load(Ordering::Relaxed) {
+        -1 => {
+            config();
+            g_aph_record.load(Ordering::Relaxed) != 0
+        }
+        n => n != 0,
+    }
+}
+
 /// One job's file and counters.
 struct Slot {
     /// When the last kept run started (ns from [`epoch`]).
@@ -217,9 +228,11 @@ pub unsafe extern "C" fn aph_record_begin(
         let Some(job) = Job::from_id(id as u32).filter(|j| c.jobs[j.id() as usize]) else {
             return 0;
         };
-        // With interrupts on the function can stop partway: those runs aren't replayable.
+        // With interrupts on the function can stop partway: those runs aren't replayable. The
+        // sound programs are the exception: their job manager calls them with interrupts on.
         let slot = &SLOTS[job.id() as usize];
-        if int_enable != 0 || slot.full.load(Ordering::Relaxed) {
+        let stops = int_enable != 0 && !matches!(job, Job::Synth | Job::Reverb);
+        if stops || slot.full.load(Ordering::Relaxed) {
             return 0;
         }
         // A recorded function called inside a run this thread is recording (B9B580's update

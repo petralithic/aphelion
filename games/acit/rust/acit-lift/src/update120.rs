@@ -254,10 +254,14 @@ pub fn apply(root: &Path, recomp: &Path, elf: &Path) -> Result<()> {
 
 /// The function as the recipe left it: without patch-lift #30's recorder line (marked
 /// `/* aphelion: ppu record */`), and with #32's poll pause (`/* aphelion: poll pause */`)
-/// back to the usleep syscall it wraps, and #33's tested loads (`vm_readN_chk`) plain again.
+/// back to the usleep syscall it wraps, #33's tested loads (`vm_readN_chk`) plain again,
+/// and #39's spin pauses (`/* aphelion: spin pause N */`) back to the N rest hints each stands for.
 fn without_record_lines(fun: &[u8]) -> Vec<u8> {
     const MARK: &[u8] = b"/* aphelion: ppu record */";
     const POLL: &[u8] = b"/* aphelion: poll pause */";
+    static SPIN: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+        Regex::new(r"^( *)aph_spin_pause\(\);   /\* aphelion: spin pause (\d+) \*/").unwrap()
+    });
     let has = |l: &[u8], m: &[u8]| l.windows(m.len()).any(|w| w == m);
     let mut out = Vec::with_capacity(fun.len());
     for l in splitlines_keepends(fun) {
@@ -268,6 +272,14 @@ fn without_record_lines(fun: &[u8]) -> Vec<u8> {
             let indent = l.iter().take_while(|&&b| b == b' ').count();
             out.extend_from_slice(&l[..indent]);
             out.extend_from_slice(b"lv2_syscall(ctx);\n");
+            continue;
+        }
+        if let Some(c) = SPIN.captures(l) {
+            let n = std::str::from_utf8(&c[2]).ok().and_then(|n| n.parse().ok());
+            for _ in 0..n.unwrap_or(0) {
+                out.extend_from_slice(&c[1]);
+                out.extend_from_slice(b"ctx->gpr[31] = ctx->gpr[31] | ctx->gpr[31];\n");
+            }
             continue;
         }
         out.extend_from_slice(l);
@@ -284,6 +296,13 @@ mod tests {
     fn later_passes_are_undone_for_the_fingerprint() {
         let recipe = "void func_00696400(ppu_context* ctx) {\n        ctx->gpr[11] = (int64_t)(int32_t)(0x8D);\n        lv2_syscall(ctx);\n        return;\n}\n";
         let patched = "void func_00696400(ppu_context* ctx) {\n    if (g) aph_ppu_record(ctx);   /* aphelion: ppu record */\n        ctx->gpr[11] = (int64_t)(int32_t)(0x8D);\n        if (!aph_poll_pause(ctx)) lv2_syscall(ctx);   /* aphelion: poll pause */\n        return;\n}\n";
+        let rest = "        ctx->gpr[31] = ctx->gpr[31] | ctx->gpr[31];\n";
+        assert_eq!(
+            super::without_record_lines(
+                b"loc_1:\n        aph_spin_pause();   /* aphelion: spin pause 16 */\n        b();\n"
+            ),
+            format!("loc_1:\n{}        b();\n", rest.repeat(16)).as_bytes()
+        );
         let checked = "void f(ppu_context* ctx) {\n        ctx->gpr[0] = vm_read16_chk(ctx->gpr[3] + 0x18) + vm_read32_chk(0);\n}\n";
         assert_eq!(
             super::without_record_lines(checked.as_bytes()),

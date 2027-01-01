@@ -140,6 +140,8 @@ class ScreensTest(private val name: String, private val qualifiers: String, priv
     @Test fun settingsGraphics() = app("app-settings-graphics", ready) { showGameSettings(0) }
     @Test fun controls() = app("app-controls", ready) { lastInput = Input.PAD; showControls() }
     @Test fun saves() = app("app-saves", ready) { showSaves() }
+    private val manySaves = List(9) { SaveSync.Save("BCUS98124_SAVE_$it", if (it == 4) "" else "Great Clock, Sector Four", if (it == 4) -1 else 60 * it + 5, 1_797_900_000_000L - it * 86_400_000L, "v$it") }
+    @Test fun deleteSaves() = app("app-delete-saves", ready) { showDeleteSaves(manySaves, allButTheNewest(manySaves)) }
     @Test fun help() = app("app-help", ready) { showHelp() }
     @Test fun helpPhoneOnly() { GetUpdate.forced = true; try { app("app-help-phone", ready) { showHelp() } } finally { GetUpdate.forced = null } }
     @Test fun helpTopic() = app("app-help-topic", ready) { showHelp(); toast("My controller does nothing", "Open Settings, Controls and press its buttons. If they show up there, they work in the game too.") }

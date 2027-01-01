@@ -229,12 +229,13 @@ extern "C" fn aph_xform_inline_submit(_: u32) -> c_int {
 }
 #[unsafe(no_mangle)]
 extern "C" fn aph_xform_inline_wait(_: u32) {}
-/// igPm queue balance (crates/engine igpm.rs): no move, as with APH_IGPM_BALANCE=0 and as in
-/// recordings made before the hook. A recording made with balance on can differ in the queue
-/// a run went to.
+/// igPm's push on the timeline (crates/engine igpm.rs): none here. A recording made between
+/// 2026-12-04 and 2026-12-29 can differ in the queue a run went to, which the hook then chose.
 #[unsafe(no_mangle)]
 extern "C" fn acit_igpm_push(_: *mut c_void, _: u32) {}
 /// Poll pauses (crates/engine poll.rs): the guest's usleep.
+#[unsafe(no_mangle)]
+extern "C" fn aph_spin_pause() {}
 #[unsafe(no_mangle)]
 extern "C" fn aph_poll_pause(_: *mut c_void) -> c_int {
     0

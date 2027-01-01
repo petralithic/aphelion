@@ -19,6 +19,7 @@ pub mod level_map;
 pub mod pick;
 pub mod psarc;
 pub mod rsxhash;
+pub mod short_names;
 pub mod update;
 pub mod zip;
 

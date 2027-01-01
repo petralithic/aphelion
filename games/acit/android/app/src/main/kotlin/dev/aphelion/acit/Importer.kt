@@ -268,26 +268,27 @@ internal class Importer(c: Context, private val tree: Uri, private val fileMove:
     }
 
     /** The update folder in the pick: the one holding PARAM.SFO and USRDIR (the pick itself, or a
-     *  BCUS98124 folder up to two levels down, as the PS3 lays out /dev_hdd0/game/BCUS98124). */
-    private fun findUpdate(): Doc? {
+     *  folder named [id] up to two levels down, as the PS3 lays out /dev_hdd0/game/BCUS98124). */
+    private fun findUpdate(id: String): Doc? {
         val root = DocumentsContract.getTreeDocumentId(tree)
-        fun isUpdate(id: String) = children(id).let { c -> c.any { !isDir(it) && it.name == "PARAM.SFO" } && c.any { isDir(it) && it.name == "USRDIR" } }
-        if (isUpdate(root)) return Doc(root, "BCUS98124", DocumentsContract.Document.MIME_TYPE_DIR, 0)
+        fun isUpdate(at: String) = children(at).let { c -> c.any { !isDir(it) && it.name == "PARAM.SFO" } && c.any { isDir(it) && it.name == "USRDIR" } }
+        if (isUpdate(root)) return Doc(root, id, DocumentsContract.Document.MIME_TYPE_DIR, 0)
         for (d in children(root)) if (isDir(d)) {
-            if (d.name == "BCUS98124" && isUpdate(d.id)) return d
-            children(d.id).firstOrNull { isDir(it) && it.name == "BCUS98124" && isUpdate(it.id) }?.let { return it }
+            if (d.name == id && isUpdate(d.id)) return d
+            children(d.id).firstOrNull { isDir(it) && it.name == id && isUpdate(it.id) }?.let { return it }
         }
         return null
     }
 
     /**
-     * Copies the update 1.20 folder (PARAM.SFO and USRDIR) into [dest] (dev_hdd0/game/BCUS98124),
+     * Copies the update's folder (PARAM.SFO and USRDIR) into [dest] (dev_hdd0/game/<its title id>),
      * replacing an update there before only once the new copy is complete and checked. Returns
      * the bytes copied.
      */
     @Throws(IOException::class)
     fun copyUpdateInto(dest: File, p: Progress, updateId: String? = null): Long {
-        val u = updateId?.let { Doc(it, "BCUS98124", DocumentsContract.Document.MIME_TYPE_DIR, 0) } ?: findUpdate() ?: throw IOException("No update in the folder you picked. Pick the BCUS98124 folder " +
+        val id = dest.name
+        val u = updateId?.let { Doc(it, id, DocumentsContract.Document.MIME_TYPE_DIR, 0) } ?: findUpdate(id) ?: throw IOException("No update in the folder you picked. Pick the $id folder " +
             "your PS3 installed update 1.20 to (it holds PARAM.SFO and USRDIR).")
         p.update("Measuring the update...", 0, 0)
         val total = measure(u.id, p)

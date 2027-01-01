@@ -49,7 +49,7 @@ internal fun LauncherActivity.importGameFile(uri: Uri) {
     Thread {
         val message = try {
             val from = contentResolver.openInputStream(uri) ?: throw java.io.IOException("The file couldn't be opened.")
-            from.use { GameProgram.install(it, GameProgram.folder(filesDir), wanted) { dir -> GameProgram.bringUpdate(dir, store) } }
+            from.use { GameProgram.install(it, GameProgram.folder(filesDir, store.game), wanted, store.game) { dir -> GameProgram.bringUpdate(dir, store) } }
             null
         } catch (e: Exception) { e.message ?: e.toString() }
         ui.post {
@@ -114,7 +114,7 @@ internal fun LauncherActivity.commitStaged(staged: File, kind: String) {
 internal fun LauncherActivity.importedMessage(copied: Long, progress: CopyProgress): String {
     val levels = checkNewLevels(progress)
     val status = playStatus()
-    val version = FolderScan.versionLine(store.gameVersion(), store.updateInstalled())
+    val version = FolderScan.versionLine(store.gameVersion(), store.updateInstalled(), store.game)
     return "Imported " + Store.size(copied) + ".\n\n" + (if (version != null) version + "\n\n" else "") +
         FolderScan.stillNeeded(status, updateWay()) + levels + "\n" + gameExtras()
 }
@@ -139,7 +139,7 @@ internal fun LauncherActivity.gameExtras(): String {
 internal fun LauncherActivity.importIsoNow(uri: Uri, discKey: String?, progress: Importer.Progress): Long = openIso(uri).use { image ->
     if (discKey != null) image.setDiscKey(discKey)
     var copied = 0L
-    val staged = image.stage(store.base) { path, done, total ->
+    val staged = image.stage(store.game, store.base) { path, done, total ->
         copied = done
         progress.update(path, done, total)
         !cancel
@@ -164,7 +164,7 @@ internal fun LauncherActivity.importZipNow(uri: Uri, progress: Importer.Progress
         zip.stageUpdate(incoming, report)
         if (cancel) { Store.deleteTree(incoming); throw java.io.IOException("Import cancelled.") }
         Importer.installUpdate(incoming, dest)
-    } else commitStaged(zip.stage(store.base, report), "zip")
+    } else commitStaged(zip.stage(store.game, store.base, report), "zip")
     update to copied
 }
 
@@ -182,13 +182,13 @@ internal fun LauncherActivity.keyInZip(uri: Uri): String? = try {
 /** The game version an ISO holds ("01.00" on the disc), read without its key; null if unreadable. */
 internal fun LauncherActivity.isoVersion(uri: Uri): String? = try { openIso(uri).use { it.appVersion() } } catch (_: Exception) { null }
 
-internal fun LauncherActivity.ebootReady(): Boolean = store.eboot().isFile && EbootFile.isKnown(store.eboot())
+internal fun LauncherActivity.ebootReady(): Boolean = store.eboot().isFile && EbootFile.isKnown(store.eboot(), store.game)
 
 /** Adds an EBOOT.elf found in a picked folder. Null when it was added, else why not. */
 internal fun LauncherActivity.addEbootNow(uri: Uri): String? {
     val descriptor = contentResolver.openFileDescriptor(uri, "r") ?: return "could not be opened"
     EbootFile.stage(descriptor.detachFd(), store.privateEboot().parentFile!!).use { candidate ->
-        if (!candidate.known()) return "is not update 1.20's decrypted program (SHA-256 " + candidate.sha256.take(16) + "...)"
+        if (!candidate.known(store.game)) return "is not update 1.20's decrypted program (SHA-256 " + candidate.sha256.take(16) + "...)"
         candidate.install(store.privateEboot())
     }
     return null
@@ -245,7 +245,7 @@ internal fun LauncherActivity.runFolderImport(tree: Uri, replace: Step? = null) 
             notes.add(if (cancel) "Stopped. What was added before that is still here." else "Stopped: " + failure.message)
         }
         val version = store.gameVersion() ?: isoVersions.firstOrNull()
-        var message = FolderScan.report(done, notes, FolderScan.versionLine(version, store.updateInstalled()), playStatus(), updateWay())
+        var message = FolderScan.report(done, notes, FolderScan.versionLine(version, store.updateInstalled(), store.game), playStatus(), updateWay())
         if (gameAdded) message += "\n" + gameExtras() + if (cancel) "" else checkNewLevels(progress)
         then {
             /* An installed update that is still locked is opened too. When it isn't whole it is downloaded, so that asks about
@@ -363,7 +363,7 @@ internal fun LauncherActivity.runIso(uri: Uri, discKey: Uri?) {
             val message = importedMessage(importIsoNow(uri, discKey?.let { readKey(it) }, progress), progress)
             then { pendingIso = null; afterImport(message) }
         } catch (_: GameFiles.KeyRequired) {
-            val version = FolderScan.versionLine(isoVersion(uri), store.updateInstalled())
+            val version = FolderScan.versionLine(isoVersion(uri), store.updateInstalled(), store.game)
             then {
                 pendingIso = uri
                 showSetup()
@@ -407,7 +407,7 @@ internal fun LauncherActivity.importEboot(uri: Uri) {
                 busy = false
                 if (gone()) { candidate.close(); return@post }
                 pendingEboot = candidate
-                if (candidate.known()) installEboot(candidate)
+                if (candidate.known(store.game)) installEboot(candidate)
                 else {
                     discardEboot()
                     dialog("This isn't update 1.20's program", "It is a PS3 program, but not the one from update 1.20 of the USA disc. The disc's own is version 1.00 and doesn't work.",
@@ -426,7 +426,7 @@ internal fun LauncherActivity.installEboot(candidate: EbootFile.Candidate) {
     Thread {
         val message = try {
             candidate.install(store.privateEboot())
-            "The update's program is added. " + FolderScan.stillNeeded(playStatus(), updateWay())
+            (if (store.game.update == null) "The game's program is added. " else "The update's program is added. ") + FolderScan.stillNeeded(playStatus(), updateWay())
         } catch (e: Exception) { "Could not install EBOOT.elf: " + e.message }
         finally { candidate.close() }
         ui.post { pendingEboot = null; busy = false; if (!gone()) afterImport(message) }
@@ -466,14 +466,14 @@ internal fun LauncherActivity.afterImport(result: String?) {
     showSetup()
     val status = playStatus()
     val step = Store.nextStep(status)
-    if (GetUpdate.available && (step == Store.NextStep.ADD_UPDATE || step == Store.NextStep.ADD_EBOOT)) {
+    if (GetUpdate.available && store.game.update != null && (step == Store.NextStep.ADD_UPDATE || step == Store.NextStep.ADD_EBOOT)) {
         if (updateWay() == FolderScan.Way.COMING) toast("Set up", result)
         else dialog("Next: update 1.20", result, arrayOf("Get the update", "Later"), arrayOf(Runnable { getUpdate() }, null))
         return
     }
     when (step) {
         Store.NextStep.ADD_UPDATE -> dialog("Next: update 1.20", result, arrayOf("Choose folder", "Later"), arrayOf(Runnable { pickTree(REQ_GAME_UPDATE) }, null))
-        Store.NextStep.ADD_EBOOT -> dialog("Next: the update's program", result, arrayOf("Choose EBOOT.elf", "Later"), arrayOf(Runnable { pickEboot() }, null))
+        Store.NextStep.ADD_EBOOT -> dialog(if (store.game.update == null) "Next: the game's program" else "Next: the update's program", result, arrayOf("Choose EBOOT.elf", "Later"), arrayOf(Runnable { pickEboot() }, null))
         Store.NextStep.ADD_FILE -> dialog("Next: your game file", result, arrayOf("Choose file", "Later"), arrayOf(Runnable { pickGameFile() }, null))
         Store.NextStep.NONE -> if (status == "ok") dialog("Ready to play", result, arrayOf("Play", "Later"), arrayOf(Runnable { showHome(); play() }, Runnable { showHome() }))
             else toast("Set up", result)

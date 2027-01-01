@@ -91,7 +91,7 @@ pub fn update(package: &Path, keys: &str, into: &Path, tick: &mut Tick<'_>) -> R
     File::open(package)?
         .take(LARGEST_PACKAGE + 1)
         .read_to_end(&mut file)?;
-    if sha256(&file) != crate::download::UPDATE_120.sha256 {
+    if sha256(&file) != crate::download::UPDATE_120_SHA256 {
         return Err(Error::WrongFile);
     }
     let mut progress = Progress {

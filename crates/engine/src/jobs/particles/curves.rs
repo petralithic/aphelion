@@ -2,6 +2,7 @@
 //! emitter by two points of its own. The programs bend them, so a curve is only constants and how
 //! many corners to draw.
 
+use crate::jobs::simd::map;
 use perihelion_runtime::spu::ls::Ls;
 
 use super::commands::Commands;
@@ -75,8 +76,8 @@ fn beside<L: Lanes>(
     by: [u32; 2],
 ) -> ([u32; 2], [W; 4]) {
     let way = L::v(way);
-    let widths = by.map(|by| o.fm(L::dup(width), L::dup(by)));
-    let [first, last] = widths.map(|w| {
+    let widths = map!(by, |by| o.fm(L::dup(width), L::dup(by)));
+    let [first, last] = map!(widths, |w| {
         let twice = words::<L>(o.fm(w, L::dup(0x4000_0000)))[0];
         L::dup(twice & !SIGN)
     });
@@ -85,7 +86,10 @@ fn beside<L: Lanes>(
     let third = o.fma(more, L::dup(TWO_THIRDS), first);
     let [a, b, c, d] = curve.map(L::v);
     let other =
-        [(a, first), (b, second), (c, third), (d, last)].map(|(p, w)| words::<L>(o.fma(way, w, p)));
+        map!(
+            [(a, first), (b, second), (c, third), (d, last)],
+            |(p, w)| words::<L>(o.fma(way, w, p))
+        );
     (widths.map(|w| words::<L>(w)[0]), other)
 }
 
@@ -93,7 +97,7 @@ fn beside<L: Lanes>(
 #[inline(always)]
 fn lights<L: Lanes>(o: &mut L, colour: W, glow: u32, by: [W; 2]) -> [W; 2] {
     let colour = o.fm(L::v(colour), L::v([glow, glow, glow, ONE]));
-    by.map(|by| words::<L>(o.fm(colour, L::v(by))))
+    map!(by, |by| words::<L>(o.fm(colour, L::v(by))))
 }
 
 /// What the views have in common, set for each of them.

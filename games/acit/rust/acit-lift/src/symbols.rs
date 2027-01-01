@@ -23,8 +23,15 @@ pub enum Target {
 
 pub const TARGETS: [Target; 3] = [Target::Android, Target::Linux, Target::Windows];
 
-/// Defined by the C generated from the player's own game, which no repository has.
-const GENERATED: [&str; 2] = ["acit_register_elf_overlays", "acit_register_extra_overlays"];
+/// Defined by C written during the build, which no repository has: from the player's own game,
+/// another game's boot file, and the firmware import table (Perihelion's `hle_nids`).
+const GENERATED: [&str; 5] = [
+    "acit_register_elf_overlays",
+    "acit_register_extra_overlays",
+    "aph_game_boot",
+    "ppu_hle_register_all",
+    "ppu_recomp_register",
+];
 
 /// Names that belong to the runtime or the game. Anything else (SDL, the C library, the system)
 /// is some library's, which this doesn't know.
@@ -430,6 +437,8 @@ fn rust_symbol(head: &str) -> Option<&str> {
     w.find(|w| *w != "mut")
 }
 
+/// Every word given to a macro of this file that defines `no_mangle` functions by a name it is
+/// given counts as defined.
 fn scan_rust(src: &str, file: &str, t: Target, names: &mut Names) {
     let text = plain(src, true);
     let mut head = String::new();
@@ -437,7 +446,15 @@ fn scan_rust(src: &str, file: &str, t: Target, names: &mut Names) {
     let mut open: Vec<(bool, bool)> = Vec::new();
     let mut whole_file = true;
     let mut square = 0;
+    // The macro being defined, those that define functions, and the call of one being read, each
+    // with the number of braces around it.
+    let mut defining: Option<(usize, String)> = None;
+    let mut makers = HashSet::new();
+    let mut call: Option<(usize, String)> = None;
     for c in text.chars() {
+        if let Some((_, given)) = &mut call {
+            given.push(c);
+        }
         square += i32::from(c == '[') - i32::from(c == ']');
         let here = whole_file && open.iter().all(|o| o.0);
         let in_extern = open.last().is_some_and(|o| o.1);
@@ -456,13 +473,31 @@ fn scan_rust(src: &str, file: &str, t: Target, names: &mut Names) {
                 } else if ok && (head.contains("no_mangle") || head.contains("export_name")) {
                     names.defined.extend(rust_symbol(&head).map(str::to_owned));
                 }
+                if let Some((_, name)) = &defining
+                    && head.contains("no_mangle")
+                    && head.contains("fn $")
+                {
+                    makers.insert(name.clone());
+                }
                 if c == '{' {
+                    if let Some((name, given)) = head.trim_end().rsplit_once('!') {
+                        let name = words(name).last().unwrap_or("");
+                        if name == "macro_rules" {
+                            defining = Some((open.len(), given.trim().to_owned()));
+                        } else if ok && makers.contains(name) {
+                            call = Some((open.len(), String::new()));
+                        }
+                    }
                     open.push((ok, is_extern_block));
                 }
                 head.clear();
             }
             '}' => {
                 open.pop();
+                defining = defining.filter(|(at, _)| open.len() > *at);
+                if let Some((_, given)) = call.take_if(|(at, _)| open.len() <= *at) {
+                    names.defined.extend(words(&given).map(str::to_owned));
+                }
                 head.clear();
             }
             _ => head.push(c),
@@ -543,10 +578,10 @@ pub fn missing(rust: &[PathBuf], c: &[PathBuf], t: Target) -> Result<Vec<String>
 }
 
 /// Every target's [`missing`] names for the game: the engine and its crates against the runtime
-/// in `perihelion`, with this repository's Android patch on it for Android.
+/// in `perihelion`.
 ///
 /// # Errors
-/// A source file that can't be read, or a patch that doesn't apply.
+/// A source file that can't be read.
 pub fn game_problems(root: &Path, perihelion: &Path) -> Result<Vec<String>> {
     let crates = root.join("../../crates");
     let mut rust: Vec<PathBuf> = ["companion", "engine", "mouse", "profiler", "touch"]
@@ -554,78 +589,20 @@ pub fn game_problems(root: &Path, perihelion: &Path) -> Result<Vec<String>> {
         .map(|c| crates.join(c).join("src"))
         .collect();
     rust.push(perihelion.join("crates/runtime/src"));
-    let c_of = |runtime: &Path| {
-        let mut v = ["include", "libs", "runtime"]
-            .map(|d| runtime.join(d))
-            .to_vec();
-        v.push(root.join("game"));
-        v
-    };
     let runtime = perihelion.join("ps3recomp");
-    let patched = std::env::temp_dir().join(format!("aph-symbols-{}", std::process::id()));
+    let mut c = ["include", "libs", "runtime"]
+        .map(|d| runtime.join(d))
+        .to_vec();
+    c.push(root.join("game"));
     let mut problems = Vec::new();
     for t in TARGETS {
-        let found = if t == Target::Android {
-            let r = patched_copy(
-                &runtime,
-                &patched,
-                &root.join("patches/ps3recomp-android.patch"),
-            )
-            .and_then(|()| missing(&rust, &c_of(&patched), t));
-            let _ = fs::remove_dir_all(&patched);
-            r?
-        } else {
-            missing(&rust, &c_of(&runtime), t)?
-        };
         problems.extend(
-            found
+            missing(&rust, &c, t)?
                 .into_iter()
                 .map(|n| format!("{t:?}: nothing defines {n}: that build would fail at its link")),
         );
     }
     Ok(problems)
-}
-
-/// `runtime`'s C sources at `to`, with `patch` applied.
-fn patched_copy(runtime: &Path, to: &Path, patch: &Path) -> Result<()> {
-    fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
-        fs::create_dir_all(to)?;
-        for e in fs::read_dir(from)?.flatten() {
-            let (p, dest) = (e.path(), to.join(e.file_name()));
-            if p.is_dir() {
-                copy(&p, &dest)?;
-            } else {
-                fs::copy(&p, &dest)?;
-            }
-        }
-        Ok(())
-    }
-    fs::create_dir_all(to).map_err(|e| e.to_string())?;
-    for d in ["include", "libs", "runtime"] {
-        copy(&runtime.join(d), &to.join(d)).map_err(|e| format!("{d}: {e}"))?;
-    }
-    if runtime.join("CMakeLists.txt").is_file() {
-        fs::copy(runtime.join("CMakeLists.txt"), to.join("CMakeLists.txt"))
-            .map_err(|e| e.to_string())?;
-    }
-    // Not `canonicalize`: on Windows that gives a `\\?\` path, which git cannot open.
-    let patch = std::path::absolute(patch).map_err(|e| format!("{}: {e}", patch.display()))?;
-    let out = std::process::Command::new("git")
-        .args(["apply", "--whitespace=nowarn"])
-        .arg(&patch)
-        .current_dir(to)
-        // Not a part of any repository above the temporary folder.
-        .env("GIT_CEILING_DIRECTORIES", std::env::temp_dir())
-        .output()
-        .map_err(|e| format!("git: {e}"))?;
-    if out.status.success() {
-        Ok(())
-    } else {
-        Err(format!(
-            "ps3recomp-android.patch: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        ))
-    }
 }
 
 #[cfg(test)]
@@ -690,6 +667,20 @@ mod tests {
         let c = "#if defined(_WIN32) && !defined(X)\nvoid sys_a(void) {}\n#elif defined(__linux__)\nint other;\n#endif\nvoid (*g_hook)(int) = 0;\nextern int g_x;\n";
         assert_eq!(lacks(rust, c, Target::Windows), ["_Z5aph_bv", "g_x"]);
         assert_eq!(lacks(rust, c, Target::Linux), ["_Z5aph_bv", "g_x", "sys_a"]);
+    }
+
+    #[test]
+    fn a_macro_defines_the_functions_it_is_given() {
+        let need = "extern \"C\" { fn vm_a(); fn vm_b(); }\n";
+        let make = "macro_rules! make {\n ($($n:ident)*) => {$(\n #[unsafe(no_mangle)]\n pub extern \"C\" fn $n() {}\n )*};\n}\n";
+        let all = format!("{need}{make}make! {{ vm_a vm_b }}");
+        assert!(lacks(&all, "", Target::Linux).is_empty());
+        let one = format!("{need}{make}make! {{ vm_a }}");
+        assert_eq!(lacks(&one, "", Target::Linux), ["vm_b"]);
+        let hidden = all.replace("#[unsafe(no_mangle)]", "");
+        assert_eq!(lacks(&hidden, "", Target::Linux), ["vm_a", "vm_b"]);
+        let elsewhere = all.replace("make! {", "#[cfg(windows)]\nmake! {");
+        assert_eq!(lacks(&elsewhere, "", Target::Linux), ["vm_a", "vm_b"]);
     }
 
     #[test]

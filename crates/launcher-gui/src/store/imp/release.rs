@@ -3,7 +3,7 @@
 //! touched; the saves are backed up first.
 
 use super::read_bytes;
-use crate::profile::{GAME_EXE, LAUNCHER_FILE, NEXUS_EXE};
+use crate::profile::{GAME_EXE, LAUNCHER_FILE, OLD_NEXUS_EXE};
 use crate::store::{ReleaseInfo, Store};
 use crate::util::{
     Progress, delete_tree, format_size, lower, name_of, read_text, sha256_file, trim, u8p,
@@ -445,6 +445,22 @@ impl Store {
         }
     }
 
+    /// Another launcher is putting an update in place, a matter of a moment: its files are whole
+    /// when this returns.
+    pub fn wait_for_install(&self) {
+        let aside = self.root.join(".update").join("old");
+        let fresh = || {
+            let made = fs::metadata(&aside).and_then(|m| m.modified());
+            made.is_ok_and(|t| t.elapsed().is_ok_and(|e| e < Duration::from_mins(1)))
+        };
+        for _ in 0..100 {
+            if !fresh() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
     pub fn clean_update_leftovers(&self) {
         delete_tree(&self.root.join(".update"));
         // The launcher this one replaced: it may still be on its way out.
@@ -652,7 +668,7 @@ impl Store {
         let new_nexus = version_dirs(&fresh.join("nexus").join("builds"));
         let top_nexus = new_nexus.iter().map(|b| b.0).max().unwrap_or(0);
         for (_, b) in &new_nexus {
-            if !looks_like_program(&b.join(NEXUS_EXE)) {
+            if !looks_like_program(&b.join(OLD_NEXUS_EXE)) {
                 return stop(format!(
                     "The release's Into the Nexus build {} has no game program. Nothing was changed.",
                     name_of(b)
@@ -811,7 +827,9 @@ impl Store {
                 .unwrap_or(0);
             let mut has_newest = BTreeSet::new();
             for b in &installed {
-                let mut keep = b.version == top_build || b.version == before;
+                let mut keep = b.version == top_build
+                    || b.version == before
+                    || crate::build_step::local(b).is_some();
                 for disc in self.prof.discs {
                     if b.dir.join(disc.exe).exists() && has_newest.insert((disc.id, b.update120)) {
                         keep = true;
@@ -826,7 +844,7 @@ impl Store {
             // Into the Nexus: Play starts its newest build; the one before stays.
             let nb: Vec<_> = version_dirs(&nexus_builds)
                 .into_iter()
-                .filter(|(_, d)| name_of(d).starts_with('v') && d.join(NEXUS_EXE).exists())
+                .filter(|(_, d)| name_of(d).starts_with('v') && d.join(OLD_NEXUS_EXE).exists())
                 .collect();
             let before = nb
                 .iter()

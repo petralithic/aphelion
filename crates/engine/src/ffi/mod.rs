@@ -9,37 +9,56 @@
 //! constant job, `APH_NATIVE_COLLIDE` the broad-phase collision job's static query,
 //! `APH_NATIVE_MATS` the render-matrix job. Unset, a kernel runs in Rust. `APH_NATIVE_TIE=0` runs tie render's list and filter loops as the lifted SPU code (Rust unless set to 0).
 
+#[cfg(feature = "game-acit")]
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::io::Write;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::sync::OnceLock;
+#[cfg(feature = "game-acit")]
+use std::sync::atomic::AtomicU32;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
+#[cfg(feature = "game-acit")]
 use perihelion_runtime::spu::float::Fpu;
-use perihelion_runtime::spu::ls::{LS_SIZE, Ls, Mfc, cmd};
+#[cfg(feature = "game-acit")]
+use perihelion_runtime::spu::ls::{LS_SIZE, Ls, Mfc, View, cmd};
 
+#[cfg(feature = "game-acit")]
 use perihelion_runtime::spu::private::ch::{RD_ATOMIC_STAT, RD_EVENT_STAT, WR_EVENT_ACK};
 
+#[cfg(feature = "game-acit")]
 use crate::jobs::fields::{GETLLAR, LockMfc, PUTLLC};
+#[cfg(feature = "game-acit")]
+use crate::jobs::sound::{reverb, synth};
+#[cfg(feature = "game-acit")]
 use crate::jobs::{
-    self, GUARD, broad_cmd, broad_static, caustics, moby_bounds, moby_prerender, narrow_cmd,
-    record_sort, render_mats, tie_render, vtx_job, wavy_mesh, xform_consts,
+    self, Dead, GUARD, broad_cmd, broad_static, caustics, cloth, dust, effects, groups, joints,
+    moby_bounds, moby_prerender, narrow_cmd, record_sort, render_mats, sea, shapes, skeleton,
+    tie_render, vtx_job, walkers, wavy_mesh, xform_consts,
 };
 
+#[cfg(feature = "game-acit")]
 use crate::bridge::{
-    aph_ppu_put, aph_put_hook_chain, aph_put_hook_prev, aph_spu_dma, aph_spu_rdch,
-    aph_spu_wait_all, aph_spu_wrch, aph_vm_read, aph_vm_read32,
+    aph_ppu_put, aph_spu_dma, aph_spu_rdch, aph_spu_view, aph_spu_wait_all, aph_spu_wrch,
+    aph_vm_read, aph_vm_read32, aph_xfer_hook_chain, aph_xfer_hook_prev,
 };
 
+#[cfg(feature = "game-acit")]
+mod igpm;
+#[cfg(feature = "game-acit")]
 mod inline;
+#[cfg(feature = "game-acit")]
 mod kernels;
+mod nexus;
 mod ppu;
 pub(crate) use ppu::aph_ppu_straight;
-#[cfg(test)]
+#[cfg(all(test, feature = "game-acit"))]
 mod tests;
 pub(crate) mod ui;
+#[cfg(feature = "game-acit")]
 pub(crate) use ui::aph_fps_cap_game;
-pub use ui::start_cap;
 
+#[cfg(feature = "game-acit")]
 use inline::*;
+#[cfg(feature = "game-acit")]
 pub use kernels::*;

@@ -2,24 +2,16 @@
 //!
 //! `android-build setup [--root DIR] [--reset]` fetches the pinned sources the Android build
 //! needs into tools/: the runtime as tools/perihelion-android (Perihelion at perihelion.rev, the
-//! desktop runtime's pin, with patches/ps3recomp-android.patch on its ps3recomp/, so
-//! tools/perihelion stays the desktop runtime),
+//! desktop runtime's pin, in a checkout of its own),
 //! SDL3 with patches/sdl3-android.patch, sdl2-compat (the SDL2 API the runtime calls, on SDL3)
 //! with patches/sdl2-compat-android.patch, Vulkan-Headers, glslang and zlib. Safe to run again: a
 //! changed patch is put in afresh. Edits of your own in those two checkouts stop it; --reset
 //! throws them away.
 //!
-//! `android-build patch [--root DIR]` writes patches/ps3recomp-android.patch again from
-//! tools/perihelion-android/ps3recomp: everything there that differs from the pin.
-//! Then setup knows the new patch as its own.
-//!
-//! `android-build check [--root DIR] [--rev REV]` says whether perihelion.rev holds a commit,
-//! the perihelion-runtime revs in crates/engine and crates/lifted-replay equal it, and
-//! patches/ps3recomp-android.patch still applies to it, without the NDK, a checkout or a build: a pin bump that
-//! moves code the patch touches fails here instead of an hour into an Android build. It reads
-//! the pinned tree from any Perihelion clone under tools/, else fetches that one commit into
-//! tools/perihelion-check. With --rev the three files are read from that commit, not the
-//! disk. The pre-push hook runs it on the pushed commit when a push changes any of them.
+//! `android-build check [--root DIR] [--rev REV]` says whether perihelion.rev holds a commit and
+//! the perihelion-runtime revs in crates/engine and crates/lifted-replay equal it. With --rev the
+//! files are read from that commit, not the disk. The pre-push hook runs it on the pushed commit
+//! when a push changes any of them.
 //!
 //! `android-build configure [options]` runs only the native CMake configure (no hook check, a
 //! tree of its own under --state), so a toolchain, SDL or CMake problem shows in seconds
@@ -76,9 +68,6 @@ const RUNTIME_REPO: &str = "petralithic/perihelion";
 /// The launcher's own libraries in the APK.
 const FILES_LIB: &str = "libaphelion_files.so";
 const UPDATE_LIB: &str = "libaphelion_update.so";
-/// The runtime's folder in the Perihelion checkout; the Android patch's paths are relative to it.
-const RUNTIME_SUBDIR: &str = "ps3recomp";
-const ANDROID_PATCH: &str = "patches/ps3recomp-android.patch";
 /// The update 1.20 lift's tree under games/acit (the only version Aphelion plays).
 const PROFILE_DIR: &str = "out/BCUS98124-1.20";
 /// Each pinned checkout's own patch.
@@ -95,7 +84,7 @@ const PINS: &[(&str, &str, &str)] = &[
     (
         "glslang-src",
         "KhronosGroup/glslang",
-        "2fbed5e1fb43a1c480fe020e3bb686a31010989a",
+        "e1b562a8bed273a02f30b59b66a5d499793cede5",
     ),
     (
         "zlib",
@@ -180,17 +169,6 @@ const CARGO_PINS: &[&str] = &[
     "../../crates/lifted-replay/Cargo.toml",
 ];
 
-/// A scratch file in `repo`'s Git directory (worktrees included), one per process.
-fn git_scratch(repo: &Path, name: &str) -> Result<PathBuf> {
-    let p = output(git(repo).args([
-        "rev-parse",
-        "--path-format=absolute",
-        "--git-path",
-        &format!("{name}-{}", std::process::id()),
-    ]))?;
-    Ok(PathBuf::from(p.trim()))
-}
-
 /// How `check` failed: the files disagree (exit 1), or it couldn't find out (exit 3).
 enum CheckFail {
     Mismatch(String),
@@ -235,9 +213,8 @@ fn pin(root: &Path, dir: &str, repo: &str, commit: &str, reset: bool) -> Result<
     Ok(path)
 }
 
-/// Puts `patches` (in order) on the pinned checkout `dir` (into its folder `sub` when given),
-/// unless they are on it already.
-fn patch(root: &Path, dir: &Path, sub: Option<&str>, patches: &[&str], reset: bool) -> Result<()> {
+/// Puts `patches` (in order, or none) on the pinned checkout `dir`, unless they are on it already.
+fn patch(root: &Path, dir: &Path, patches: &[&str], reset: bool) -> Result<()> {
     let mut h = Sha256::new();
     for p in patches {
         h.update(fs::read(root.join(p)).map_err(|e| format!("{p}: {e}"))?);
@@ -264,58 +241,10 @@ fn patch(root: &Path, dir: &Path, sub: Option<&str>, patches: &[&str], reset: bo
     for p in patches {
         let mut c = git(dir);
         c.arg("apply").arg("--whitespace=nowarn");
-        if let Some(sub) = sub {
-            c.arg(format!("--directory={sub}"));
-        }
         run(c.arg(root.join(p)))?;
         println!("{}: {p} applied", dir.display());
     }
     fs::write(&stamp, format!("{want}\n")).map_err(|e| format!("{}: {e}", stamp.display()))?;
-    Ok(())
-}
-
-/// patches/ps3recomp-android.patch from tools/perihelion-android: its ps3recomp/ against the pin
-/// (which already holds the desktop runtime), through a scratch index so the checkout is left
-/// alone. Paths are relative to ps3recomp/, as setup applies them.
-fn write_patch(root: &Path) -> Result<()> {
-    let dir = root.join("tools/perihelion-android");
-    let index = git_scratch(&dir, "acit-android-index")?;
-    let with_index = |args: &[&str]| -> Command {
-        let mut c = git(&dir);
-        c.env("GIT_INDEX_FILE", &index).args(args);
-        c
-    };
-    let _ = fs::remove_file(&index);
-    run(&mut with_index(&["read-tree", "HEAD"]))?;
-    // New files of the overlay, so the diff shows them (the stamp is setup's, not the runtime's).
-    run(&mut with_index(&["add", "-A", "-N", "--", RUNTIME_SUBDIR]))?;
-    let relative = format!("--relative={RUNTIME_SUBDIR}");
-    let diff = output(&mut with_index(&[
-        "diff",
-        "--binary",
-        &relative,
-        "--",
-        RUNTIME_SUBDIR,
-    ]));
-    let _ = fs::remove_file(&index);
-    let diff = diff?;
-    let out = root.join(ANDROID_PATCH);
-    // An empty diff over a non-empty patch means the checkout lost the Android changes
-    // (a setup whose patch did not apply leaves the plain pin): writing it would throw the
-    // whole patch away.
-    if diff.trim().is_empty() && fs::metadata(&out).is_ok_and(|m| m.len() > 0) {
-        return Err(format!(
-            "tools/perihelion-android has no Android changes, so {ANDROID_PATCH} would be emptied: \
-             fix the checkout (setup --reset, then the edits) first"
-        ));
-    }
-    fs::write(&out, &diff).map_err(|e| format!("{}: {e}", out.display()))?;
-    // The checkout now matches the new patch: record it, so setup leaves it as it is.
-    let mut h = Sha256::new();
-    h.update(fs::read(root.join(ANDROID_PATCH)).map_err(|e| format!("{ANDROID_PATCH}: {e}"))?);
-    fs::write(dir.join(STAMP), format!("{}\n", hex(&h.finalize())))
-        .map_err(|e| format!("stamp: {e}"))?;
-    println!("{}: {} lines", out.display(), diff.lines().count());
     Ok(())
 }
 
@@ -341,8 +270,8 @@ fn tree_file(root: &Path, rev: Option<&str>, rel: &str) -> Result<Vec<u8>> {
     }
 }
 
-/// `check`: perihelion.rev holds a commit, the crates' perihelion-runtime revs equal it, and the
-/// Android patch applies to it. With `rev`, all three are read from that commit, not the disk.
+/// `check`: perihelion.rev holds a commit, and the crates' perihelion-runtime revs equal it. With
+/// `rev`, they are read from that commit, not the disk.
 fn check(root: &Path, rev: Option<&str>) -> std::result::Result<(), CheckFail> {
     let text = tree_file(root, rev, "perihelion.rev").map_err(CheckFail::Mismatch)?;
     let commit = pin_text(&String::from_utf8_lossy(&text)).map_err(CheckFail::Mismatch)?;
@@ -360,81 +289,7 @@ fn check(root: &Path, rev: Option<&str>) -> std::result::Result<(), CheckFail> {
             }
         }
     }
-    let patch = tree_file(root, rev, ANDROID_PATCH).map_err(CheckFail::Env)?;
-    check_patch(root, &commit, &patch)
-}
-
-/// The Android patch against the pin, applied to a scratch index of the pinned runtime tree
-/// (`git apply --cached --check`), so no working tree is touched.
-fn check_patch(root: &Path, commit: &str, patch: &[u8]) -> std::result::Result<(), CheckFail> {
-    let commit = commit.to_string();
-    let has = |dir: &Path| {
-        git(dir)
-            .args(["cat-file", "-e", &format!("{commit}^{{commit}}")])
-            .output()
-            .is_ok_and(|o| o.status.success())
-    };
-    let clones = ["perihelion", "perihelion-android", "perihelion-check"]
-        .map(|d| root.join("tools").join(d));
-    let find_repo = || -> Result<PathBuf> {
-        if let Some(d) = clones.iter().find(|d| d.join(".git").exists() && has(d)) {
-            return Ok(d.clone());
-        }
-        // A bare clone of its own, holding only the pinned commits it was asked for.
-        let dir = root.join("tools/perihelion-check");
-        if !dir.join(".git").exists() {
-            fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-            run(git(&dir).args(["init", "-q"]))?;
-            run(git(&dir).args([
-                "remote",
-                "add",
-                "origin",
-                &format!("https://github.com/{RUNTIME_REPO}"),
-            ]))?;
-        }
-        run(git(&dir).args(["fetch", "-q", "--depth", "1", "origin", &commit]))?;
-        Ok(dir)
-    };
-    let repo = find_repo().map_err(CheckFail::Env)?;
-    let index = git_scratch(&repo, "acit-check-index").map_err(CheckFail::Env)?;
-    let patch_file = git_scratch(&repo, "acit-check-patch").map_err(CheckFail::Env)?;
-    let with_index = |args: &[&str]| -> Command {
-        let mut c = git(&repo);
-        c.env("GIT_INDEX_FILE", &index).args(args);
-        c
-    };
-    let _ = fs::remove_file(&index);
-    let tree = format!("{commit}:{RUNTIME_SUBDIR}");
-    let r = run(&mut with_index(&["read-tree", &tree]))
-        .and_then(|()| {
-            fs::write(&patch_file, patch).map_err(|e| format!("{}: {e}", patch_file.display()))
-        })
-        .map_err(CheckFail::Env)
-        .and_then(|()| {
-            let p = patch_file
-                .to_str()
-                .ok_or(CheckFail::Env("scratch path is not UTF-8".into()))?;
-            output(&mut with_index(&[
-                "apply",
-                "--cached",
-                "--check",
-                "--whitespace=nowarn",
-                p,
-            ]))
-            .map(drop)
-            .map_err(|e| {
-                CheckFail::Mismatch(format!(
-                    "{ANDROID_PATCH} does not apply to Perihelion {}: {e}\n\
-                         Move it with `android-build setup --reset`, fix tools/perihelion-android, \
-                         then `android-build patch`.",
-                    &commit[..12]
-                ))
-            })
-        });
-    let _ = fs::remove_file(&index);
-    let _ = fs::remove_file(&patch_file);
-    r?;
-    println!("{ANDROID_PATCH} applies to Perihelion {}", &commit[..12]);
+    println!("Perihelion {} everywhere", &commit[..12]);
     Ok(())
 }
 
@@ -446,17 +301,11 @@ fn setup(root: &Path, reset: bool) -> Result<()> {
         &runtime_pin(root)?,
         reset,
     )?;
-    patch(
-        root,
-        &runtime,
-        Some(RUNTIME_SUBDIR),
-        &[ANDROID_PATCH],
-        reset,
-    )?;
+    patch(root, &runtime, &[], reset)?;
     for (dir, repo, commit) in PINS {
         let path = pin(root, dir, repo, commit, reset)?;
         if let Some((_, p)) = PIN_PATCHES.iter().find(|(d, _)| d == dir) {
-            patch(root, &path, None, &[*p], reset)?;
+            patch(root, &path, &[*p], reset)?;
         }
     }
     println!("Ready: lift with acit-lift's pipeline, then android-build build.");
@@ -890,66 +739,6 @@ fn compile_one_lifted(native: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Every runtime C/C++ file the Android patch touches, through the compiler with the build's
-/// flags (`-fsyntax-only`), after `configure`: the patch can apply and still not compile against
-/// a new pin (Perihelion 7ebe0e7b's backend slot asserts against the patch's `set_half_rate`),
-/// which `check` can't see and the release build finds 20 minutes in.
-fn compile_patched_runtime(native: &Path, patch: &Path) -> Result<()> {
-    let patch = fs::read_to_string(patch).map_err(|e| format!("{}: {e}", patch.display()))?;
-    let out = Command::new("ninja")
-        .arg("-C")
-        .arg(native)
-        .args(["-t", "commands", "acit"])
-        .output()
-        .map_err(|e| format!("ninja: {e}"))?;
-    if !out.status.success() {
-        return Err(format!(
-            "ninja -C {} -t commands acit: {}",
-            native.display(),
-            String::from_utf8_lossy(&out.stderr).trim()
-        ));
-    }
-    let commands = String::from_utf8_lossy(&out.stdout);
-    let started = std::time::Instant::now();
-    let mut n = 0;
-    for file in patched_sources(&patch) {
-        // Not every patched file is built on Android (a Windows-only one, say).
-        let Some(cmd) = compile_of(&commands, file) else {
-            continue;
-        };
-        run(Command::new("sh")
-            .arg("-c")
-            .arg(format!("{cmd} -fsyntax-only -w"))
-            .current_dir(native))
-        .map_err(|e| format!("{file}, as patched, does not compile for Android: {e}"))?;
-        n += 1;
-    }
-    println!(
-        "The {n} runtime files the Android patch touches compile ({:.1} s).",
-        started.elapsed().as_secs_f64()
-    );
-    Ok(())
-}
-
-/// The C and C++ files a patch touches (`diff --git a/<path> b/<path>`).
-fn patched_sources(patch: &str) -> Vec<&str> {
-    patch
-        .lines()
-        .filter_map(|l| l.strip_prefix("diff --git a/"))
-        .filter_map(|l| l.split(' ').next())
-        .filter(|p| p.ends_with(".c") || p.ends_with(".cpp"))
-        .collect()
-}
-
-/// The compile command for the runtime file `file` (relative to the runtime folder) in
-/// `ninja -t commands` output.
-fn compile_of<'a>(commands: &'a str, file: &str) -> Option<&'a str> {
-    let tail = format!("/{RUNTIME_SUBDIR}/{file}");
-    commands
-        .lines()
-        .find(|l| l.contains(" -c ") && l.split_whitespace().any(|w| w.ends_with(&tail)))
-}
-
 /// The compile command of the first lifted PPU file in `ninja -t commands` output.
 fn lifted_compile(commands: &str) -> Option<&str> {
     commands
@@ -1058,7 +847,6 @@ fn build(o: &Opts) -> Result<()> {
             cfg.arg("-DAPH_CHECK_HOOKS=OFF");
             run(&mut cfg)?;
             compile_one_lifted(&native)?;
-            compile_patched_runtime(&native, &root.join(ANDROID_PATCH))?;
             println!(
                 "Native configure works ({}); lift, then android-build build.",
                 native.display()
@@ -1312,7 +1100,7 @@ fn parse(args: &[String]) -> std::result::Result<(String, Opts), String> {
     let cmd = it
         .next()
         .cloned()
-        .ok_or("usage: android-build setup|patch|check|configure|build [options]")?;
+        .ok_or("usage: android-build setup|check|configure|build [options]")?;
     while let Some(a) = it.next() {
         let mut val = || it.next().cloned().ok_or(format!("{a} needs a value"));
         match a.as_str() {
@@ -1362,7 +1150,6 @@ fn main() -> ExitCode {
     };
     let r = match cmd.as_str() {
         "setup" => setup(&o.root, o.reset),
-        "patch" => write_patch(&o.root),
         "check" => {
             return match check(&o.root, o.rev.as_deref()) {
                 Ok(()) => ExitCode::SUCCESS,
@@ -1382,7 +1169,7 @@ fn main() -> ExitCode {
             ..o
         }),
         _ => {
-            eprintln!("android-build: unknown command {cmd} (setup, patch, check or build)");
+            eprintln!("android-build: unknown command {cmd} (setup, check, configure or build)");
             return ExitCode::from(2);
         }
     };
@@ -1397,34 +1184,6 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn patched_sources_are_the_c_and_cpp_files() {
-        let patch = "diff --git a/CMakeLists.txt b/CMakeLists.txt\n--- a/x\n\
-                     diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c\n\
-                     diff --git a/libs/video/rsx_draw_engine.h b/libs/video/rsx_draw_engine.h\n\
-                     diff --git a/runtime/ppu/ppu_fs.cpp b/runtime/ppu/ppu_fs.cpp\n";
-        assert_eq!(
-            super::patched_sources(patch),
-            ["libs/video/rsx_draw_engine.c", "runtime/ppu/ppu_fs.cpp"]
-        );
-    }
-
-    #[test]
-    fn compile_of_finds_the_runtime_file_only() {
-        let commands = "clang -o a.o -c /w/tools/perihelion-android/ps3recomp/libs/video/rsx_draw_engine.c\n\
-                        clang -o b.o -c /w/game/rsx_draw_engine.c\n";
-        assert_eq!(
-            super::compile_of(commands, "libs/video/rsx_draw_engine.c"),
-            Some(
-                "clang -o a.o -c /w/tools/perihelion-android/ps3recomp/libs/video/rsx_draw_engine.c"
-            )
-        );
-        assert_eq!(
-            super::compile_of(commands, "libs/video/rsx_vulkan_backend.c"),
-            None
-        );
-    }
-
     use super::*;
 
     const C: &str = "f5d878f44c7dcfe932995ccc585daaadbe93b517";

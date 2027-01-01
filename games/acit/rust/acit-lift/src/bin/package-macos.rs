@@ -24,10 +24,11 @@
 //!                       runtime) go under source/games/acit/tools
 //! ```
 //!
-//! `package-macos --root GAMES_ACIT [--out DIR] [--no-zip] [--android-ndk NDK]`. MACOS_LIB_PREFIX: take the SDK
+//! `package-macos --root GAMES_ACIT [--out DIR] [--no-zip] [--android-ndk NDK] [--reset-tools]`. MACOS_LIB_PREFIX: take the SDK
 //! from that prefix (`setup macos-libs`, built for MACOS_MIN) instead of Homebrew.
 //! MACOS_MIN (default 14.0): the oldest macOS the release runs on. Everything is signed ad
-//! hoc (codesign -s -).
+//! hoc (codesign -s -). --reset-tools: move Android's pinned sources to this tree's pins, throwing
+//! away changes there (a release's own folder).
 
 use std::collections::BTreeSet;
 use std::env;
@@ -265,19 +266,73 @@ fn cargo_release(manifest: &Path, args: &[&str], min: &str) -> Result<()> {
         .env("MACOSX_DEPLOYMENT_TARGET", min))
 }
 
+/// The engine for each of `targets` at once, as games/acit/ios and the Android build make it. It is
+/// one big crate compiled on one core, so one cargo for all of them takes the time of one.
+fn phone_engines(repo: &Path, targets: &[&str], ndk: Option<&Path>) -> Result<()> {
+    let mut c = Command::new("cargo");
+    c.args([
+        "build",
+        "--release",
+        "--locked",
+        "--quiet",
+        "--manifest-path",
+    ])
+    .arg(repo.join("Cargo.toml"))
+    .args(["-p", "aphelion-engine", "--lib", "--features", FEATURES])
+    .env("IPHONEOS_DEPLOYMENT_TARGET", "17.0");
+    for t in targets {
+        c.args(["--target", t]);
+    }
+    if let Some(ndk) = ndk {
+        ndk_tools(&mut c, ndk)?;
+    }
+    run(&mut c)
+}
+
+/// The engine's features in every kit.
+const FEATURES: &str = "touch-sdl,game-entry,glslang";
+
+/// Cargo told to build Android's parts with the NDK's clang.
+fn ndk_tools(c: &mut Command, ndk: &Path) -> Result<()> {
+    let llvm = ndk.join("toolchains/llvm/prebuilt/darwin-x86_64/bin");
+    let clang = llvm.join("aarch64-linux-android29-clang");
+    if !clang.is_file() {
+        return Err(format!(
+            "{} is not an NDK (no {})",
+            ndk.display(),
+            clang.display()
+        ));
+    }
+    c.env("CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER", &clang)
+        .env("CC_aarch64_linux_android", &clang)
+        .env(
+            "CXX_aarch64_linux_android",
+            llvm.join("aarch64-linux-android29-clang++"),
+        )
+        .env("AR_aarch64_linux_android", llvm.join("llvm-ar"))
+        .env(
+            "CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS",
+            "-C link-arg=-Wl,-z,max-page-size=16384",
+        );
+    Ok(())
+}
+
 /// The Android parts of the kit: the pinned sources (android-build setup puts them in
-/// tools/), and the engine and libaphelion_files.so built for arm64 with the NDK's clang.
+/// tools/), and libaphelion_files.so and libaphelion_update.so built for arm64 beside the engine
+/// [`phone_engines`] made.
 fn android_kit(
     root: &Path,
     repo: &Path,
     kit: &Path,
     ndk: &Path,
     android_build: &Path,
+    reset: bool,
 ) -> Result<()> {
     run(Command::new(android_build)
         .arg("setup")
         .arg("--root")
-        .arg(root))?;
+        .arg(root)
+        .args(reset.then_some("--reset")))?;
     let tools = kit.join("source/games/acit/tools");
     let mut n = 0;
     for (d, sub) in [
@@ -293,20 +348,7 @@ fn android_kit(
     let docs = tools.join("perihelion-android").join(RUNTIME_DOCS);
     fs::remove_dir_all(&docs).map_err(|e| format!("{}: {e}", docs.display()))?;
     println!("kit/source/games/acit/tools: {n} Android source files");
-    let llvm = ndk.join("toolchains/llvm/prebuilt/darwin-x86_64/bin");
-    let clang = llvm.join("aarch64-linux-android29-clang");
-    if !clang.is_file() {
-        return Err(format!(
-            "{} is not an NDK (no {})",
-            ndk.display(),
-            clang.display()
-        ));
-    }
     for (pkg, extra) in [
-        (
-            "aphelion-engine",
-            ["--lib", "--features", "touch-sdl,game-entry"],
-        ),
         (
             "aphelion-game-files",
             ["--lib", "--features", "android-jni"],
@@ -316,25 +358,20 @@ fn android_kit(
             ["--lib", "--features", "android-jni"],
         ),
     ] {
-        run(Command::new("cargo")
-            .args([
-                "build",
-                "--release",
-                "--locked",
-                "--quiet",
-                "--manifest-path",
-            ])
-            .arg(repo.join("Cargo.toml"))
-            .args(["-p", pkg])
-            .args(extra)
-            .args(["--target", "aarch64-linux-android"])
-            .env("CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER", &clang)
-            .env("CC_aarch64_linux_android", &clang)
-            .env("AR_aarch64_linux_android", llvm.join("llvm-ar"))
-            .env(
-                "CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS",
-                "-C link-arg=-Wl,-z,max-page-size=16384",
-            ))?;
+        let mut c = Command::new("cargo");
+        c.args([
+            "build",
+            "--release",
+            "--locked",
+            "--quiet",
+            "--manifest-path",
+        ])
+        .arg(repo.join("Cargo.toml"))
+        .args(["-p", pkg])
+        .args(extra)
+        .args(["--target", "aarch64-linux-android"]);
+        ndk_tools(&mut c, ndk)?;
+        run(&mut c)?;
     }
     let target = env::var_os("CARGO_TARGET_DIR").map_or_else(|| repo.join("target"), PathBuf::from);
     for f in [
@@ -351,7 +388,13 @@ fn android_kit(
 }
 
 #[allow(clippy::too_many_lines, reason = "the release, step by step")]
-fn package(root: &Path, out: &Path, zip: bool, android_ndk: Option<&Path>) -> Result<PathBuf> {
+fn package(
+    root: &Path,
+    out: &Path,
+    zip: bool,
+    android_ndk: Option<&Path>,
+    reset_tools: bool,
+) -> Result<PathBuf> {
     let repo = root.join("../..");
     let min = env::var("MACOS_MIN").unwrap_or_else(|_| "14.0".into());
     let brew = env::var_os("HOMEBREW_PREFIX")
@@ -407,6 +450,11 @@ fn package(root: &Path, out: &Path, zip: bool, android_ndk: Option<&Path>) -> Re
             &kit.join("bin").join(t),
         )?;
     }
+    let mut phones = vec!["aarch64-apple-ios", "aarch64-apple-ios-sim"];
+    if android_ndk.is_some() {
+        phones.push("aarch64-linux-android");
+    }
+    phone_engines(&repo, &phones, android_ndk)?;
     if let Some(ndk) = android_ndk {
         android_kit(
             root,
@@ -414,46 +462,33 @@ fn package(root: &Path, out: &Path, zip: bool, android_ndk: Option<&Path>) -> Re
             &kit,
             ndk,
             &lift_target.join("release/android-build"),
+            reset_tools,
         )?;
     }
-    // The engine as game/CMakeLists.txt builds it for a native macOS build.
-    cargo_release(
-        &repo.join("Cargo.toml"),
-        &[
-            "-p",
-            "aphelion-engine",
-            "--lib",
-            "--features",
-            "touch-sdl,game-entry",
-        ],
-        &min,
-    )?;
+    // The engine as game/CMakeLists.txt builds it for a native macOS build, and the one for every
+    // game but A Crack in Time, side by side: each in a target folder of its own, as cargo locks it.
+    let manifest = repo.join("Cargo.toml");
+    let engine = ["-p", "aphelion-engine", "--lib", "--features", FEATURES];
+    let games = target.join("games");
+    let games_dir = games.to_string_lossy();
+    let mut games_args = engine.to_vec();
+    games_args.extend(["--no-default-features", "--target-dir", &games_dir]);
+    std::thread::scope(|s| {
+        let other = s.spawn(|| cargo_release(&manifest, &games_args, &min));
+        let mine = cargo_release(&manifest, &engine, &min);
+        mine.and(other.join().map_err(|_| "the build's thread stopped")?)
+    })?;
     copy(
         &target.join("release/libaphelion_engine.a"),
         &kit.join("lib/libaphelion_engine.a"),
     )?;
+    copy(
+        &games.join("release/libaphelion_engine.a"),
+        &kit.join("lib/games/libaphelion_engine.a"),
+    )?;
     // The engine for `aphelion build --ios` and `--ios-simulator` (Kit::engine_lib_for): one per
     // Rust target, as games/acit/ios builds it.
     for triple in ["aarch64-apple-ios", "aarch64-apple-ios-sim"] {
-        run(Command::new("cargo")
-            .args([
-                "build",
-                "--release",
-                "--locked",
-                "--quiet",
-                "--manifest-path",
-            ])
-            .arg(repo.join("Cargo.toml"))
-            .args([
-                "-p",
-                "aphelion-engine",
-                "--lib",
-                "--features",
-                "touch-sdl,game-entry",
-                "--target",
-                triple,
-            ])
-            .env("IPHONEOS_DEPLOYMENT_TARGET", "17.0"))?;
         copy(
             &target.join(triple).join("release/libaphelion_engine.a"),
             &kit.join("lib").join(triple).join("libaphelion_engine.a"),
@@ -518,16 +553,18 @@ fn main() -> ExitCode {
     let mut out = None;
     let mut zip = true;
     let mut android_ndk = None;
+    let mut reset_tools = false;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--root" => root = it.next().map(PathBuf::from),
             "--out" => out = it.next().map(PathBuf::from),
             "--no-zip" => zip = false,
+            "--reset-tools" => reset_tools = true,
             "--android-ndk" => android_ndk = it.next().map(PathBuf::from),
             _ => {
                 eprintln!(
-                    "usage: package-macos --root GAMES_ACIT [--out DIR] [--no-zip] [--android-ndk NDK]"
+                    "usage: package-macos --root GAMES_ACIT [--out DIR] [--no-zip] [--android-ndk NDK] [--reset-tools]"
                 );
                 return ExitCode::from(2);
             }
@@ -535,12 +572,12 @@ fn main() -> ExitCode {
     }
     let Some(root) = root.and_then(|r| r.canonicalize().ok()) else {
         eprintln!(
-            "usage: package-macos --root GAMES_ACIT [--out DIR] [--no-zip] [--android-ndk NDK]"
+            "usage: package-macos --root GAMES_ACIT [--out DIR] [--no-zip] [--android-ndk NDK] [--reset-tools]"
         );
         return ExitCode::from(2);
     };
     let out = out.unwrap_or_else(|| root.join("out/macos"));
-    match package(&root, &out, zip, android_ndk.as_deref()) {
+    match package(&root, &out, zip, android_ndk.as_deref(), reset_tools) {
         Ok(rel) => {
             println!("{}", rel.display());
             ExitCode::SUCCESS

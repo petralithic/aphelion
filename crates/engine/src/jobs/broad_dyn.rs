@@ -80,11 +80,17 @@ fn shape(ls: &Ls) -> Option<Shape> {
     }
 }
 
-/// 0x36B8: of the first `n` of `ids`, keeps the ones the command wants that have a place in the
-/// object table, and puts their places in `places`; returns how many.
-fn filter(ls: &Ls, ids: &mut [u16; MOST], places: &mut [u16; MOST], n: usize) -> usize {
-    let want = [ls.w(at::COMMAND + 0x30), ls.w(at::COMMAND + 0x34)];
-    let (rows, map) = (ls.w(at::QUERY + 0x4C), ls.w(at::QUERY + 0x50));
+/// 0x36B8: of the first `n` of `ids`, keeps the ones the command wants ([`wanted`]) that have a place
+/// in the object table, and puts their places in `places`; returns how many. `rows` is where the
+/// metadata is and `map` where each ID's place is.
+pub(super) fn filter(
+    ls: &Ls,
+    want: [u32; 2],
+    [rows, map]: [u32; 2],
+    ids: &mut [u16; MOST],
+    places: &mut [u16; MOST],
+    n: usize,
+) -> usize {
     let mut kept = 0;
     for i in 0..n {
         let id = ids[i];
@@ -117,11 +123,13 @@ pub fn query(ls: &mut Ls) -> Option<Found> {
         spheres: at::SPHERES,
         n: ls.w(at::OBJECTS),
         ids: at::IDS,
-        met: at::MET,
+        met: Some(at::MET),
     };
     let (mut ids, mut places) = ([0; MOST], [0; MOST]);
     let n = touched(ls, table, shape, &mut ids);
-    let n = filter(ls, &mut ids, &mut places, n) as u32;
+    let want = [ls.w(at::COMMAND + 0x30), ls.w(at::COMMAND + 0x34)];
+    let tables = [ls.w(at::QUERY + 0x4C), ls.w(at::QUERY + 0x50)];
+    let n = filter(ls, want, tables, &mut ids, &mut places, n) as u32;
     let first = ls.w(at::RESULTS);
     let added = n.min(MOST_RESULTS.saturating_sub(first));
     let base = ls.w(at::QUERY + 0x20);
@@ -147,7 +155,7 @@ pub fn query(ls: &mut Ls) -> Option<Found> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use perihelion_runtime::spu::ls::LS_SIZE;
+    use crate::replay::zeroed_ls;
 
     #[test]
     fn each_flag_leaves_out_its_own() {
@@ -190,13 +198,9 @@ mod tests {
         }
     }
 
-    fn store() -> Box<[u8; LS_SIZE]> {
-        vec![0u8; LS_SIZE].into_boxed_slice().try_into().unwrap()
-    }
-
     #[test]
     fn a_way_past_objects_lists_the_ones_it_wants() {
-        let mut mem = store();
+        let mut mem = zeroed_ls();
         let mut ls = Ls::new(&mut mem);
         level(&mut ls, 6);
         // From x = 0 to 35: objects 0 to 3. ID 41 has been met, 42 has no place.
@@ -224,7 +228,7 @@ mod tests {
 
     #[test]
     fn the_type_picks_the_shape_and_the_results_have_a_limit() {
-        let mut mem = store();
+        let mut mem = zeroed_ls();
         let mut ls = Ls::new(&mut mem);
         level(&mut ls, 6);
         ls.set_w(at::QUERY + 0x80, 20f32.to_bits());

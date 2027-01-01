@@ -3,8 +3,8 @@
 //!
 //! `release-artifacts COMMIT [options]`, run from anywhere in the Aphelion repository:
 //!
-//! 1. A detached worktree at COMMIT, `.worktrees/release-<short>` (reused when it is already
-//!    there at that commit). Its `games/acit/tools/` gets Perihelion at `perihelion.rev`
+//! 1. The worktree `.worktrees/release`, moved to COMMIT. It is one folder for every release, so what
+//!    the last one compiled and this one didn't change isn't compiled again. Its `games/acit/tools/` gets Perihelion at `perihelion.rev`
 //!    (fetched, depth 1) and the Windows build's pinned sources and prebuilt SDL DLLs, cloned
 //!    (APFS `cp -c`) from a tools/ that acit-lift's `setup` (Windows) already filled.
 //! 2. `package-macos --android-ndk NDK`: the macOS app and kit, with the iOS engine and the
@@ -20,6 +20,9 @@
 //!    texture, no disc key from the keys file (as hex text or raw bytes; never printed), and no
 //!    personal detail: the home folder, the user name and every regex in the patterns file.
 //! 4. Prints the output folder.
+//!
+//! Each build uses the whole processor (`--cores`), and on a Mac with sccache the releases have a
+//! compiler cache of their own, which no other project's builds push out.
 //!
 //! Options:
 //!   --out DIR          output folder (default games/acit/out/release-<short> in the main checkout)
@@ -37,6 +40,7 @@
 //!                      under ~/Library/Application Support/Aphelion/android)
 //!   --game-data DIR    the disc's files and update 1.20, as the launcher's set-up takes them: the
 //!                      Android apps' program is made from it
+//!   --cores N          compile this many at once (default: APH_RELEASE_CORES, or every core)
 //!   --no-queue         run the builds directly (when already inside an agentq job)
 //!   --check-only       skip steps 1-2: checksums and checks on the archives already in --out
 //!   --dry-run          print the steps without running them
@@ -44,17 +48,16 @@
 use std::env;
 use std::fmt::Write as _;
 use std::fs;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use acit_lift::Result;
 use acit_lift::package::{launcher_version, output, players_own, run, walk};
+use acit_lift::release::sha256;
 use regex::bytes::{Regex, RegexBuilder};
-use sha2::{Digest, Sha256};
 
 const USAGE: &str = "usage: release-artifacts COMMIT [--out DIR] [--only macos,android,windows,linux] \
-[--tools-from DIR] [--ndk DIR] [--vm NAME] [--linux-root DIR] [--keys FILE] [--patterns FILE] [--android-keystore FILE] [--game-data DIR] [--no-queue] \
+[--tools-from DIR] [--ndk DIR] [--vm NAME] [--linux-root DIR] [--keys FILE] [--patterns FILE] [--android-keystore FILE] [--game-data DIR] [--cores N] [--no-queue] \
 [--check-only] [--dry-run]";
 
 /// PS3 binaries, packages, keys, disc images and the game's media, by extension.
@@ -112,6 +115,7 @@ struct Opts {
     patterns: Option<PathBuf>,
     keystore: Option<PathBuf>,
     game_data: Option<PathBuf>,
+    cores: usize,
     queue: bool,
     check_only: bool,
     dry: bool,
@@ -135,6 +139,11 @@ fn parse() -> Result<Opts> {
         patterns: env::var_os("APH_RELEASE_PATTERNS").map(PathBuf::from),
         keystore: None,
         game_data: None,
+        cores: env::var("APH_RELEASE_CORES")
+            .ok()
+            .and_then(|n| n.parse().ok())
+            .filter(|n| *n > 0)
+            .unwrap_or_else(|| std::thread::available_parallelism().map_or(2, |n| n.get())),
         queue: true,
         check_only: false,
         dry: false,
@@ -166,6 +175,13 @@ fn parse() -> Result<Opts> {
                         x => Err(format!("--only: unknown platform {x}")),
                     })
                     .collect::<Result<_>>()?;
+            }
+            "--cores" => {
+                o.cores = val()?
+                    .parse()
+                    .ok()
+                    .filter(|n| *n > 0)
+                    .ok_or("--cores takes a number above 0")?;
             }
             "--no-queue" => o.queue = false,
             "--check-only" => o.check_only = true,
@@ -252,14 +268,30 @@ fn prepare(o: &Opts, repo: &Path, wt: &Path, commit: &str, from: Option<&Path>) 
                 .arg(wt)
                 .args(["rev-parse", "HEAD"]),
         )?;
-        if head.trim() != commit {
-            return Err(format!(
-                "{} is at {}, not {commit}: remove it first (git worktree remove)",
-                wt.display(),
-                head.trim()
-            ));
+        if head.trim() == commit {
+            println!("== reusing {}", wt.display());
+        } else {
+            let edits = output(Command::new("git").arg("-C").arg(wt).args([
+                "status",
+                "--porcelain",
+                "--untracked-files=no",
+            ]))?;
+            if !edits.trim().is_empty() {
+                return Err(format!(
+                    "{} has changes of its own, and a release is built from a commit:\n{edits}",
+                    wt.display()
+                ));
+            }
+            // Only the files that differ get a new time, so cargo compiles only what they touch.
+            step(
+                o.dry,
+                "worktree: to the commit",
+                Command::new("git")
+                    .arg("-C")
+                    .arg(wt)
+                    .args(["checkout", "-q", "--detach", commit]),
+            )?;
         }
-        println!("== reusing {}", wt.display());
     } else {
         step(
             o.dry,
@@ -360,17 +392,84 @@ fn has_agentq() -> bool {
 fn build(o: &Opts, label: &str, repo: &Path, argv: &[String]) -> Result<()> {
     let mut c = if o.queue && has_agentq() {
         let mut c = Command::new("agentq");
-        c.args(["run", "--label", label, "--no-retry", "--project"])
-            .arg(repo)
-            .arg("--")
-            .args(argv);
+        c.args(["run", "--label", label, "--no-retry"])
+            .args([
+                "--batch-reason",
+                "a release, every platform from one commit",
+            ])
+            .args(["--cpu", &o.cores.to_string()]);
+        if let Some(gib) = memory(label) {
+            c.args(["--mem", gib]);
+        }
+        c.arg("--project").arg(repo).arg("--");
+        // Given to the build itself: agentq sets its own, smaller counts for what it starts.
+        c.arg("env").args(workers(o.cores)).args(argv);
         c
     } else {
-        let mut c = Command::new(&argv[0]);
-        c.args(&argv[1..]);
+        let mut c = Command::new("env");
+        c.args(workers(o.cores)).args(argv);
         c
     };
+    if let Some(cache) = cache() {
+        c.envs(cache);
+    }
     step(o.dry, label, &mut c)
+}
+
+/// The most memory a step was seen to take, in GiB, where agentq's own guess is above it.
+fn memory(label: &str) -> Option<&'static str> {
+    // Over the builds of 1.1.0: the app 1.3 to 2.3, the Mac 1.9 to 2.15, Linux 2.9 to 3.4 (1.0.4's).
+    match label {
+        "rel-art-android-app" => Some("2.3"),
+        "rel-art-macos" => Some("2.2"),
+        "rel-art-linux" => Some("3.5"),
+        _ => None,
+    }
+}
+
+/// How many compile at once, as cargo and CMake are told.
+fn workers(cores: usize) -> [String; 2] {
+    [
+        format!("CARGO_BUILD_JOBS={cores}"),
+        format!("CMAKE_BUILD_PARALLEL_LEVEL={cores}"),
+    ]
+}
+
+/// The releases' own sccache: its folder, room for every platform's objects, and a port that isn't
+/// another cache's. None off the Mac and where there is no sccache: those builds have the kept
+/// worktree alone. (Windows, cross-built with zig, turns it off, and Linux has one in its machine.)
+fn cache() -> Option<[(&'static str, String); 5]> {
+    if !cfg!(target_os = "macos") || output(Command::new("sccache").arg("--version")).is_err() {
+        return None;
+    }
+    let dir = home()
+        .ok()?
+        .join("Library/Caches/sccache/aphelion-release");
+    fs::create_dir_all(&dir).ok()?;
+    Some([
+        ("SCCACHE_DIR", s(&dir)),
+        ("SCCACHE_CACHE_SIZE", "8G".into()),
+        ("SCCACHE_SERVER_PORT", "4299".into()),
+        ("SCCACHE_IDLE_TIMEOUT", "21600".into()),
+        ("RUSTC_WRAPPER", "sccache".into()),
+    ])
+}
+
+/// What the cache saved, then its server stopped.
+fn cache_done() {
+    let Some(cache) = cache() else { return };
+    for arg in ["--show-stats", "--stop-server"] {
+        match output(Command::new("sccache").arg(arg).envs(cache.clone())) {
+            Ok(text) if arg == "--show-stats" => {
+                for l in text.lines().filter(|l| {
+                    l.starts_with("Cache hits rate") || l.starts_with("Compile requests executed")
+                }) {
+                    println!("   compiler cache: {l}");
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 fn s(p: &Path) -> String {
@@ -378,15 +477,7 @@ fn s(p: &Path) -> String {
 }
 
 /// The packaging steps for each platform in `--only`.
-/// The Android apps: one for every phone and two for newer chips, by the `APH_MARCH` each is
-/// compiled for. An app for a chip the phone doesn't have closes at once.
-const ANDROID_APPS: &[(&str, Option<&str>)] = &[
-    ("generic", None),
-    ("snapdragon", Some("armv8.6-a+fp16")),
-    ("mali-armv9", Some("armv9-a+fp16+i8mm+bf16")),
-];
-
-/// The launcher makes each app from `data` in a home of its own, without the update: the program
+/// The launcher makes the one app, for every 64-bit phone, from `data` in a home of its own, without the update: the program
 /// is built in, and the player's own disc and update 1.20 are asked for on the phone.
 #[allow(clippy::too_many_arguments)]
 fn android(
@@ -414,14 +505,13 @@ fn android(
         #[cfg(not(unix))]
         fs::copy(key, &link).map_err(|e| format!("{}: {e}", link.display()))?;
     }
-    let launcher = |march: Option<&str>, args: &[&str]| -> Vec<String> {
+    let launcher = |args: &[&str]| -> Vec<String> {
         let mut a: Vec<String> = ["env", "-u", "APH_MARCH"].map(String::from).to_vec();
         a.push(format!("RUSTFLAGS=--remap-path-prefix={home}=~"));
         a.push(format!("CFLAGS=-ffile-prefix-map={home}=~"));
         a.push(format!("CXXFLAGS=-ffile-prefix-map={home}=~"));
         a.push(format!("CARGO_TARGET_DIR={}", s(&wt.join("target"))));
         a.push(format!("APHELION_HOME={}", s(&state)));
-        a.extend(march.map(|m| format!("APH_MARCH={m}")));
         a.extend(["cargo", "run", "--release", "--manifest-path"].map(String::from));
         a.push(s(&wt.join("Cargo.toml")));
         a.extend(["-p", "aphelion-launcher", "--bin", "aphelion", "--"].map(String::from));
@@ -432,42 +522,37 @@ fn android(
         o,
         label,
         repo,
-        &launcher(None, &["setup", "--game-data", &s(data)]),
+        &launcher(&["setup", "--game-data", &s(data)]),
     )?;
-    for &(name, march) in ANDROID_APPS {
-        // CMake reads APH_MARCH only when it configures, and the last app is not this one.
-        let native = state.join("work/BCUS98124-1.20/android");
-        if !o.dry {
-            if native.exists() {
-                fs::remove_dir_all(&native).map_err(|e| format!("{}: {e}", native.display()))?;
-            }
-            for old in apks_in(&apks)? {
-                fs::remove_file(&old).map_err(|e| format!("{}: {e}", old.display()))?;
-            }
+    // From nothing, so that nothing of another version or chip is left in it.
+    let native = state.join("work/BCUS98124-1.20/android");
+    if !o.dry {
+        if native.exists() {
+            fs::remove_dir_all(&native).map_err(|e| format!("{}: {e}", native.display()))?;
         }
-        build(
-            o,
-            &format!("{label}-{name}"),
-            repo,
-            &launcher(
-                march,
-                &[
-                    "build",
-                    "--android",
-                    "--without-update",
-                    "--accept-android-sdk-license",
-                    "--kit",
-                    &s(wt),
-                ],
-            ),
-        )?;
-        if !o.dry {
-            let made = apks_in(&apks)?
-                .pop()
-                .ok_or_else(|| format!("the {name} build left no APK in {}", apks.display()))?;
-            let to = out.join(format!("Aphelion-{version}-android-{name}.apk"));
-            fs::copy(&made, &to).map_err(|e| format!("{}: {e}", to.display()))?;
+        for old in apks_in(&apks)? {
+            fs::remove_file(&old).map_err(|e| format!("{}: {e}", old.display()))?;
         }
+    }
+    build(
+        o,
+        &format!("{label}-app"),
+        repo,
+        &launcher(&[
+            "build",
+            "--android",
+            "--without-update",
+            "--accept-android-sdk-license",
+            "--kit",
+            &s(wt),
+        ]),
+    )?;
+    if !o.dry {
+        let made = apks_in(&apks)?
+            .pop()
+            .ok_or_else(|| format!("the build left no APK in {}", apks.display()))?;
+        let to = out.join(format!("Aphelion-{version}-android.apk"));
+        fs::copy(&made, &to).map_err(|e| format!("{}: {e}", to.display()))?;
     }
     Ok(())
 }
@@ -535,7 +620,7 @@ fn package(o: &Opts, repo: &Path, wt: &Path, out: &Path) -> Result<()> {
                 ];
                 a.extend(cargo_run("package-macos"));
                 a.extend(["--root".into(), s(&acit), "--out".into(), s(out)]);
-                a.extend(["--android-ndk".into(), s(&ndk)]);
+                a.extend(["--android-ndk".into(), s(&ndk), "--reset-tools".into()]);
                 build(o, &label, repo, &a)?;
             }
             Platform::Android => {
@@ -583,6 +668,11 @@ fn package(o: &Opts, repo: &Path, wt: &Path, out: &Path) -> Result<()> {
                     &s(out),
                     &s(&mac_kit),
                 );
+                // On Linux itself (WSL on a Windows PC) the old Ubuntu is right here.
+                if cfg!(target_os = "linux") {
+                    build(o, &label, repo, &["bash".into(), "-c".into(), sh])?;
+                    continue;
+                }
                 let was_running = output(Command::new("orb").arg("list"))
                     .is_ok_and(|l| machine_running(&l, &o.vm));
                 let built = build(
@@ -613,9 +703,9 @@ fn package(o: &Opts, repo: &Path, wt: &Path, out: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Builds Linux in an old Ubuntu inside the machine, so players' older systems can start it. Its
-/// own target folder and cargo (the Mac's compiler-cache wrapper is a Mac binary), both home
-/// folders remapped.
+/// Builds Linux in an old Ubuntu inside the machine (or in WSL), so players' older systems can start it. Its
+/// own target folder, cargo and compiler cache (where its cargo folder has sccache; its server is
+/// stopped at the end, or the old system couldn't be unmounted), both home folders remapped.
 fn linux_script(
     root: &str,
     home: &str,
@@ -628,17 +718,38 @@ fn linux_script(
         r#"set -eu
 J="{root}"
 [ -x "$J/usr/bin/cc" ] || {{ echo "no Ubuntu with a compiler in $J: pass --linux-root" >&2; exit 3; }}
-M="proc sys dev dev/pts tmp home/$USER Users"
-unmount() {{ for m in Users "home/$USER" tmp dev/pts dev sys proc; do
+M="proc sys dev dev/pts tmp home/$USER"
+for m in Users mnt; do if [ -d "/$m" ]; then M="$M $m"; fi; done
+unmount() {{ for m in mnt Users "home/$USER" tmp dev/pts dev sys proc; do
   if mountpoint -q "$J/$m"; then sudo umount "$J/$m"; fi; done; }}
 unmount; trap unmount EXIT
+CACHE=; if [ -x "$HOME/.cargo/bin/sccache" ]; then CACHE=sccache; fi
+# A machine without a GitHub login has copies of the private repositories ($HOME/aph/NAME.git): bring
+# in the commits this release is pinned to, from what the Mac's cargo has.
+for r in perihelion meld; do
+  C="$HOME/aph/$r.git"; [ -d "$C" ] || continue
+  for c in $(grep -oh "petralithic/$r-private?rev=[0-9a-f]*" '{acit}/../../Cargo.lock' | sort -u | cut -d= -f2); do
+    if git -C "$C" cat-file -e "$c^{{commit}}" 2>/dev/null && [ -n "$(git -C "$C" for-each-ref --contains "$c" --count 1)" ]; then continue; fi
+    for d in '{home}'/.cargo/git/db/$r-private-*; do
+      git -C "$C" fetch -q "$d" "+$c:refs/heads/pin-$c" && break; done
+    git -C "$C" cat-file -e "$c^{{commit}}" || {{ echo "$r $c is not on this computer" >&2; exit 3; }}
+  done
+done
 for m in $M; do sudo mkdir -p "$J/$m"; sudo mount --bind "/$m" "$J/$m"; done
 sudo chroot --userspec="$(id -u):$(id -g)" "$J" env -i HOME="$HOME" USER="$USER" LANG=C.UTF-8 \
-  PATH="$HOME/.cargo/bin:/usr/bin:/bin" RUSTC_WRAPPER= CARGO_BUILD_RUSTC_WRAPPER= \
+  GIT_TERMINAL_PROMPT=0 \
+  PATH="$HOME/.cargo/bin:/usr/bin:/bin" RUSTC_WRAPPER="$CACHE" CARGO_BUILD_RUSTC_WRAPPER="$CACHE" \
+  SCCACHE_DIR="$HOME/aph/release-sccache" SCCACHE_CACHE_SIZE=4G SCCACHE_SERVER_PORT=4299 \
+  CARGO_BUILD_JOBS="$(nproc)" \
   CARGO_TARGET_DIR="$HOME/aph/release-target-old-glibc" \
   RUSTFLAGS="--remap-path-prefix={home}=~ --remap-path-prefix=$HOME=~" \
-  bash -c 'cd "$1" && exec cargo run --release --manifest-path "$2" --bin package-pc -- \
-    --root "$1" --target linux --out "$3" --android-kit "$4"' _ '{acit}' '{manifest}' '{out}' '{mac_kit}'
+  bash -c 'cd "$1" || exit 1; r=0
+  # Before cargo: a server started by the first compile keeps its output open, and cargo waits for it.
+  if [ -n "$RUSTC_WRAPPER" ]; then sccache --start-server </dev/null >/dev/null 2>&1; fi
+  cargo run --release --manifest-path "$2" --bin package-pc -- \
+    --root "$1" --target linux --out "$3" --android-kit "$4" || r=$?
+  if [ -n "$RUSTC_WRAPPER" ]; then sccache --show-stats | head -12; sccache --stop-server >/dev/null; fi
+  exit $r' _ '{acit}' '{manifest}' '{out}' '{mac_kit}'
 "#
     )
 }
@@ -664,23 +775,6 @@ fn archives(out: &Path) -> Result<Vec<PathBuf>> {
         .collect();
     a.sort();
     Ok(a)
-}
-
-fn sha256(p: &Path) -> Result<String> {
-    let mut f = fs::File::open(p).map_err(|e| format!("{}: {e}", p.display()))?;
-    let mut h = Sha256::new();
-    let mut buf = vec![0u8; 1 << 20];
-    loop {
-        let n = f.read(&mut buf).map_err(|e| e.to_string())?;
-        if n == 0 {
-            break;
-        }
-        h.update(&buf[..n]);
-    }
-    Ok(h.finalize().iter().fold(String::new(), |mut s, b| {
-        let _ = write!(s, "{b:02x}");
-        s
-    }))
 }
 
 /// What the release checks look for.
@@ -780,12 +874,24 @@ impl Checks {
             bad.push(format!("{rel}: holds a disc key"));
         }
         for r in &self.personal {
-            if r.is_match(rel.as_bytes()) || r.is_match(data) {
+            if r.is_match(rel.as_bytes()) || r.find_iter(data).any(|m| !made_up(data, m.start())) {
                 bad.push(format!("{rel}: matches personal pattern {}", r.as_str()));
             }
         }
         bad
     }
+}
+
+/// The network the game is told it is on, made up in Perihelion's `netctl.rs`: a netmask, a router
+/// and no address, which the compiler puts side by side. Nobody's own, so no personal detail.
+const MADE_UP: &[u8] = b"255.255.255.0192.168.1.10.0.0.0";
+
+/// Whether what is at `at` is part of [`MADE_UP`], whole.
+fn made_up(data: &[u8], at: usize) -> bool {
+    let from = at.saturating_sub(MADE_UP.len());
+    let to = (at + MADE_UP.len()).min(data.len());
+    memchr::memmem::find_iter(&data[from..to], MADE_UP)
+        .any(|i| (from + i..from + i + MADE_UP.len()).contains(&at))
 }
 
 /// The newest glibc a Linux player needs, Ubuntu 22.04's: 2.this.
@@ -959,7 +1065,7 @@ fn go(o: &Opts) -> Result<bool> {
         env::current_dir().map_err(|e| e.to_string())?.join(out)
     };
     if !o.check_only {
-        let wt = repo.join(".worktrees").join(format!("release-{short}"));
+        let wt = repo.join(".worktrees/release");
         let from = if tools_for(&o.only).is_empty() {
             None
         } else {
@@ -969,7 +1075,11 @@ fn go(o: &Opts) -> Result<bool> {
             )?)
         };
         prepare(o, &repo, &wt, &commit, from.as_deref())?;
-        package(o, &repo, &wt, &out)?;
+        let built = package(o, &repo, &wt, &out);
+        if !o.dry {
+            cache_done();
+        }
+        built?;
     }
     let clean = verify(o, &out)?;
     println!("{}", out.display());
@@ -999,6 +1109,14 @@ mod tests {
         assert_eq!(tools_for(&[Platform::Linux]), PC_SOURCES);
         assert!(tools_for(&[Platform::Macos]).is_empty());
         assert_eq!(tools_for(&[Platform::Windows]).len(), 6);
+    }
+
+    #[test]
+    fn a_build_is_told_to_use_the_cores() {
+        assert_eq!(
+            workers(8),
+            ["CARGO_BUILD_JOBS=8", "CMAKE_BUILD_PARALLEL_LEVEL=8"]
+        );
     }
 
     fn checks() -> Checks {
@@ -1047,6 +1165,28 @@ mod tests {
         assert_eq!(c.file("b.bin", &[9, 0x00, 0x11, 0x22, 0x33, 9]).len(), 1);
         assert_eq!(c.file("c.txt", b"/home/ALICE/x").len(), 1);
         assert!(c.file("d.txt", b"nothing here").is_empty());
+    }
+
+    /// Only the made-up router passes, and only where the program has it: a real address on the same
+    /// network is found, next to it too.
+    #[test]
+    fn the_games_made_up_router_is_nobodys_address() {
+        let net = ["192", "168", "1"].join(".");
+        let mut c = checks();
+        c.personal = vec![Regex::new(&net.replace('.', r"\.")).unwrap()];
+        let found = |data: &[u8]| c.file("a.bin", data).len();
+        assert_eq!(found(MADE_UP), 0);
+        assert_eq!(found(&[b"x\0", MADE_UP, b"ps3"].concat()), 0);
+        assert_eq!(found(format!("{net}.1").as_bytes()), 1);
+        assert_eq!(found(format!("{net}.10").as_bytes()), 1);
+        assert_eq!(
+            found(&[MADE_UP, format!("{net}.23").as_bytes()].concat()),
+            1
+        );
+        assert_eq!(
+            found(&[format!("{net}.23").as_bytes(), MADE_UP].concat()),
+            1
+        );
     }
 
     #[cfg(unix)]

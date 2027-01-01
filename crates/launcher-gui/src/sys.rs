@@ -84,7 +84,7 @@ pub fn set_headless() {
     HEADLESS.store(true, Ordering::Relaxed);
 }
 
-fn headless() -> bool {
+pub fn headless() -> bool {
     HEADLESS.load(Ordering::Relaxed)
 }
 
@@ -399,8 +399,8 @@ pub fn clear_quarantine(dir: &Path) {
 #[cfg(not(target_os = "macos"))]
 pub const fn clear_quarantine(_dir: &Path) {}
 
-/// AVX2, FMA and BMI2 with the system saving the vector state: what the standard Windows game
-/// build needs. Without them Play starts the older-processor build. Not an x86 processor:
+/// AVX2, FMA, BMI2 and what came with them, with the system saving the vector state: what the standard
+/// Windows game build needs (the engine's `cpu_check.rs`). Without them Play starts the older-processor build. Not an x86 processor:
 /// there is no older-processor build to pick.
 #[cfg_attr(
     not(target_arch = "x86_64"),
@@ -412,6 +412,10 @@ pub fn cpu_has_avx2() -> bool {
         std::arch::is_x86_feature_detected!("avx2")
             && std::arch::is_x86_feature_detected!("fma")
             && std::arch::is_x86_feature_detected!("bmi2")
+            && std::arch::is_x86_feature_detected!("bmi1")
+            && std::arch::is_x86_feature_detected!("lzcnt")
+            && std::arch::is_x86_feature_detected!("movbe")
+            && std::arch::is_x86_feature_detected!("f16c")
             && std::env::var_os("APH_TEST_NO_AVX2").is_none()
     }
     #[cfg(not(target_arch = "x86_64"))]

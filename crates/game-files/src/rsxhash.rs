@@ -205,15 +205,9 @@ unsafe fn round_aes(s: [u8; 16], d: [u8; 16]) -> [u8; 16] {
 }
 
 /// Whether the hardware AES rounds can run here (checked once by the standard library).
+#[cfg(target_arch = "aarch64")]
 fn hardware() -> bool {
-    #[cfg(target_arch = "aarch64")]
-    {
-        std::arch::is_aarch64_feature_detected!("aes")
-    }
-    #[cfg(not(target_arch = "aarch64"))]
-    {
-        false
-    }
+    std::arch::is_aarch64_feature_detected!("aes")
 }
 
 /// `eng_hash_long_aes`: the hardware rounds where the CPU has them, else the portable ones
@@ -267,6 +261,7 @@ mod tests {
             0x26, 0x4c,
         ];
         assert_eq!(round_soft(start, [0; 16]), after);
+        #[cfg(target_arch = "aarch64")]
         if hardware() {
             let data: Vec<u8> = (0..5000u32)
                 .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8)

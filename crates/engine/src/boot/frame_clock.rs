@@ -10,8 +10,9 @@
 //! makes a present block hard, and pacing the ticks behind it paces the whole game behind it.
 //!
 //! Between passes the walker waits for FIFO work: a short spin, then short sleeps that poll `put`
-//! ([`crate::walker_idle`], not on Windows, whose sleeps are too coarse), then a wake that a guest
-//! thread which moved `put` and needs it consumed now (`cellGcm_fifo_wake`/`sync`) gives through
+//! ([`crate::walker_idle`], only with `APH_WALKER_PUT_WAKE=0` and not on Windows, whose sleeps are
+//! too coarse), then a sleep that the store to `put` ends ([`super::walker_park`]), or a guest
+//! thread which moved `put` and needs it consumed now (`cellGcm_fifo_wake`/`sync`) through
 //! `g_gcm_wake_walker`, with a 1 ms timeout. The guest waits on RSX labels every frame, so every
 //! ms between its kick and the walker starting is a ms of its frame time (a fixed 4 ms sleep per
 //! pass held macOS at 62 FPS where this gives 79, and Android at 52 in an idle menu).
@@ -20,6 +21,7 @@
 
 use super::stall;
 use super::sys::{self, elog, now_us};
+use super::walker_park::Park;
 use crate::modal_present;
 use perihelion_runtime::world;
 use std::ffi::{CString, c_char, c_int};
@@ -53,6 +55,11 @@ static WALKER: OnceLock<Thread> = OnceLock::new();
 /// `g_gcm_wake_walker`: wakes the walker for a drain now. A park token is an auto-reset event:
 /// a wake before the walker waits makes its next wait return at once.
 unsafe extern "C" fn walker_wake() {
+    wake();
+}
+
+pub(super) fn wake() {
+    super::walker_park::WOKEN.store(true, Ordering::Relaxed);
     if let Some(t) = WALKER.get() {
         t.unpark();
     }
@@ -99,7 +106,7 @@ fn init_backend(title: &CString) -> (&'static str, Option<Backend>) {
             "Vulkan could not be started.\n\nUpdate your graphics driver (NVIDIA, AMD or Intel) -- \
              the game needs Vulkan 1.0 or newer.\n\nDetails are in log.txt next to ACIT.exe.",
         );
-        let caption = wide("Ratchet & Clank: A Crack in Time");
+        let caption = wide(super::game::BOOT.title);
         // SAFETY: both strings are NUL-terminated UTF-16 that outlive the call.
         unsafe {
             MessageBoxW(
@@ -153,6 +160,7 @@ struct Wait {
     /// yields). ~10,000 yields a second were 3.0% of this thread's samples in a fight, and a
     /// yield that finds a lane runnable gives it the core to the next 4 ms tick.
     sleep_spin: bool,
+    park: Park,
 }
 
 impl Wait {
@@ -184,6 +192,7 @@ impl Wait {
             poll: Duration::from_millis(u64::try_from(poll).unwrap_or(1)),
             sleep_spin: cfg!(target_os = "android")
                 && !var("APH_WALKER_YIELD").is_some_and(|v| v.starts_with('1')),
+            park: Park::from_env(),
         }
     }
 
@@ -193,7 +202,7 @@ impl Wait {
     }
 
     /// Until there is FIFO work or the wait times out.
-    fn wait(&self) {
+    fn wait(&mut self) {
         if !self.wake {
             std::thread::sleep(Duration::from_millis(4));
             return;
@@ -215,11 +224,11 @@ impl Wait {
             }
         }
         #[cfg(not(windows))]
-        if !got {
+        if !got && !self.park.wakes() {
             got = crate::walker_idle::fine_wait(crate::walker_idle::config(), Self::pending);
         }
         if !got {
-            std::thread::park_timeout(self.poll);
+            self.park.sleep(self.poll, Self::pending);
         }
     }
 }
@@ -318,8 +327,7 @@ impl Clock {
             }
         }
         crate::spike_sampler::present();
-        crate::aspect::aph_aspect_fov(crate::acit::camera::aph_fov_percent());
-        crate::aspect::aph_aspect_present();
+        super::game::presented();
         let ftr1 = crate::frame_trace::now();
         crate::frame_times::record_present();
         crate::frame_trace::present(
@@ -352,16 +360,7 @@ impl Clock {
             let vm = super::guest_vm::base();
             // APH_RAMDUMP=<dir> (test-only): guest memory snapshots on request.
             crate::ramdump::aph_ramdump_poll(vm, flips());
-            // The trigger feel and the click and half-pull actions follow the equipped weapon as
-            // soon as it changes, not only at its next sound; keyboard players need it too.
-            crate::ds_weapons::acit_dsw_frame(vm);
-            // The level for its placed lights (Remastered lighting; nothing without a light file).
-            crate::placed_lights::aph_placed_lights_level(crate::discord::current_level());
-            // Aim assist follows active input and live menu changes.
-            crate::aim::aph_aim_frame(
-                vm,
-                i32::from(perihelion_runtime::libs::input::pad::keyboard_prompts()),
-            );
+            super::game::pass(vm);
         }
     }
 
@@ -534,8 +533,13 @@ impl Clock {
         } else if world::held() || unsafe { sys::rsx_host_ui_modal() } != 0 {
             // The world is held under the settings menu, or the save screen or a message dialog
             // waits on the player, and the game may have stopped flipping: present its last
-            // frame again once no flip has come for 100 ms, at ~30 Hz (held: ~60).
-            if self.modal.due(now_ms, self.last_flip, world::held()) {
+            // frame again once no flip has come for 100 ms, at ~30 Hz (held: ~60, and as fast
+            // as the screen while the save list moves).
+            let moving = perihelion_runtime::host_saves::moving();
+            if self
+                .modal
+                .due(now_ms, self.last_flip, world::held(), moving)
+            {
                 // SAFETY: the backend's present, on this thread.
                 unsafe { (b.present)() };
             }
@@ -584,14 +588,9 @@ pub fn run() -> ! {
     unsafe {
         sys::aph_cpu_role(0);
     }
-    crate::shader_keys::aph_shader_keys_register();
-    crate::savesync_menu::aph_savesync_register();
-    #[cfg(target_os = "android")]
-    // SAFETY: registers the heat-state text for the [perf] line.
-    unsafe {
-        sys::rsx_host_ui_set_perf_extra(Some(super::android::perf_extra_fn()));
-    }
-    crate::aspect::aph_aspect_start();
+    super::game::before_renderer();
+    crate::logs::start();
+    super::game::view_start();
     let (name, backend) = init_backend(&title);
     #[cfg(not(target_os = "android"))]
     if let Some(code) = no_renderer_exit(backend.is_some()) {

@@ -1,14 +1,5 @@
 use super::*;
 
-unsafe extern "C" {
-    fn rsx_host_ui_capturing() -> i32;
-}
-
-unsafe extern "C" {
-    /// The refresh rate of the display the window is on (rsx_host_ui.c), 0 when not known.
-    fn rsx_host_ui_display_hz() -> i32;
-}
-
 /// Copies `s` into the C buffer `out` of `n` bytes, cut to fit, NUL-terminated.
 ///
 /// # Safety
@@ -79,65 +70,45 @@ pub unsafe extern "C" fn aph_fps_cap_label(
     }
 }
 
-/// The cap this run started with: `APH_FPS_CAP` as the game read it at start (a change in
-/// the menu takes effect at the next start). Unset is no cap.
-pub fn start_cap() -> i32 {
-    static CAP: OnceLock<i32> = OnceLock::new();
-    *CAP.get_or_init(|| crate::fps_cap::parse(&std::env::var("APH_FPS_CAP").unwrap_or_default()))
+/// The frame rate the game paces itself to now (crates/engine/src/acit: the game clock and the
+/// frame limiter): [`crate::limit::now`].
+pub fn aph_fps_cap_game() -> i32 {
+    crate::limit::now().0 as i32
 }
 
-/// The frame rate the game paces itself to (crates/engine/src/acit: the game clock and the
-/// frame limiter): the cap, the display's rate for Display refresh, and
-/// [`crate::fps_cap::UNLOCKED_FPS`] for no cap; under Variable refresh, at most a few frames
-/// under the display's rate ([`crate::fps_cap::with_present_limit`]).
-pub fn aph_fps_cap_game() -> i32 {
-    static DISPLAY_HZ: AtomicI32 = AtomicI32::new(0);
-    let cap = start_cap();
-    // SAFETY: a plain read of an atomic in the host menu.
-    let live = unsafe { rsx_host_ui_display_hz() };
-    if cap == crate::fps_cap::AUTO {
-        // Automatic's step, and at most 30 away from play (the game's menus, loads and
-        // cutscenes) or while the host menu is up.
-        let fps = crate::thermal::live_fps();
-        // SAFETY: a plain read of the host menu's state.
-        return if crate::thermal::away_now() || unsafe { rsx_host_ui_capturing() } != 0 {
-            fps.min(30)
-        } else {
-            fps
-        } as i32;
-    }
-    let fps = if cap == crate::fps_cap::DISPLAY {
-        crate::fps_cap::game_fps(cap, crate::fps_cap::pinned_display_hz(&DISPLAY_HZ, live))
-    } else {
-        crate::fps_cap::game_fps(cap, 0)
-    };
-    // Variable refresh follows the display the window is on now (a fullscreen mode switch or a
-    // move to another display changes it); its cap is over 60, so the pace never crosses 60.
-    crate::fps_cap::with_present_limit(
-        fps,
-        live,
-        perihelion_runtime::rsx::present_mode::current_limit(),
-    ) as i32
+/// The most frames a second the game may run at ([`crate::boot::game::Boot::max_fps`]).
+/// `APH_GAME_MAX_FPS=0` lifts it, for tests only: it is in no menu and no settings file.
+fn max_fps() -> Option<u32> {
+    static LIFTED: OnceLock<bool> = OnceLock::new();
+    let lifted = *LIFTED.get_or_init(|| std::env::var("APH_GAME_MAX_FPS").is_ok_and(|v| v == "0"));
+    crate::boot::game::BOOT.max_fps.filter(|_| !lifted)
 }
 
 /// The console's vblank period in microseconds ([`crate::boot::frame_clock`] reads it every pass
-/// of its loop): `APH_VBLANK_HZ` when set (10 to 1000), else [`crate::fps_cap::vblank_hz`]
-/// of the pacing rate. Logs the rates when they change.
+/// of its loop): `APH_VBLANK_HZ` when set (10 to 1000), else what [`crate::fps_cap::paced`]
+/// gives for the pacing rate and the game. Logs the rates when they change.
 #[unsafe(no_mangle)]
 pub extern "C" fn aph_vblank_us() -> u64 {
     static SET: OnceLock<Option<f64>> = OnceLock::new();
     static LAST: AtomicU64 = AtomicU64::new(0);
+    // A Crack in Time takes the menu's changes at its own frame's end.
+    #[cfg(not(feature = "game-acit"))]
+    crate::limit::frame_end();
     let set = *SET.get_or_init(|| {
         std::env::var("APH_VBLANK_HZ")
             .ok()
             .and_then(|v| v.trim().parse::<f64>().ok())
             .filter(|hz| (10.0..=1000.0).contains(hz))
     });
-    let fps = aph_fps_cap_game() as u32;
-    let hz = set.unwrap_or(f64::from(crate::fps_cap::vblank_hz(fps)));
+    let (fps, vblank_hz) = crate::fps_cap::paced(
+        aph_fps_cap_game() as u32,
+        max_fps(),
+        crate::boot::game::BOOT.frame_vblanks,
+    );
+    let hz = set.unwrap_or(f64::from(vblank_hz));
     let us = (1e6 / hz + 0.5) as u64;
     if LAST.swap(us, Ordering::Relaxed) != us {
-        let cap = crate::fps_cap::setting(start_cap());
+        let cap = crate::fps_cap::setting(crate::limit::cap());
         let pace = if fps == crate::fps_cap::UNLOCKED_FPS {
             "no cap".to_string()
         } else {
@@ -204,7 +175,7 @@ pub extern "C" fn aph_mouse_keep_motion() -> i32 {
     i32::from(!MOUSE_DROP_NEXT.swap(false, Ordering::Relaxed))
 }
 
-/// C representation of a connected display passed from SDL (`rsx_vulkan_backend.c` / `rsx_host_ui.c`).
+/// C representation of a connected display passed from SDL (`rsx_host_ui.h`).
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct AphDisplayInfo {
@@ -531,6 +502,7 @@ pub extern "C" fn aph_display_restore_mode() {
 ///
 /// # Safety
 /// `text` is null or a NUL-terminated string.
+#[cfg(feature = "game-acit")]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn aph_aim_assist_parse(text: *const std::ffi::c_char) -> i32 {
     if text.is_null() {
@@ -544,6 +516,7 @@ pub unsafe extern "C" fn aph_aim_assist_parse(text: *const std::ffi::c_char) -> 
 ///
 /// # Safety
 /// `out` is null or points to `n` writable bytes.
+#[cfg(feature = "game-acit")]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn aph_aim_assist_setting(val: i32, out: *mut std::ffi::c_char, n: usize) {
     // SAFETY: the caller's contract.
@@ -551,6 +524,7 @@ pub unsafe extern "C" fn aph_aim_assist_setting(val: i32, out: *mut std::ffi::c_
 }
 
 /// Next Aim assist choice in the in-game Settings menu.
+#[cfg(feature = "game-acit")]
 #[unsafe(no_mangle)]
 pub extern "C" fn aph_aim_assist_next(val: i32, dir: i32) -> i32 {
     crate::aim::menu_next(val, dir)
@@ -560,6 +534,7 @@ pub extern "C" fn aph_aim_assist_next(val: i32, dir: i32) -> i32 {
 ///
 /// # Safety
 /// `out` is null or points to `n` writable bytes.
+#[cfg(feature = "game-acit")]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn aph_aim_assist_label(val: i32, out: *mut std::ffi::c_char, n: usize) {
     // SAFETY: the caller's contract.
@@ -567,12 +542,14 @@ pub unsafe extern "C" fn aph_aim_assist_label(val: i32, out: *mut std::ffi::c_ch
 }
 
 /// Current live Aim assist value (`AUTO`, `0`, or `100..=300`).
+#[cfg(feature = "game-acit")]
 #[unsafe(no_mangle)]
 pub extern "C" fn aph_aim_assist_get() -> i32 {
     crate::aim::live_get()
 }
 
 /// Updates the live Aim assist setting immediately (applied to weapon slots on the next frame).
+#[cfg(feature = "game-acit")]
 #[unsafe(no_mangle)]
 pub extern "C" fn aph_aim_assist_set(val: i32) {
     crate::aim::live_set(val);
@@ -582,6 +559,7 @@ pub extern "C" fn aph_aim_assist_set(val: i32) {
 ///
 /// # Safety
 /// `text` is null or a NUL-terminated string.
+#[cfg(feature = "game-acit")]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn aph_long_range_shots_parse(text: *const std::ffi::c_char) -> i32 {
     if text.is_null() {
@@ -596,6 +574,7 @@ pub unsafe extern "C" fn aph_long_range_shots_parse(text: *const std::ffi::c_cha
 ///
 /// # Safety
 /// `out` is null or points to `n` writable bytes.
+#[cfg(feature = "game-acit")]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn aph_long_range_shots_label(on: i32, out: *mut std::ffi::c_char, n: usize) {
     // SAFETY: the caller's contract.

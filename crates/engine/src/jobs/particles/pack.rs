@@ -1,6 +1,7 @@
 //! The packed numbers the particle job's functions read and write: 16-bit floats, bytes, and
 //! directions as two angles.
 
+use crate::jobs::simd::map;
 use perihelion_runtime::spu::Q;
 use perihelion_runtime::spu::float::Fpu;
 use perihelion_runtime::spu::ls::Ls;
@@ -90,7 +91,7 @@ pub fn pack_vectors(ls: &mut Ls, to: u32, v: &[W; 8]) {
 fn directions<L: Lanes>(o: &mut L, angles: L::V) -> [W; 2] {
     let (s, c) = sin_cos(o, angles);
     let (s, c) = (L::w(s), L::w(c));
-    [0, 2].map(|i| {
+    map!([0, 2], |i| {
         let v = o.fm(
             L::v([c[i + 1], s[i + 1], c[i], 0]),
             L::v([s[i], s[i], ONE, 0]),

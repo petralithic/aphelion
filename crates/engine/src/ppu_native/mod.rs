@@ -130,7 +130,7 @@ mod slow {
         pub fn vm_write64(a: u64, v: u64);
         pub fn ppu_vst_coh(ea: u32, src: *const u8, n: u32);
         pub fn ppu_stwcx32(ea: u64, expected: u32, val: u32) -> i32;
-        /// A bit per 128-byte line a PPU thread has ever reserved (Perihelion ppu_loader.cpp).
+        /// A bit per 128-byte line a PPU thread has ever reserved (Perihelion ppu/reserve.rs).
         pub static ppu_resv_line_g: [std::sync::atomic::AtomicU8; 1 << 22];
     }
 }

@@ -229,7 +229,7 @@ fn mesh(
         (own, near, from.map(|x| f.fa(x, radius)), 0)
     } else {
         let (length, (out, into)) = obj::capsule(f, from, to, &obj::consts(p));
-        let rows = simd::wide(|| obj::product_of(f, into, own));
+        let rows = simd::wide!(obj::product_of(f, into, own));
         for (at, q) in (0x20..)
             .step_by(16)
             .zip(into.iter().chain(&out).chain(&rows))
@@ -247,8 +247,8 @@ fn mesh(
     let mut r: Regs = [[0; 4]; 128];
     r[1] = [sp; 4];
     if vertices != 0 {
-        let offset = simd::wide(|| obj::csflt145(ls.q(points).0));
-        let origin = simd::wide(|| obj::origin_of(f, rows, offset));
+        let offset = simd::wide!(obj::csflt145(ls.q(points).0));
+        let origin = simd::wide!(obj::origin_of(f, rows, offset));
         let last = [origin[0], origin[1], origin[2], rows[3][3]];
         for (at, q) in (0..).step_by(16).zip([rows[0], rows[1], rows[2], last]) {
             ls.set_q(matrix + at, Q(q));
@@ -271,7 +271,7 @@ fn mesh(
         group,
         [flat; 4],
     ];
-    let count = simd::wide(|| obj::gathers(p, &mut r, 0, args));
+    let count = simd::wide!(obj::gathers(p, &mut r, 0, args));
     Some(Mesh {
         triangles,
         table,

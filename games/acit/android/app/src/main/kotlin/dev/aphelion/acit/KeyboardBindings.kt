@@ -6,7 +6,7 @@ internal object KeyboardBindings {
         arrayOf("CROSS", "Cross: jump", "Space,Return"), arrayOf("CIRCLE", "Circle: back / action", "E,Backspace"),
         arrayOf("SQUARE", "Square: melee", "F"), arrayOf("TRIANGLE", "Triangle: quick select", "Q"),
         arrayOf("L1", "L1: strafe", "Mouse3"), arrayOf("R1", "R1: fire", "Mouse1"),
-        arrayOf("L2", "L2", "Left Ctrl"), arrayOf("R2", "R2", "Right Shift"), arrayOf("L3", "L3: sprint", "Left Shift,V"),
+        arrayOf("L2", "L2", "Left Ctrl"), arrayOf("R2", "R2", "Right Shift"), arrayOf("L3", "L3", "Left Shift,V"),
         arrayOf("R3", "R3", "Mouse2,B"), arrayOf("START", "Start: pause", "Escape,P"), arrayOf("SELECT", "Select: map", "Tab,M"),
         arrayOf("UP", "D-pad up", "Up,1"), arrayOf("DOWN", "D-pad down", "Down,3"),
         arrayOf("LEFT", "D-pad left", "Left,4"), arrayOf("RIGHT", "D-pad right", "Right,2"),

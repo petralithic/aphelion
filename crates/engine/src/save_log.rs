@@ -1,9 +1,10 @@
 //! "Save the log" in the Settings menu: a copy of this run's log where the player finds it, in
-//! the device's Downloads. The launchers offer it too, for a game that doesn't start.
+//! the device's Downloads, with the two runs before it: after a hang or a crash the player starts
+//! the game again to save it. The launchers offer it too, for a game that doesn't start.
 
 use std::ffi::{c_int, c_void};
 use std::fs::{self, File, OpenOptions};
-use std::io;
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 /// This run's log so far.
@@ -12,6 +13,54 @@ fn source() -> Option<PathBuf> {
     return crate::boot::android::log::run_log();
     #[cfg(not(target_os = "android"))]
     std::env::var_os("APH_LOG_FILE").map(PathBuf::from)
+}
+
+/// How many earlier runs go along, and the newest bytes of each.
+const EARLIER: usize = 2;
+const EARLIER_BYTES: u64 = 4 << 20;
+
+/// The runs before `log`, newest first: beside it on a phone, in `logs` beside it elsewhere. Their
+/// names have the time in them, so they sort by it.
+fn earlier(log: &Path) -> Vec<PathBuf> {
+    let Some(dir) = log.parent() else {
+        return Vec::new();
+    };
+    let named = |dir: &Path, start: &str| -> Vec<PathBuf> {
+        fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                let name = p.file_name().unwrap_or_default().to_string_lossy();
+                name.starts_with(start) && name.ends_with(".txt") && p != log
+            })
+            .collect()
+    };
+    let mut all = named(dir, "run-");
+    if all.is_empty() {
+        all = named(&dir.join("logs"), "log-");
+    }
+    all.sort_by(|a, b| b.cmp(a));
+    all.truncate(EARLIER);
+    all
+}
+
+/// Writes `log` and the runs before it. One of those that can't be read is left out.
+fn write_all(log: &mut File, before: &[PathBuf], to: &mut File) -> io::Result<()> {
+    io::copy(log, to)?;
+    for p in before {
+        let Ok(mut f) = File::open(p) else { continue };
+        let name = p.file_name().unwrap_or_default().to_string_lossy();
+        writeln!(to, "\n---- an earlier run: {name} ----")?;
+        let len = f.metadata()?.len();
+        if len > EARLIER_BYTES {
+            writeln!(to, "[log] its newest {} MB", EARLIER_BYTES >> 20)?;
+            f.seek(SeekFrom::Start(len - EARLIER_BYTES))?;
+        }
+        io::copy(&mut f.take(EARLIER_BYTES), to)?;
+    }
+    Ok(())
 }
 
 /// The first of the player's folders that is there: Downloads, or a phone's Documents.
@@ -31,7 +80,7 @@ fn home() -> Option<PathBuf> {
     std::env::var_os(name).map(PathBuf::from)
 }
 
-/// Copies `log` into `dir` as aphelion-log-`when`.txt, or -2 and so on when there is one.
+/// Copies `log` and the runs before it into `dir` as aphelion-log-`when`.txt, or -2 and so on when there is one.
 fn copy(log: &Path, dir: &Path, when: &str) -> io::Result<PathBuf> {
     let mut from = File::open(log)?;
     let mut n = 1;
@@ -56,7 +105,7 @@ fn copy(log: &Path, dir: &Path, when: &str) -> io::Result<PathBuf> {
             Err(e) => return Err(e),
         }
     };
-    if let Err(e) = io::copy(&mut from, &mut file) {
+    if let Err(e) = write_all(&mut from, &earlier(log), &mut file) {
         drop(file);
         let _ = fs::remove_file(&to);
         return Err(e);
@@ -115,6 +164,39 @@ mod tests {
         assert_eq!(fs::read(to.join("aphelion-log-now.txt")).unwrap(), b"one");
         assert!(copy(&t.join("none"), &to, "now").is_err());
         assert_eq!(fs::read_dir(&to).unwrap().count(), 2);
+        fs::remove_dir_all(&t).unwrap();
+    }
+
+    #[test]
+    fn the_two_runs_before_go_along() {
+        let t = std::env::temp_dir().join(format!("aph-save-log-runs-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&t);
+        let (phone, computer, to) = (t.join("runs"), t.join("data"), t.join("to"));
+        for d in [&phone, &computer.join("logs"), &to] {
+            fs::create_dir_all(d).unwrap();
+        }
+        for n in 1..=4 {
+            fs::write(
+                phone.join(format!("run-2027010{n}-000000.txt")),
+                format!("p{n}"),
+            )
+            .unwrap();
+            fs::write(
+                computer.join(format!("logs/log-2027010{n}.txt")),
+                format!("c{n}"),
+            )
+            .unwrap();
+        }
+        fs::write(computer.join("log.txt"), "now").unwrap();
+        let saved = |log: &Path| fs::read_to_string(copy(log, &to, "x").unwrap()).unwrap();
+        assert_eq!(
+            saved(&phone.join("run-20270104-000000.txt")),
+            "p4\n---- an earlier run: run-20270103-000000.txt ----\np3\
+             \n---- an earlier run: run-20270102-000000.txt ----\np2"
+        );
+        let c = saved(&computer.join("log.txt"));
+        assert!(c.starts_with("now\n") && c.contains("c4") && c.contains("c3"));
+        assert!(!c.contains("c2"));
         fs::remove_dir_all(&t).unwrap();
     }
 }

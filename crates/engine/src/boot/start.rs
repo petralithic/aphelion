@@ -25,7 +25,7 @@ const STACK_TOP: u32 = 0x0FF0_0000;
 type GuestCaller = unsafe extern "C" fn(u32, u64, u64, u64, u64, u64, u64, u64, u64);
 
 unsafe extern "C" {
-    // The runtime's boot (ppu_loader.cpp, ppu_hle.cpp, the generated lift).
+    // The runtime's boot (Perihelion crates/runtime/src/ppu, the generated lift).
     fn ppu_load_elf(path: *const c_char) -> u32;
     fn ppu_recomp_register();
     fn ppu_hle_init();
@@ -56,7 +56,7 @@ unsafe extern "C" {
     static g_sys_process_exit_code: i32;
     /// cellGcmSys.c: the runtime's GCM window.
     static mut ppu_hle_inject_base: u32;
-    /// ppu_loader.cpp: the inline memory window ends below the GCM page.
+    /// Perihelion ppu/memory.rs: the inline memory window ends below the GCM page.
     static mut ppu_inl_clip_hole: c_int;
     /// sys_memory.c: where sys_mmapper regions start.
     static mut sys_mapper_base: u32;
@@ -231,7 +231,7 @@ fn prepare_shaders() -> ! {
         .ok()
         .and_then(|t| CString::new(t).ok())
         .unwrap_or_else(|| c"Aphelion".into());
-    crate::aspect::aph_aspect_start();
+    super::game::view_start();
     // SAFETY: the renderer's init with a live title; then its prepare.
     if unsafe { super::sys::rsx_vulkan_backend_init(1280, 720, title.as_ptr()) } != 0 {
         elog!("[prepare] Vulkan init failed");
@@ -253,11 +253,41 @@ fn prepare_shaders() -> ! {
     super::sys::exit_now(if r == 0 { 0 } else { 1 });
 }
 
+/// Battery saver's preset over the player's own settings, once every platform has read them: here
+/// and not in the launchers, so that it holds after Restart Game too.
+fn battery_saver() {
+    let get = |k| std::env::var(k).ok();
+    if aphelion_settings::battery_saver_on(get("APH_BATTERY_SAVER").as_deref()) {
+        let cap = get("APH_FPS_CAP").unwrap_or_default();
+        let sets = std::iter::once(("APH_FPS_CAP", aphelion_settings::saver_cap(&cap)))
+            .chain(aphelion_settings::BATTERY_SAVER.iter().copied());
+        let mut changed = Vec::new();
+        for (k, v) in sets {
+            // Never more to draw than the player has now: Minimum and Low are under the PS3's size.
+            let size = |v: &str| v.trim().parse::<f32>().ok();
+            if k == "APH_RES_SCALE"
+                && get(k)
+                    .and_then(|have| size(&have))
+                    .is_some_and(|have| Some(have) < size(v))
+            {
+                continue;
+            }
+            changed.push((k, get(k), v.to_owned()));
+            super::sys::put_env(k, v);
+        }
+        elog!("{}", crate::logs::about::preset(&changed));
+        elog!(
+            "[settings] Battery saver sets: {:?}",
+            aphelion_settings::BATTERY_SAVER
+        );
+    }
+}
+
 /// The game, from the process entry: `args` are the program's arguments (the first its name).
 /// Returns the process's exit status; never returns on Apple when windowed.
 pub fn run(args: &[&CStr]) -> c_int {
     super::restart::remember(); // before anything below changes the environment
-    crate::collrec::acit_collrec_install(); // before any guest thread runs
+    super::game::first(); // before any guest thread runs
     #[cfg(not(target_os = "android"))]
     super::signals::install(); // before SDL starts, so its handlers stay out
     #[cfg(target_os = "android")]
@@ -280,8 +310,7 @@ pub fn run(args: &[&CStr]) -> c_int {
         default_env("APH_HLE_SPURS", "1");
         default_env("APH_KBM", "1");
         default_env("PS3RECOMP_VK_WINDOW", "1");
-        default_env("PS3RECOMP_VK_GUEST_PROGRAMS", "1");
-        default_env("PS3_TITLE", "Ratchet & Clank: A Crack in Time");
+        default_env("PS3_TITLE", super::game::BOOT.title);
     }
 
     // Android's launch reads the launcher's files, APH_PREPARE among them: before the question.
@@ -303,6 +332,8 @@ pub fn run(args: &[&CStr]) -> c_int {
     };
     #[cfg(not(any(windows, target_os = "android")))]
     let program = args.get(1).map(|a| (*a).to_owned());
+    super::suits::first_start();
+    battery_saver();
 
     if program.is_none() && !prepare {
         let name = args
@@ -336,16 +367,14 @@ pub fn run(args: &[&CStr]) -> c_int {
     }
     // SAFETY: the runtime's memory-map settings, written before any guest thread.
     unsafe {
-        // A Crack in Time maps its GCM IO memory at 0x20000000 and its command buffer starts
-        // there, so the runtime's default GCM window sat inside it: command writes clobbered
-        // put/get and the boot hung on a GCM wait at random. Above the PPU stacks instead.
-        ppu_hle_inject_base = 0xE010_0000;
+        if let Some(ea) = super::game::BOOT.gcm_window {
+            ppu_hle_inject_base = ea;
+        }
         // The lift is built with PPU_INL_NO_HOLE: ppu_run ends its window below that page.
         ppu_inl_clip_hole = 1;
-        // The title's 256 MB heap (sys_mmapper_allocate_address) has always been given
-        // 0x20000000, which the write-watch ranges and the prompt scans expect; ps3recomp
-        // v0.19 starts mapper regions at 0x40000000.
-        sys_mapper_base = 0x2000_0000;
+        if let Some(ea) = super::game::BOOT.mapper_base {
+            sys_mapper_base = ea;
+        }
     }
 
     #[cfg(any(windows, target_os = "android"))]
@@ -354,7 +383,7 @@ pub fn run(args: &[&CStr]) -> c_int {
     }
     let Some(program) = program else { return 2 };
 
-    if !crate::menu_archive::init() {
+    if !super::game::before_load() {
         return 1;
     }
     // SAFETY: a NUL-terminated path; the guest space is allocated.
@@ -387,11 +416,11 @@ pub fn run(args: &[&CStr]) -> c_int {
         acit_register_elf_overlays(); // SCREAM synth, reverb: sealed from the loaded EBOOT
         acit_register_extra_overlays();
     }
-    crate::acit::start::ps3_load_prx_modules(); // this game's lifted system PRX
+    super::game::before_firmware();
+    crate::prx::load(); // this game's lifted system PRX
     // SAFETY: as above.
     unsafe { ppu_hle_init() }; // firmware import NID -> HLE handlers
-    crate::acit::start::acit_register_language(); // APH_LANGUAGE over the system language
-    crate::acit::start::acit_register_trophies(); // a higher bolt trophy brings the lower ones
+    super::game::after_firmware();
     // SAFETY: as above.
     unsafe {
         ppu_sysprx_register(); // boot-critical CRT
@@ -404,7 +433,7 @@ pub fn run(args: &[&CStr]) -> c_int {
     }
     #[cfg(feature = "touch-sdl")]
     aphelion_touch::sdl::install(); // the settings are read; no window or pad yet
-    crate::acit::mods::acit_mods_load(); // the image is in memory and nothing has run yet
+    super::game::before_run(); // the image is in memory and nothing has run yet
     // SAFETY: the hook is set before the frame clock or any guest thread starts.
     unsafe { g_ps3_guest_caller = Some(guest_caller) };
 

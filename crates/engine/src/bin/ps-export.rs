@@ -11,7 +11,8 @@
 //! `fp <hash>` line names it). So a replay shows the texture pack's maps as the game does.
 
 use aphelion_engine::shaders::{
-    Effects, REPLACEMENTS, all_effects, compiled, dof_half_programs, replacement, rewritten,
+    Effects, REPLACEMENTS, all_effects, compiled, dof_half_programs, motion_program, replacement,
+    rewritten,
 };
 use std::collections::HashSet;
 use std::path::Path;
@@ -80,6 +81,9 @@ fn export(dir: &Path, dumps: Option<&Path>, effects: Effects) -> Result<(usize, 
             return Err(format!("{}: {e}", path.display()));
         }
     }
+    // The motion image's, for the replacements that read it.
+    let path = dir.join("motion.hlsl");
+    std::fs::write(&path, motion_program()).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut m = 0;
     for (hash, text) in dumps.map_or_else(Vec::new, dumped) {
         let path = dir.join(format!("{hash:016x}.hlsl"));

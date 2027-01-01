@@ -5,11 +5,12 @@
 //! the sorted file names and every byte, and a slot is only ever replaced whole, by renaming a
 //! fully written copy into place. Files from two versions of a slot are never mixed.
 //!
-//! Merging never deletes a slot. A slot only the other side has is added. A slot both sides
-//! have with different contents is replaced only when the other side's play time (the
-//! `DETAIL=H:MM Time Played` line of `PARAM.SFO`) is newer; the copy it replaces goes to the
-//! backups folder. When the times are equal or unknown, ours stays and theirs is kept in the
-//! backups folder as well, so neither is lost.
+//! Merging never deletes a slot. A slot only the other side has is added. For a slot both sides
+//! have with different contents, the savedata folder remembers which version both had last: when
+//! only one side changed since, that side's copy is taken whole. When both did, or nothing is
+//! remembered, the game's own merge decides, else the longer play time (the `DETAIL=H:MM Time
+//! Played` line of `PARAM.SFO`); when that is equal or unknown, ours stays. The copy that is
+//! replaced, or theirs when ours stays, goes to the backups folder, so neither is lost.
 //!
 //! [`pull`] brings another store's newer slots in, [`push`] sends ours out. The other store is a
 //! [`Transport`]: [`DirTransport`] is a folder (another device's savedata pulled over adb, a
@@ -21,15 +22,36 @@
 //! [`games::Game`]; [`games::game_for`] picks it by title id, and unknown games sync whole slots.
 
 pub mod acit;
+#[cfg(feature = "net")]
+pub mod around;
+#[cfg(feature = "net")]
+pub mod cloud;
+pub mod deleted;
+#[cfg(test)]
+mod deleted_tests;
 pub mod games;
 pub mod host;
 #[cfg(feature = "net")]
+pub mod logs;
+#[cfg(feature = "net")]
 pub mod nearby;
+#[cfg(test)]
+mod newest_play;
+pub mod nexus;
+pub mod one_game;
 #[cfg(feature = "net")]
 pub mod peers;
+pub mod qfb;
+#[cfg(feature = "net")]
+pub mod standby;
+pub mod story;
+pub mod testsave;
+pub mod tod;
 pub mod warp;
 
+use deleted::Deletes;
 use games::game_for;
+use one_game::Memory;
 
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -228,6 +250,9 @@ pub enum Step {
         theirs: Slot,
         notes: Vec<String>,
     },
+    /// The player deleted it on one side ([`deleted`]), so it goes on the receiving side too. A pull
+    /// puts our copy in the backups.
+    Delete(Slot),
 }
 
 /// The steps that bring the other side's slots into ours. Slots only we have are left alone.
@@ -268,6 +293,49 @@ pub trait Transport: Send {
     /// # Errors
     /// The store can't be written.
     fn store(&self, name: &str, from: &Path) -> io::Result<()>;
+    /// The versions of slot `name` that devices saved apart, with a folder of each, when the
+    /// store holds more than one ([`Transport::slots`] then lists one of them). Empty
+    /// otherwise.
+    ///
+    /// # Errors
+    /// A version can't be read.
+    fn versions(&self, _name: &str) -> io::Result<Vec<(Slot, PathBuf)>> {
+        Ok(Vec::new())
+    }
+    /// The folder the store's slots are in, which names the store: what a savedata folder
+    /// remembers is about one store. None: nothing is remembered.
+    fn place(&self) -> Option<PathBuf> {
+        None
+    }
+    /// The slots the player deleted, or put back since: the latest mark of each. The store still
+    /// has a copy of a deleted slot, for versions that know no marks.
+    ///
+    /// # Errors
+    /// The store can't be read.
+    fn marks(&self) -> io::Result<deleted::Marks> {
+        Ok(deleted::Marks::new())
+    }
+    /// Adds `new` to the store's marks; of two for a slot the later counts.
+    ///
+    /// # Errors
+    /// The store can't be written.
+    fn mark(&self, _new: &deleted::Marks) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Where a mirror keeps the versions devices saved apart: `.versions/<n>/<slot>`.
+const VERSIONS: &str = ".versions";
+
+/// The versions of slot `name` in the mirror `root`.
+fn mirror_versions(root: &Path, name: &str) -> io::Result<Vec<(Slot, PathBuf)>> {
+    (0..)
+        .map(|n| root.join(VERSIONS).join(n.to_string()))
+        .take_while(|d| d.is_dir())
+        .map(|d| d.join(name))
+        .filter(|d| d.is_dir())
+        .map(|d| Ok((read_slot(&d)?, d)))
+        .collect()
 }
 
 /// Copies the files of one slot directory into another (APFS clones them), keeping each file's
@@ -296,6 +364,31 @@ pub(crate) fn slot_time(dir: &Path) -> io::Result<Option<SystemTime>> {
         newest = newest.max(Some(fs::metadata(path)?.modified()?));
     }
     Ok(newest)
+}
+
+/// When the slot in `a` was saved compared to the one in `b`, to the millisecond (what a sync
+/// keeps); `Equal` when either time isn't known or can't be right (a clock that was never set).
+pub(crate) fn saved_order(a: &Path, b: &Path) -> std::cmp::Ordering {
+    match (saved_ms(a), saved_ms(b)) {
+        (Some(a), Some(b)) => a.cmp(&b),
+        _ => std::cmp::Ordering::Equal,
+    }
+}
+
+/// When the slot in `dir` was saved, in ms since 1970; none when that isn't known or can't be right.
+pub(crate) fn saved_ms(dir: &Path) -> Option<u64> {
+    /// 2020: before any of this could save.
+    const SET: u64 = 1_577_836_800_000;
+    let t = slot_time(dir).ok()??;
+    let ms = t.duration_since(SystemTime::UNIX_EPOCH).ok()?.as_millis();
+    u64::try_from(ms).ok().filter(|&ms| ms > SET)
+}
+
+/// Gives a slot merged from `a` and `b` the later of their times, the same on every device.
+pub(crate) fn set_later_time(out: &Path, a: &Path, b: &Path) -> io::Result<()> {
+    slot_time(a)?
+        .max(slot_time(b)?)
+        .map_or(Ok(()), |t| set_slot_time(out, t))
 }
 
 /// Sets the write time of a slot's files and its directory to `t`.
@@ -401,18 +494,19 @@ fn move_dir(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
-/// Whether the backups already hold a kept copy (`NAME.other`, `NAME.other.2`, ...) of `slot`
+/// Where the backups already hold a kept copy (`NAME.other`, `NAME.other.2`, ...) of `slot`
 /// as it is now.
-fn kept(backups: &Path, slot: &Slot) -> bool {
+fn kept(backups: &Path, slot: &Slot) -> Option<PathBuf> {
     let prefix = format!("{}.other", slot.name);
     fs::read_dir(backups)
         .into_iter()
         .flatten()
         .flatten()
-        .any(|e| {
+        .find(|e| {
             e.file_name().to_string_lossy().starts_with(&prefix)
                 && read_slot(&e.path()).is_ok_and(|s| s.hash == slot.hash)
         })
+        .map(|e| e.path())
 }
 
 /// Holds the sync lock of the savedata directory `dir` (a `.savesync.lock` file in it) until
@@ -472,10 +566,52 @@ enum FieldMerge {
     Both(Vec<String>),
 }
 
+/// Which side of a slot changed since both had the same version.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Changed {
+    Ours,
+    Theirs,
+    /// Both, or nothing is remembered.
+    Both,
+}
+
+/// The version of each slot both sides last had, as [`Memory`] keeps it; none for a store with no
+/// place.
+struct Last(Option<Memory>);
+
+impl Last {
+    fn open(dir: &Path, t: &dyn Transport) -> Self {
+        Self(t.place().map(|p| Memory::of_folder(dir, &p)))
+    }
+
+    fn changed(&self, ours: &Slot, theirs: &Slot) -> Changed {
+        let known = self.0.as_ref().map_or(&[][..], |m| m.known(&ours.name));
+        if known.contains(&theirs.hash) {
+            Changed::Ours
+        } else if known.contains(&ours.hash) {
+            Changed::Theirs
+        } else {
+            Changed::Both
+        }
+    }
+
+    /// Whether `ours` is as the store had it.
+    fn had(&self, ours: &Slot) -> bool {
+        let known = self.0.as_ref().map_or(&[][..], |m| m.known(&ours.name));
+        known.contains(&ours.hash)
+    }
+
+    fn set(&mut self, name: &str, known: Vec<[u8; 32]>) -> io::Result<()> {
+        self.0
+            .as_mut()
+            .map_or(Ok(()), |m| m.remember(name, known, None))
+    }
+}
+
 /// Merges slot directories `a` and `b` of slot `name` field by field into `out` (made only for
 /// [`FieldMerge::Both`]): the base side's files with the merged ones written over them. `None`
 /// when the slot's game has no field merge or either copy isn't a layout it knows; the caller
-/// falls back to the whole-slot rule. On a tie in progress `a` is the base.
+/// falls back to the whole-slot rule. On a tie in progress the contents decide, whichever is `a`.
 fn field_merge(name: &str, a: &Path, b: &Path, out: &Path) -> io::Result<Option<FieldMerge>> {
     let Some(m) = game_for(name).merge(a, b) else {
         return Ok(None);
@@ -485,11 +621,12 @@ fn field_merge(name: &str, a: &Path, b: &Path, out: &Path) -> io::Result<Option<
             .iter()
             .all(|(f, bytes)| fs::read(dir.join(f)).is_ok_and(|have| have == *bytes))
     };
-    if same_as(a) {
-        return Ok(Some(FieldMerge::A));
-    }
-    if same_as(b) {
-        return Ok(Some(FieldMerge::B));
+    match (same_as(a), same_as(b)) {
+        // Only their other files differ.
+        (true, true) if m.base_is_b => return Ok(Some(FieldMerge::B)),
+        (true, _) => return Ok(Some(FieldMerge::A)),
+        (false, true) => return Ok(Some(FieldMerge::B)),
+        (false, false) => {}
     }
     if out.exists() {
         fs::remove_dir_all(out)?; // our own leftover from an interrupted merge
@@ -498,6 +635,7 @@ fn field_merge(name: &str, a: &Path, b: &Path, out: &Path) -> io::Result<Option<
     for (f, bytes) in &m.files {
         fs::write(out.join(f), bytes)?;
     }
+    set_later_time(out, a, b)?;
     Ok(Some(FieldMerge::Both(m.notes)))
 }
 
@@ -510,13 +648,31 @@ fn field_merge(name: &str, a: &Path, b: &Path, out: &Path) -> io::Result<Option<
 /// # Errors
 /// A slot can't be read, copied or moved. Steps before the failing one stay done.
 pub fn pull(dir: &Path, backups: &Path, t: &dyn Transport) -> io::Result<Vec<Step>> {
-    pull_except(dir, backups, t, &|_| false).map(|(steps, _)| steps)
+    pull_except(dir, backups, t, &|_| true, &|_| false, true).map(|(steps, _)| steps)
 }
 
-/// [`pull`] while the game runs (Sync now in the in-game menu).
+/// [`pull`] for one game: only the slots under its title ids `ids`. A store can hold every
+/// game's slots, and the others are not for this game's savedata folder.
+///
+/// # Errors
+/// As [`pull`].
+pub fn pull_only(
+    dir: &Path,
+    backups: &Path,
+    t: &dyn Transport,
+    ids: &[&str],
+) -> io::Result<Vec<Step>> {
+    let ours = |name: &str| games::is_under(ids, name);
+    pull_except(dir, backups, t, &ours, &|_| false, true).map(|(steps, _)| steps)
+}
+
+/// [`pull_only`] while the game runs (Sync now in the in-game menu).
 ///
 /// Our slots whose files changed within `quiet` may be mid-save, so they are left as they are and named in the second list;
 /// they sync once the game has finished with them. Same rule as the [`Watcher`].
+///
+/// `playing`: a game has its save in memory and will write that over what is brought in here, so
+/// what is brought in doesn't count as had: the next sync still knows the game's save has none of it.
 ///
 /// # Errors
 /// As [`pull`].
@@ -524,15 +680,19 @@ pub fn pull_quiet(
     dir: &Path,
     backups: &Path,
     t: &dyn Transport,
+    ids: &[&str],
     quiet: std::time::Duration,
+    playing: bool,
 ) -> io::Result<(Vec<Step>, Vec<String>)> {
     let now = std::time::SystemTime::now();
-    pull_except(dir, backups, t, &|name| {
+    let ours = |name: &str| games::is_under(ids, name);
+    let busy = |name: &str| {
         let slot = dir.join(name);
         slot.is_dir()
             && newest_change(&slot)
                 .map_or(true, |t| now.duration_since(t).unwrap_or_default() < quiet)
-    })
+    };
+    pull_except(dir, backups, t, &ours, &busy, !playing)
 }
 
 impl Step {
@@ -540,7 +700,7 @@ impl Step {
     #[must_use]
     pub fn name(&self) -> &str {
         match self {
-            Self::Same(t) | Self::Add(t) => &t.name,
+            Self::Same(t) | Self::Add(t) | Self::Delete(t) => &t.name,
             Self::Replace { theirs, .. }
             | Self::KeepOurs { theirs, .. }
             | Self::Conflict { theirs, .. }
@@ -549,18 +709,31 @@ impl Step {
     }
 }
 
-/// [`pull`], leaving the slots `busy` names as they are: returns the steps taken and the
-/// slots left.
+/// [`pull`] of the slots `wanted` names, leaving those `busy` names as they are: returns the
+/// steps taken and the slots left. `remember`: what is here now counts as had.
 fn pull_except(
     dir: &Path,
     backups: &Path,
     t: &dyn Transport,
+    wanted: &dyn Fn(&str) -> bool,
     busy: &dyn Fn(&str) -> bool,
+    remember: bool,
 ) -> io::Result<(Vec<Step>, Vec<String>)> {
     fs::create_dir_all(dir)?;
     let _lock = lock_dir(dir)?;
+    let mut last = Last::open(dir, t);
     let mut held = Vec::new();
-    let mut steps = plan(&read_savedata(dir)?, &t.slots()?);
+    let mut theirs = t.slots()?;
+    theirs.retain(|s| wanted(&s.name));
+    // Our slots first: one the game deletes in between is then in its deleted folder.
+    let mut ours = read_savedata(dir)?;
+    let mut deletes = Deletes::open(dir, t)?;
+    // A running game has its save open; what was deleted elsewhere goes before the next start.
+    let wait = |name: &str| !remember || !wanted(name) || busy(name);
+    let gone = deletes.apply(&ours, backups, &wait, &|s| last.had(s))?;
+    ours.retain(|o| gone.iter().all(|g| g.name != o.name));
+    deletes.hide(t, &mut theirs);
+    let mut steps = plan(&ours, &theirs);
     steps.retain(|s| {
         let wait = !matches!(s, Step::Same(_)) && busy(s.name());
         if wait {
@@ -569,42 +742,80 @@ fn pull_except(
         !wait
     });
     for step in &mut steps {
-        if let Step::Replace { ours, theirs }
-        | Step::KeepOurs { ours, theirs }
-        | Step::Conflict { ours, theirs } = step
-        {
-            let staged = stage(t, dir, theirs)?;
-            let merged = dir.join(format!(".merged-{}", theirs.name));
-            let result = field_merge(&ours.name, &dir.join(&ours.name), &staged, &merged);
-            let (ours, theirs) = (ours.clone(), theirs.clone());
-            match result? {
-                Some(FieldMerge::A) => {
-                    fs::remove_dir_all(&staged)?;
-                    *step = Step::KeepOurs { ours, theirs };
-                }
-                Some(FieldMerge::B) => {
-                    swap_in(dir, &theirs.name, &staged, backups)?;
-                    *step = Step::Replace { ours, theirs };
-                }
-                Some(FieldMerge::Both(notes)) => {
-                    fs::remove_dir_all(&staged)?;
-                    swap_in(dir, &theirs.name, &merged, backups)?;
-                    *step = Step::Merged {
-                        ours,
-                        theirs,
-                        notes,
-                    };
-                }
-                None => {
-                    fs::remove_dir_all(&staged)?;
-                    whole_slot_pull(dir, backups, t, step)?;
-                }
-            }
-            continue;
+        let theirs = match step {
+            Step::Same(t) | Step::Add(t) | Step::Delete(t) => t.hash,
+            Step::Replace { theirs, .. }
+            | Step::KeepOurs { theirs, .. }
+            | Step::Conflict { theirs, .. }
+            | Step::Merged { theirs, .. } => theirs.hash,
+        };
+        pull_one(dir, backups, t, &last, step)?;
+        // A conflict stays one until the player goes on with a copy.
+        if remember && !matches!(step, Step::Conflict { .. }) {
+            last.set(step.name(), vec![theirs])?;
         }
-        whole_slot_pull(dir, backups, t, step)?;
     }
+    steps.splice(0..0, gone.into_iter().map(Step::Delete));
     Ok((steps, held))
+}
+
+/// One step of a pull, which becomes what was done.
+fn pull_one(
+    dir: &Path,
+    backups: &Path,
+    t: &dyn Transport,
+    last: &Last,
+    step: &mut Step,
+) -> io::Result<()> {
+    let (Step::Replace { ours, theirs }
+    | Step::KeepOurs { ours, theirs }
+    | Step::Conflict { ours, theirs }) = step
+    else {
+        return whole_slot_pull(dir, backups, t, step);
+    };
+    let (ours, theirs) = (ours.clone(), theirs.clone());
+    let changed = last.changed(&ours, &theirs);
+    if changed == Changed::Ours {
+        *step = Step::KeepOurs { ours, theirs };
+        return Ok(());
+    }
+    let here = dir.join(&ours.name);
+    let staged = stage(t, dir, &theirs)?;
+    if changed == Changed::Theirs {
+        if game_for(&ours.name).put_back(&staged, &here) {
+            fs::remove_dir_all(&staged)?;
+            *step = Step::KeepOurs { ours, theirs };
+        } else {
+            swap_in(dir, &theirs.name, &staged, backups)?;
+            *step = Step::Replace { ours, theirs };
+        }
+        return Ok(());
+    }
+    let merged = dir.join(format!(".merged-{}", theirs.name));
+    match field_merge(&ours.name, &here, &staged, &merged)? {
+        Some(FieldMerge::A) => {
+            fs::remove_dir_all(&staged)?;
+            *step = Step::KeepOurs { ours, theirs };
+        }
+        Some(FieldMerge::B) => {
+            swap_in(dir, &theirs.name, &staged, backups)?;
+            *step = Step::Replace { ours, theirs };
+        }
+        Some(FieldMerge::Both(notes)) => {
+            fs::remove_dir_all(&staged)?;
+            swap_in(dir, &theirs.name, &merged, backups)?;
+            *step = Step::Merged {
+                ours,
+                theirs,
+                notes,
+            };
+        }
+        None => {
+            fs::remove_dir_all(&staged)?;
+            whole_slot_pull(dir, backups, t, step)?;
+        }
+    }
+    Ok(())
 }
 
 /// One step of a pull by the whole-slot rule (newer play time wins).
@@ -617,7 +828,7 @@ fn whole_slot_pull(dir: &Path, backups: &Path, t: &dyn Transport, step: &Step) -
         Step::Conflict { theirs, .. } => {
             // Their copy, checked against its listed hash, kept once: a pull before every
             // start would otherwise add another copy of the same conflict each time.
-            if !kept(backups, theirs) {
+            if kept(backups, theirs).is_none() {
                 let staged = stage(t, dir, theirs)?;
                 fs::create_dir_all(backups)?;
                 move_dir(
@@ -626,7 +837,7 @@ fn whole_slot_pull(dir: &Path, backups: &Path, t: &dyn Transport, step: &Step) -
                 )?;
             }
         }
-        Step::Same(_) | Step::KeepOurs { .. } | Step::Merged { .. } => {}
+        Step::Same(_) | Step::KeepOurs { .. } | Step::Merged { .. } | Step::Delete(_) => {}
     }
     Ok(())
 }
@@ -641,68 +852,136 @@ fn whole_slot_pull(dir: &Path, backups: &Path, t: &dyn Transport, step: &Step) -
 /// A slot can't be read or stored.
 pub fn push(dir: &Path, t: &dyn Transport) -> io::Result<Vec<Step>> {
     let _lock = dir.is_dir().then(|| lock_dir(dir)).transpose()?;
-    let slots = read_savedata(dir)?;
-    push_slots(dir, &slots, t)
+    push_slots(dir, dir, read_savedata(dir)?, t, &|_| true)
 }
 
-/// [`push`] for the given slots of `dir` (their directories are `dir/<name>`).
-fn push_slots(dir: &Path, slots: &[Slot], t: &dyn Transport) -> io::Result<Vec<Step>> {
-    let mut steps = plan(&t.slots()?, slots);
-    for step in &mut steps {
-        match step {
-            Step::Add(ours) => t.store(&ours.name, &dir.join(&ours.name))?,
-            Step::Replace {
-                ours: stored,
-                theirs: ours,
-            }
-            | Step::KeepOurs {
-                ours: stored,
-                theirs: ours,
-            }
-            | Step::Conflict {
-                ours: stored,
-                theirs: ours,
-            } => {
-                let staged = stage(t, dir, stored)?;
-                let merged = dir.join(format!(".merged-{}", ours.name));
-                let result = field_merge(&ours.name, &dir.join(&ours.name), &staged, &merged);
-                fs::remove_dir_all(&staged)?;
-                let (stored, ours) = (stored.clone(), ours.clone());
-                match result? {
-                    Some(FieldMerge::A) => {
-                        t.store(&ours.name, &dir.join(&ours.name))?;
-                        *step = Step::Replace {
-                            ours: stored,
-                            theirs: ours,
-                        };
-                    }
-                    Some(FieldMerge::B) => {
-                        *step = Step::KeepOurs {
-                            ours: stored,
-                            theirs: ours,
-                        };
-                    }
-                    Some(FieldMerge::Both(notes)) => {
-                        let sent = t.store(&ours.name, &merged);
-                        fs::remove_dir_all(&merged)?;
-                        sent?;
-                        *step = Step::Merged {
-                            ours: stored,
-                            theirs: ours,
-                            notes,
-                        };
-                    }
-                    None => {
-                        if matches!(step, Step::Replace { .. }) {
-                            t.store(&ours.name, &dir.join(&ours.name))?;
-                        }
-                    }
-                }
-            }
-            Step::Same(_) | Step::Merged { .. } => {}
-        }
+/// [`push`] for one game: only the slots under its title ids `ids`. Another game's slots in
+/// `dir` (an app that synced every slot put them there) stay there and are not sent.
+///
+/// # Errors
+/// As [`push`].
+pub fn push_only(dir: &Path, t: &dyn Transport, ids: &[&str]) -> io::Result<Vec<Step>> {
+    let _lock = dir.is_dir().then(|| lock_dir(dir)).transpose()?;
+    let mut slots = read_savedata(dir)?;
+    slots.retain(|s| games::is_under(ids, &s.name));
+    push_slots(dir, dir, slots, t, &|name| games::is_under(ids, name))
+}
+
+/// [`push`] for the slots `slots` of the savedata folder `savedata`, whose copies to send are
+/// `dir/<name>`, and for the deletes of the slots `wanted` names.
+fn push_slots(
+    savedata: &Path,
+    dir: &Path,
+    mut slots: Vec<Slot>,
+    t: &dyn Transport,
+    wanted: &dyn Fn(&str) -> bool,
+) -> io::Result<Vec<Step>> {
+    let mut theirs = t.slots()?;
+    if !savedata.is_dir() {
+        return Ok(Vec::new());
     }
-    Ok(steps)
+    let mut last = Last::open(savedata, t);
+    let mut deletes = Deletes::open(savedata, t)?;
+    deletes.before_push(&mut slots, &|s| last.had(s))?;
+    let mut done = send_deletes(&mut deletes, t, &theirs, wanted)?;
+    // The deleted version is no save to merge with.
+    deletes.hide(t, &mut theirs);
+    let mut steps = plan(&theirs, &slots);
+    for step in &mut steps {
+        push_one(dir, t, &mut last, step)?;
+    }
+    deletes.send_kept(t, &slots)?;
+    done.append(&mut steps);
+    Ok(done)
+}
+
+/// Tells the store what was deleted here; `theirs` are its slots.
+fn send_deletes(
+    deletes: &mut Deletes,
+    t: &dyn Transport,
+    theirs: &[Slot],
+    wanted: &dyn Fn(&str) -> bool,
+) -> io::Result<Vec<Step>> {
+    let sent = deletes.send(t, wanted)?;
+    let slot = |(name, hash): (String, [u8; 32])| {
+        let stored = theirs.iter().find(|s| s.name == name && s.hash == hash);
+        stored.cloned().unwrap_or(Slot {
+            name,
+            hash,
+            size: 0,
+            play_minutes: None,
+            place: None,
+            title: None,
+        })
+    };
+    Ok(sent.into_iter().map(slot).map(Step::Delete).collect())
+}
+
+/// One step of a push, which becomes what was done.
+fn push_one(dir: &Path, t: &dyn Transport, last: &mut Last, step: &mut Step) -> io::Result<()> {
+    let (stored, ours) = match step {
+        Step::Same(s) => return last.set(&s.name, vec![s.hash]),
+        Step::Add(ours) => {
+            t.store(&ours.name, &dir.join(&ours.name))?;
+            return last.set(&ours.name, vec![ours.hash]);
+        }
+        Step::Merged { .. } | Step::Delete(_) => return Ok(()),
+        Step::Replace { ours, theirs }
+        | Step::KeepOurs { ours, theirs }
+        | Step::Conflict { ours, theirs } => (ours.clone(), theirs.clone()),
+    };
+    let here = dir.join(&ours.name);
+    let merged = dir.join(format!(".merged-{}", ours.name));
+    let changed = last.changed(&ours, &stored);
+    let result = if changed == Changed::Ours {
+        Some(FieldMerge::A)
+    } else {
+        let staged = stage(t, dir, &stored)?;
+        let r = if changed == Changed::Both {
+            field_merge(&ours.name, &here, &staged, &merged)
+        } else if game_for(&ours.name).put_back(&staged, &here) {
+            Ok(Some(FieldMerge::A))
+        } else {
+            Ok(Some(FieldMerge::B)) // the next pull takes it
+        };
+        fs::remove_dir_all(&staged)?;
+        r?
+    };
+    let deliver = |last: &mut Last, from: &Path| {
+        // Both, until it is sent: killed in between, ours is still the one that changed.
+        last.set(&ours.name, vec![stored.hash, ours.hash])?;
+        t.store(&ours.name, from)?;
+        last.set(&ours.name, vec![ours.hash])
+    };
+    match result {
+        Some(FieldMerge::A) => {
+            deliver(last, &here)?;
+            *step = Step::Replace {
+                ours: stored,
+                theirs: ours,
+            };
+        }
+        Some(FieldMerge::B) => {
+            last.set(&ours.name, vec![ours.hash])?;
+            *step = Step::KeepOurs {
+                ours: stored,
+                theirs: ours,
+            };
+        }
+        Some(FieldMerge::Both(notes)) => {
+            let sent = deliver(last, &merged);
+            fs::remove_dir_all(&merged)?;
+            sent?;
+            *step = Step::Merged {
+                ours: stored,
+                theirs: ours,
+                notes,
+            };
+        }
+        None if matches!(step, Step::Replace { .. }) => deliver(last, &here)?,
+        None => {}
+    }
+    Ok(())
 }
 
 /// Pushes slots as the game saves them while it runs, each from a snapshot taken once the
@@ -714,19 +993,27 @@ fn push_slots(dir: &Path, slots: &[Slot], t: &dyn Transport) -> io::Result<Vec<S
 /// finds it whole ([`games::Game::complete`]).
 pub struct Watcher {
     dir: PathBuf,
+    /// The title ids of the game it watches for ([`games::is_under`]).
+    ids: &'static [&'static str],
     quiet: std::time::Duration,
     /// Per slot: the newest file time and the hash last sent or seen.
     seen: std::collections::HashMap<String, (std::time::SystemTime, [u8; 32])>,
 }
 
 impl Watcher {
-    /// Starts watching `dir`; what is there now counts as seen.
+    /// Starts watching `dir` for the slots under the title ids `ids`; what is there now counts
+    /// as seen.
     ///
     /// # Errors
     /// The directory can't be read.
-    pub fn new(dir: &Path, quiet: std::time::Duration) -> io::Result<Self> {
+    pub fn new(
+        dir: &Path,
+        ids: &'static [&'static str],
+        quiet: std::time::Duration,
+    ) -> io::Result<Self> {
         let mut w = Self {
             dir: dir.to_path_buf(),
+            ids,
             quiet,
             seen: std::collections::HashMap::new(),
         };
@@ -748,6 +1035,12 @@ impl Watcher {
         }
     }
 
+    /// Counts no slot as seen: the next [`Watcher::poll`] sends every one (a device was just
+    /// paired).
+    pub fn forget(&mut self) {
+        self.seen.clear();
+    }
+
     /// Counts the slots a pull put in place from the store (added or replaced) as seen. A slot
     /// the pull left ours (newer, in conflict) or merged still differs from the store, so the
     /// next [`Watcher::poll`] sends it.
@@ -760,8 +1053,8 @@ impl Watcher {
         );
     }
 
-    /// Pushes every slot that changed since the last call and has been quiet since. Returns
-    /// the steps of the slots sent.
+    /// Pushes every slot that changed since the last call and has been quiet since, and the
+    /// deletes made since. Returns the steps of the slots sent and deleted.
     ///
     /// # Errors
     /// A slot can't be read, copied or stored. A slot that changed while it was copied is not
@@ -775,10 +1068,22 @@ impl Watcher {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(steps), // no saves yet
             Err(e) => return Err(e),
         };
+        // A slot that is gone and comes back as it was is new again.
+        self.seen.retain(|name, _| self.dir.join(name).is_dir());
+        let ids = self.ids;
+        let under = |name: &str| games::is_under(ids, name);
+        {
+            let _lock = lock_dir(&self.dir)?;
+            let mut deletes = Deletes::open(&self.dir, t)?;
+            if deletes.unsent(&under) {
+                steps = send_deletes(&mut deletes, t, &t.slots()?, &under)?;
+            }
+        }
         for entry in entries {
             let entry = entry?;
             let name = entry.file_name().to_string_lossy().into_owned();
-            if !games::is_slot_name(&name) || !entry.file_type()?.is_dir() {
+            let wanted = games::is_slot_name(&name) && games::is_under(self.ids, &name);
+            if !wanted || !entry.file_type()?.is_dir() {
                 continue;
             }
             let src = entry.path();
@@ -808,7 +1113,8 @@ impl Watcher {
                 fs::remove_dir_all(&snap)?;
                 continue;
             }
-            let sent = push_slots(&snaps, std::slice::from_ref(&copied), t);
+            let sent = lock_dir(&self.dir)
+                .and_then(|_lock| push_slots(&self.dir, &snaps, vec![copied.clone()], t, &under));
             fs::remove_dir_all(&snap)?;
             steps.extend(sent?);
             self.seen.insert(name, (before, copied.hash));
@@ -851,6 +1157,26 @@ impl Transport for DirTransport {
         copy_slot_files(from, &staged)?;
         swap_in(&self.root, name, &staged, &self.root.join(".backups"))
     }
+
+    fn versions(&self, name: &str) -> io::Result<Vec<(Slot, PathBuf)>> {
+        mirror_versions(&self.root, name)
+    }
+
+    fn place(&self) -> Option<PathBuf> {
+        Some(self.root.clone())
+    }
+
+    fn marks(&self) -> io::Result<deleted::Marks> {
+        deleted::stored(&self.root)
+    }
+
+    fn mark(&self, new: &deleted::Marks) -> io::Result<()> {
+        let mut marks = deleted::stored(&self.root)?;
+        for (name, m) in new {
+            deleted::join(&mut marks, name, m.clone());
+        }
+        deleted::set_stored(&self.root, &marks)
+    }
 }
 
 /// The other store set up for this device, or `None` when save sync is off.
@@ -858,7 +1184,7 @@ impl Transport for DirTransport {
 /// `setting` looks a setting up (the launcher's settings.txt, then the environment):
 ///
 /// - `APH_SAVESYNC_HOME`: the sync home of device-to-device sync ([`peers`], with the `net`
-///   feature). On once a device is paired there. `APH_SAVESYNC_DEVICE` names this device
+///   feature). On once a device is paired there or it has a [`cloud`] copy. `APH_SAVESYNC_DEVICE` names this device
 ///   (default the host name), `APH_SAVESYNC_RELAYS=off` keeps to direct addresses.
 /// - `APH_SAVESYNC_DIR`: a folder of slots ([`DirTransport`]).
 ///
@@ -872,12 +1198,16 @@ pub fn configured(setting: &dyn Fn(&str) -> Option<String>) -> Option<Box<dyn Tr
             .filter(|v| !v.is_empty())
     };
     #[cfg(feature = "net")]
-    if let Some(home) = get("APH_SAVESYNC_HOME").filter(|h| peers::paired(Path::new(h))) {
+    if let Some(home) = get("APH_SAVESYNC_HOME").filter(|h| peers::on(Path::new(h))) {
         let device = get("APH_SAVESYNC_DEVICE").unwrap_or_else(host_name);
-        match peers::PeerTransport::open(
+        // It finds the paired devices on this network too, for a home without internet.
+        match peers::PeerTransport::open_around(
             Path::new(&home),
             &device,
             get("APH_SAVESYNC_RELAYS").as_deref(),
+            false,
+            true,
+            !cfg!(test),
         ) {
             Ok(t) => return Some(Box::new(t)),
             Err(e) => eprintln!("save sync: {home}: {e}"),
@@ -949,6 +1279,11 @@ pub fn describe(step: &Step) -> String {
             when(theirs),
             if notes.is_empty() { "" } else { ": " },
             notes.join("; ")
+        ),
+        Step::Delete(s) => format!(
+            "{}: deleted, as on the other side ({}); a copy stays in the backups",
+            s.name,
+            when(s)
         ),
     }
 }
@@ -1101,6 +1436,7 @@ mod tests {
                 Step::KeepOurs { .. } => "keep",
                 Step::Conflict { .. } => "conflict",
                 Step::Merged { .. } => "merged",
+                Step::Delete(_) => "deleted",
             })
             .collect();
         assert_eq!(kinds, ["replace", "keep", "same", "add"]);
@@ -1235,6 +1571,13 @@ mod tests {
         write_slot(dir, name, played, save);
     }
 
+    /// [`write_acit`] at `secs`.
+    fn write_acit_at(dir: &Path, name: &str, played: &str, save: &[u8], secs: u64) {
+        write_slot(dir, name, played, save);
+        let at = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_790_000_000 + secs);
+        set_slot_time(&dir.join(name), at).unwrap();
+    }
+
     fn bolts(path: &Path) -> u32 {
         let g = fs::read(path.join("GAME.SAV")).unwrap();
         u32::from_be_bytes(g[acit::BOLTS..acit::BOLTS + 4].try_into().unwrap())
@@ -1248,8 +1591,8 @@ mod tests {
         mac_save[acit::SKILL_POINTS + 7] = 0b01;
         let mut phone_save = acit::test_save(99_999, 1962);
         phone_save[acit::SKILL_POINTS + 7] = 0b10;
-        write_acit(&mac, "BCUS98124_SAVE_5", "35:23", &mac_save);
-        write_acit(&phone, "BCUS98124_SAVE_5", "20:00", &phone_save);
+        write_acit_at(&mac, "BCUS98124_SAVE_5", "35:23", &mac_save, 2);
+        write_acit_at(&phone, "BCUS98124_SAVE_5", "20:00", &phone_save, 1);
         let steps = pull(&mac, &backups, &DirTransport { root: phone }).unwrap();
         let Step::Merged { notes, .. } = &steps[0] else {
             panic!("{steps:?}")
@@ -1293,12 +1636,68 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    /// Two devices saved apart and are equally far: both come to the same save, whichever syncs
+    /// first, the other one is in the backups, and then nothing is sent any more.
+    #[test]
+    fn a_tie_ends_the_same_on_both_devices() {
+        const SLOT: &str = "BCUS98124_SAVE_1";
+        let one = acit::test_save(500, 10);
+        let mut two = one.clone();
+        *two.last_mut().unwrap() = 1; // nothing the merge knows
+        // The saves themselves differ, or only what is beside them.
+        for (one, two, times) in [
+            (&one, &two, ["1:00", "1:00"]),
+            (&one, &one, ["1:00", "1:01"]),
+        ] {
+            let mut ends = Vec::new();
+            for swapped in [false, true] {
+                let root = scratch();
+                let store = DirTransport {
+                    root: root.join("store"),
+                };
+                let (pc, phone) = (root.join("pc"), root.join("phone"));
+                write_acit_at(&pc, SLOT, times[0], one, 1);
+                write_acit_at(&phone, SLOT, times[1], two, 1);
+                let before = [&pc, &phone].map(|d| read_slot(&d.join(SLOT)).unwrap().hash);
+                let mut order = [(&pc, root.join("pc-old")), (&phone, root.join("phone-old"))];
+                if swapped {
+                    order.reverse();
+                }
+                for _ in 0..2 {
+                    for (dir, backups) in &order {
+                        pull(dir, backups, &store).unwrap();
+                        push(dir, &store).unwrap();
+                    }
+                }
+                let after = [&pc, &phone].map(|d| read_slot(&d.join(SLOT)).unwrap().hash);
+                assert_eq!(after[0], after[1]);
+                assert!(before.contains(&after[0]));
+                let lost = before.iter().find(|h| **h != after[0]).unwrap();
+                let kept = order
+                    .iter()
+                    .filter(|(_, b)| b.is_dir())
+                    .flat_map(|(_, b)| read_savedata(b).unwrap())
+                    .chain(read_savedata(&store.root.join(".backups")).unwrap())
+                    .any(|s| s.hash == *lost);
+                assert!(kept, "the other one is kept");
+                for (dir, backups) in &order {
+                    let steps = pull(dir, backups, &store).unwrap();
+                    assert!(matches!(steps[0], Step::Same(_)), "{steps:?}");
+                }
+                ends.push(after[0]);
+                fs::remove_dir_all(root).unwrap();
+            }
+            assert_eq!(ends[0], ends[1], "whoever was first");
+        }
+    }
+
     #[test]
     fn push_sends_the_merge_and_a_contained_copy_is_left() {
         let root = scratch();
         let (mac, store) = (root.join("mac"), root.join("store"));
-        write_acit(&mac, "BCUS98124_SAVE_1", "1:00", &acit::test_save(500, 10));
-        write_acit(&store, "BCUS98124_SAVE_1", "2:00", &acit::test_save(900, 9));
+        let (here, there) = (acit::test_save(500, 10), acit::test_save(900, 9));
+        write_acit_at(&mac, "BCUS98124_SAVE_1", "1:00", &here, 2);
+        write_acit_at(&store, "BCUS98124_SAVE_1", "2:00", &there, 1);
         let t = DirTransport {
             root: store.clone(),
         };
@@ -1306,7 +1705,7 @@ mod tests {
         assert!(matches!(steps[0], Step::Merged { .. }), "{steps:?}");
         let g = fs::read(store.join("BCUS98124_SAVE_1/GAME.SAV")).unwrap();
         assert_eq!(bolts(&store.join("BCUS98124_SAVE_1")), 900);
-        assert_eq!(g[acit::STORY_TAG + 3], 10, "the Mac's story is further");
+        assert_eq!(g[acit::STORY_TAG + 3], 10, "the Mac was played last");
         assert!(store.join(".backups/BCUS98124_SAVE_1").exists());
         assert_eq!(
             bolts(&mac.join("BCUS98124_SAVE_1")),
@@ -1331,11 +1730,25 @@ mod tests {
         let t = DirTransport {
             root: store.clone(),
         };
-        let mut w = Watcher::new(&mac, std::time::Duration::ZERO).unwrap();
+        let mut w = Watcher::new(
+            &mac,
+            aphelion_games::ACIT.save_ids,
+            std::time::Duration::ZERO,
+        )
+        .unwrap();
         // The store has an older save; ours, played longer, isn't sent yet.
-        write_acit(&store, "BCUS98124_SAVE_1", "1:00", &acit::test_save(100, 1));
-        write_acit(&mac, "BCUS98124_SAVE_1", "2:00", &acit::test_save(200, 1));
-        let (steps, _) = pull_quiet(&mac, &backups, &t, std::time::Duration::ZERO).unwrap();
+        let (old, new) = (acit::test_save(100, 1), acit::test_save(200, 1));
+        write_acit_at(&store, "BCUS98124_SAVE_1", "1:00", &old, 1);
+        write_acit_at(&mac, "BCUS98124_SAVE_1", "2:00", &new, 2);
+        let (steps, _) = pull_quiet(
+            &mac,
+            &backups,
+            &t,
+            aphelion_games::ACIT.save_ids,
+            std::time::Duration::ZERO,
+            true,
+        )
+        .unwrap();
         assert!(
             !matches!(
                 steps[0],
@@ -1360,7 +1773,12 @@ mod tests {
         let t = DirTransport {
             root: store.clone(),
         };
-        let mut w = Watcher::new(&mac, std::time::Duration::ZERO).unwrap();
+        let mut w = Watcher::new(
+            &mac,
+            aphelion_games::ACIT.save_ids,
+            std::time::Duration::ZERO,
+        )
+        .unwrap();
         assert_eq!(w.poll(&t).unwrap().len(), 0, "nothing saved yet");
         // A save cut short: GAME.SAV only half written.
         let full = acit::test_save(777, 1);
@@ -1378,8 +1796,17 @@ mod tests {
         assert_eq!(bolts(&store.join("BCUS98124_SAVE_1")), 777);
         assert_eq!(w.poll(&t).unwrap().len(), 0, "sent once");
         assert!(!mac.join(".snapshots").exists());
+        // Another game's save in the same folder is not this watcher's.
+        write_slot(&mac, "BCUS98127_SAVE_1", "1:00", b"another game's");
+        assert_eq!(w.poll(&t).unwrap().len(), 0);
+        assert!(!store.join("BCUS98127_SAVE_1").exists());
         // A slot still being written (changed within the quiet time) waits.
-        let mut slow = Watcher::new(&mac, std::time::Duration::from_secs(3600)).unwrap();
+        let mut slow = Watcher::new(
+            &mac,
+            aphelion_games::ACIT.save_ids,
+            std::time::Duration::from_secs(3600),
+        )
+        .unwrap();
         fs::write(
             mac.join("BCUS98124_SAVE_1/GAME.SAV"),
             acit::test_save(888, 1),
@@ -1436,11 +1863,50 @@ mod tests {
         );
     }
 
+    /// Three devices that are off and two that are on: those get the save after one wait at most,
+    /// and one of them what the other brought.
+    #[cfg(feature = "net")]
+    #[test]
+    fn devices_that_are_off_do_not_hold_the_others_up() {
+        let _alone = crate::host::alone();
+        let root = scratch();
+        let open = |d: &str| peers::PeerTransport::open(&root.join(d), d, Some("off")).unwrap();
+        let (mac, phone, tablet) = (open("mac"), open("phone"), open("tablet"));
+        let at = |t: &peers::PeerTransport| (t.node().id(), t.node().addrs());
+        let mut kept: meld::home::Peers = [at(&phone), at(&tablet)].into();
+        for _ in 0..3 {
+            let off = *iroh::SecretKey::generate().public().as_bytes();
+            kept.insert(off, vec!["192.0.2.1:9".parse().unwrap()]);
+        }
+        meld::home::Home::new(root.join("mac"))
+            .save_peers(&kept)
+            .unwrap();
+        for id in kept.keys() {
+            mac.node().trust(*id);
+        }
+        for t in [&phone, &tablet] {
+            t.node().trust(mac.node().id());
+        }
+        let slot = root.join("BCUS98127_SAVE_1");
+        write_slot(&root, "BCUS98127_SAVE_1", "1:00", b"tablet");
+        tablet.store("BCUS98127_SAVE_1", &slot).unwrap(); // paired with nobody: kept there
+        let t = std::time::Instant::now();
+        assert_eq!(mac.refresh().unwrap(), 3, "those that are off");
+        assert!(t.elapsed().as_secs() < 14, "took {:?}", t.elapsed());
+        let names = |t: &peers::PeerTransport| t.here().slots().unwrap().len();
+        assert_eq!(names(&mac), 1);
+        // The phone's own list is made at its next look; it asks nobody.
+        assert_eq!(phone.slots().unwrap().len(), 1, "through the Mac");
+        drop((mac, phone, tablet));
+        let _ = fs::remove_dir_all(&root);
+    }
+
     /// Mac and phone paired over iroh on this machine (relays off): a slot made on the Mac
     /// reaches the phone, then both change it and each ends with the merge.
     #[cfg(feature = "net")]
     #[test]
     fn mac_and_phone_paired_over_iroh() {
+        let _alone = crate::host::alone();
         let root = scratch();
         let (mdir, pdir, backups) = (root.join("mac"), root.join("phone"), root.join("backups"));
         let (mac_home, phone_home) = (root.join("mac-sync"), root.join("phone-sync"));
@@ -1461,14 +1927,10 @@ mod tests {
         let got = pull(&pdir, &backups, &phone).unwrap();
         assert!(matches!(got[..], [Step::Add(_)]), "{got:?}");
 
-        // Both play it: the phone earns bolts, the Mac gets further in the story.
-        write_acit(
-            &pdir,
-            "BCUS98124_SAVE_1",
-            "1:30",
-            &acit::test_save(9_000, 10),
-        );
-        write_acit(&mdir, "BCUS98124_SAVE_1", "1:20", &acit::test_save(500, 11));
+        // Both play it: the phone earns bolts, then the Mac gets further in the story.
+        let (earned, further) = (acit::test_save(9_000, 10), acit::test_save(500, 11));
+        write_acit_at(&pdir, "BCUS98124_SAVE_1", "1:30", &earned, 1);
+        write_acit_at(&mdir, "BCUS98124_SAVE_1", "1:20", &further, 2);
         push(&mdir, &mac).unwrap(); // the phone isn't reachable from the Mac: kept locally
         push(&pdir, &phone).unwrap(); // the phone reaches the Mac, merges, sends the merge
         let merged = pull(&mdir, &backups, &mac).unwrap();

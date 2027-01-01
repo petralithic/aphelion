@@ -47,7 +47,7 @@ aph_menu_fscommand 1
 acit_mainmenu_fscommand 1
 acit_movie_update_hook 1
 acit_skillpoint_blocked 1
-acit_new60 23
+acit_every 23
 acit_skin_armor_rows 1
 acit_skin_armor_selected 1
 acit_snd_play_hook 4
@@ -61,6 +61,8 @@ acit_camera_peek 1
 acit_mouse_now 18
 acit_publish_menu_keyboard 3
 aph_aim_autoaim_store 1
+aph_boots_turn 2
+aph_boots_limit 1
 acit_loading_frame 2
 aph_poll_pause 2
 acit_photo_lens 1

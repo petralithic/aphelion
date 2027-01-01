@@ -5,10 +5,10 @@ Aphelion is GPL-3.0-or-later, so code from these GPL-3, MIT and Apache-2.0 proje
 | Project | License | What we use or study |
 | --- | --- | --- |
 | [sp00nznet/ps3recomp](https://github.com/sp00nznet/ps3recomp) | MIT | The PS3 runtime and lifter that A Crack in Time's port runs on. Ported to Rust piece by piece. |
-| [HighDrexler/RACiT](https://github.com/HighDrexler/RACiT) | MIT | A Crack in Time's game glue, hooks, launcher and our own Mac, perf and 1.20 work. |
+| [HighDrexler/RACiT](https://github.com/HighDrexler/RACiT) | MIT | A Crack in Time's game glue, hooks, launcher and our own Mac, perf and 1.20 work. Into the Nexus's mapper base and its list of relocatable SPU modules (`games/nexus/game.toml`) and part of its SPU entry points (`games/nexus/scripts`). The Lua, SPU and GCM facts in `games/tod/game.toml` and `games/qfb/game.toml` come from its `tod/` and `qfb/` (MIT, Tools of Destruction Recompiled contributors), as does cutting out linker stubs (`acit-lift/src/toc_stubs.rs`). Its notes on Tools of Destruction's weapon slots helped map Quest for Booty's save (`docs/save-format-qfb.md`). |
 | [Barlow](https://github.com/jpt/barlow) by Jeremy Tribby | SIL Open Font License 1.1 | The launchers' fonts (Barlow and Barlow Condensed), built into the desktop and Android ones; the license is in `crates/launcher-gui/assets/fonts/OFL.txt` and inside the APK. |
-| [Re-TeRo17/ratchet-tod-recomp](https://github.com/Re-TeRo17/ratchet-tod-recomp) | MIT | Tools of Destruction's recomp. |
-| [vagenam/nexus-recomp](https://github.com/vagenam/nexus-recomp) | MIT | Into the Nexus recomp. |
+| [Re-TeRo17/ratchet-tod-recomp](https://github.com/Re-TeRo17/ratchet-tod-recomp) | MIT | Tools of Destruction's recomp, which RACiT's `tod/` builds on. |
+| [vagenam/nexus-recomp](https://github.com/vagenam/nexus-recomp) | MIT | Into the Nexus recomp. The executable hash and the Lua, watchdog, SPU and GCM addresses in `games/nexus/game.toml` are its. |
 | [AsobiCodes/rac-rs](https://github.com/AsobiCodes/rac-rs) | GPL-3.0-or-later | Rust PS2 Ratchet & Clank 1 translation: formats, engine and game crates. |
 | [AsobiCodes/rac-rs-launcher](https://github.com/AsobiCodes/rac-rs-launcher) | GPL-3.0 | Rust launcher. |
 | [sneid1/ratchet3-pc-remaster](https://github.com/sneid1/ratchet3-pc-remaster) | GPL-3.0-or-later | Rust PS2 EE translator, runtime and formats for Up Your Arsenal. |

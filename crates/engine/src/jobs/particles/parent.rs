@@ -1,6 +1,7 @@
 //! The functions the particle job (job_B68E80) gives its modules, by their offset in its table at
 //! local store 0x1E200.
 
+use crate::jobs::simd::map;
 use perihelion_runtime::spu::Q;
 use perihelion_runtime::spu::float::Fpu;
 use perihelion_runtime::spu::ls::Ls;
@@ -141,13 +142,13 @@ pub fn turn<L: Lanes>(o: &mut L, v: L::V, m: M3<L>) -> L::V {
 /// At 08: the rows of `a` by those of `b`.
 #[inline(always)]
 pub fn mul3<L: Lanes>(o: &mut L, a: M3<L>, b: M3<L>) -> M3<L> {
-    a.map(|v| turn(o, v, b))
+    map!(a, |v| turn(o, v, b))
 }
 
 /// At 04: [`mul3`] of four rows and columns.
 #[inline(always)]
 pub fn mul4<L: Lanes>(o: &mut L, a: [L::V; 4], b: [L::V; 4]) -> [L::V; 4] {
-    a.map(|v| {
+    map!(a, |v| {
         let r = turn(o, v, [b[0], b[1], b[2]]);
         o.fma(b[3], splat::<3, L>(v), r)
     })

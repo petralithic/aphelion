@@ -54,14 +54,19 @@ Small	Klein
 Detailed	Uitgebreid
 Graphics	Graphics
 Graphics preset	Grafische kwaliteit
-Sets resolution, texture quality and distant textures together. Original looks as it did on the PS3.	Stelt resolutie, textuurkwaliteit en verre texturen samen in. Origineel ziet eruit zoals op de PS3.
+Sets resolution, textures, glow and distant detail. Minimum is for older phones. Original looks as it did on the PS3.	Stelt resolutie, texturen, gloed en verre details samen in. Minimaal is voor oudere telefoons. Origineel ziet eruit als op de PS3.
+Minimum	Minimaal
 Low	Laag
 Medium	Gemiddeld
 High	Hoog
 Ultra	Ultra
 Original	Origineel
-Battery saver	Batterijbesparing
-A steady 60 for less power and heat. It decides some of the settings below while it's on.	Constant 60 voor minder verbruik en warmte. Bepaalt een deel van de instellingen hieronder zolang het aan staat.
+Heat and battery	Warmte en batterij
+Stops at 60 (less when hot), 40 or 30. The last two also draw a simpler picture, from the next start.	Stopt bij 60 (minder bij hitte), 40 of 30. De laatste twee tekenen ook eenvoudiger, na een herstart.
+Full speed	Volle snelheid
+Cool (60)	Koel (60)
+Cooler (40)	Koeler (40)
+Coolest (30)	Koelst (30)
 Resolution	Resolutie
 How sharp the game is drawn. 100% is the PS3's picture; more needs a faster graphics chip.	Hoe scherp het spel wordt getekend. 100% is het beeld van de PS3; meer vraagt een snellere grafische chip.
 Upscaling	Opschalen
@@ -90,6 +95,11 @@ Finer (3x)	Fijner (3x)
 Finest (4x)	Fijnst (4x)
 Glow around lights	Gloed rond lichten
 The soft glow around bright things. Off is a little faster.	De zachte gloed rond heldere dingen. Uit is iets sneller.
+Distant detail	Verre details
+Less skips far things too small to see and simplifies scenery there. Faster in big places.	Minder laat in de verte weg wat te klein is om op te vallen en tekent de omgeving daar eenvoudiger. Veel lichter op grote plekken.
+Full	Alle
+Less	Minder
+Least	Minste
 Sound	Geluid
 Sound effect volume	Volume geluidseffecten
 Weapons, footsteps, the world around you and the menus.	Wapens, voetstappen, de wereld om je heen en de menu's.
@@ -185,8 +195,7 @@ Boosts and drops on hoverboots too.	Ook voor versnellen en neerduiken op hoverbo
 Look around	Rondkijken
 Choose a weapon	Wapen kiezen
 Hold it for the weapon ring.	Houd ingedrukt voor de wapenring.
-Sprint	Sprinten
-Hold it to run faster.	Houd ingedrukt om sneller te rennen.
+Left stick click	Klik linkerstick
 Right stick click	Klik rechterstick
 What the game does with R3.	Wat het spel met R3 doet.
 Circle button	Cirkeltoets
@@ -214,7 +223,7 @@ Weapon ring: one back	Wapenring: één terug
 Weapon ring: one on	Wapenring: één verder
 Weapon ring: page before	Wapenring: vorige pagina
 Weapon ring: next page	Wapenring: volgende pagina
-Clicking the left stick.	De linkerstick indrukken.
+What the game does with L3.	Wat het spel met L3 doet.
 Touch controls	Touch-besturing
 Automatic hides them while a controller is connected.	Automatisch verbergt deze zolang er een controller is verbonden.
 Always	Altijd
@@ -240,7 +249,9 @@ Hold it to fire, and slide the same thumb to aim.	Houd ingedrukt om te vuren en 
 Hidden	Verborgen
 Shown	Zichtbaar
 Left stick	Linkerstick
-Double-tap and hold it to sprint. On the hoverboots, push it all the way to boost.	Dubbeltik en houd vast om te sprinten. Duw hem op de hoverboots helemaal door om te versnellen.
+On the hoverboots, push it all the way to boost.	Duw hem op de hoverboots helemaal door om te versnellen.
+Hoverboot steering help	Hoverboot-stuurhulp
+Boosting at a ramp or a pad, Ratchet leans toward it. Steer away and it lets go.	Versnel je naar een schans of plaat, dan stuurt Ratchet erheen. Stuur weg en het stopt.
 Right stick	Rechterstick
 Hidden, dragging anywhere on the right still turns the camera.	Bij Verborgen draait slepen aan de rechterkant nog steeds de camera.
 D-pad	Richtingstoetsen
@@ -275,17 +286,17 @@ Field of view	Gezichtsveld
 How wide the camera sees. Wider shows more around Ratchet.	Hoe breed de camera kijkt. Breder toont meer rond Ratchet.
 Camera distance	Camera-afstand
 How far behind Ratchet the camera stays.	Hoe ver de camera achter Ratchet blijft.
-How much faster Ratchet runs while you hold the left stick in, or Left Shift.	Hoeveel sneller Ratchet rent zolang je de linkerstick of Shift links ingedrukt houdt.
-25% faster	25% sneller
-50% faster	50% sneller
-75% faster	75% sneller
-Twice as fast	Twee keer zo snel
 Long-range shots	Langeafstandsschoten
 Bullets reach far enemies. Damage stays the same. Off is the game's own range.	Kogels bereiken verre vijanden. De schade blijft gelijk. Uit is het bereik van het spel zelf.
 Skip movies	Films overslaan
 START pauses a movie. On, the pause also offers to skip it.	START pauzeert een film. Bij Aan kun je de film in de pauze ook overslaan.
 Easier hoverboot trial	Makkelijkere hoverbootproef
 On Molonoth: no time limit, and 10 flares to find instead of 23.	Op Molonoth: geen tijdslimiet, en 10 fakkels om te vinden in plaats van 23.
+Hoverboot camera turns by itself	Hoverbootcamera draait vanzelf
+On hoverboots, the camera swings round behind Ratchet. Turn it yourself and it waits a second.	Op de hoverboots draait de camera achter Ratchet. Draai je zelf, dan wacht hij een seconde.
+Hoverboots steer by the camera	Hoverboots sturen naar de camera
+Ratchet rides where you push the stick, also toward the camera. Off, a boost that way goes sideways.	Ratchet gaat waarheen je de stick duwt, ook naar de camera toe. Uit: een boost die kant op gaat opzij.
+On touch screens	Op touchscreens
 With touch	Bij touch
 Skip any cutscene	Elke tussenfilm overslaan
 Also the ones the game doesn't let you skip.	Ook de films die je van het spel niet mag overslaan.
@@ -328,16 +339,14 @@ Light	Licht
 Strong	Sterk
 Very strong	Heel sterk
 Aim	Richten
-Hold the button to aim, or press it once to start and again to stop.	Houd de toets ingedrukt om te richten, of druk één keer om te beginnen en nog eens om te stoppen.
+Hold: aims while you hold the button. Toggle: press once to start and again to stop.	Vasthouden: richt zolang je de toets vasthoudt. Schakelen: druk één keer om te beginnen en nog eens om te stoppen.
 Hold	Vasthouden
-Press	Drukken
+Toggle	Schakelen
 Look	Kijken
-Hold the button to look around, or press it once to start and again to stop.	Houd de toets ingedrukt om rond te kijken, of druk één keer om te beginnen en nog eens om te stoppen.
-Hold the button to keep firing, or press it once to start and again to stop.	Houd de toets ingedrukt om te blijven vuren, of druk één keer om te beginnen en nog eens om te stoppen.
+Hold: looks around while you hold the button. Toggle: press once to start and again to stop.	Vasthouden: rondkijken zolang je de toets vasthoudt. Schakelen: druk één keer om te beginnen en nog eens om te stoppen.
+Hold: fires while you hold the button. Toggle: press once to start and again to stop.	Vasthouden: vuurt zolang je de toets vasthoudt. Schakelen: druk één keer om te beginnen en nog eens om te stoppen.
 Wrench	Moersleutel
-Hold the button, or press it once to start and again to stop.	Houd de toets ingedrukt, of druk één keer om te beginnen en nog eens om te stoppen.
-Sprinting	Sprinten
-Hold the button to sprint, or press it once to start and again to stop.	Houd de toets ingedrukt om te sprinten, of druk één keer om te beginnen en nog eens om te stoppen.
+Hold: works while you hold the button. Toggle: press once to start and again to stop.	Vasthouden: werkt zolang je de toets vasthoudt. Schakelen: druk één keer om te beginnen en nog eens om te stoppen.
 Saves	Saves
 Back up and sync	Back-up en synchronisatie
 Keep your saves on your other devices too.	Bewaar je saves ook op je andere apparaten.
@@ -440,7 +449,7 @@ Paddle 1	Paddle 1
 Paddle 2	Paddle 2
 Paddle 3	Paddle 3
 Paddle 4	Paddle 4
-Battery saver decides this while it's on.	Batterijbesparing bepaalt dit zolang het aan staat.
+Cooler or Coolest, under Heat and battery, decides this.	Koeler of Koelst, onder Warmte en batterij, bepaalt dit.
 Reset page	Pagina herstellen
 Restart. {}	Herstarten. {}
 Start	Start
@@ -481,3 +490,9 @@ in the system display settings	in de beeldscherminstellingen van het systeem
 Frame rate uneven?	Beeldsnelheid ongelijkmatig?
 Even frame pacing, in Settings under Advanced, can even it out.	Gelijkmatig beeldritme (Instellingen > Geavanceerd) helpt.
 It can lower the frame rate when the GPU is busy.	Dit kan de beeldsnelheid verlagen als de GPU het druk heeft.
+Auto save while you play	Automatisch opslaan tijdens het spelen
+Besides the saves at checkpoints. Loading still starts at the last checkpoint.	Naast het opslaan bij checkpoints. Laden begint nog steeds bij het laatste checkpoint.
+Only at checkpoints	Alleen bij checkpoints
+Every 3 minutes	Elke 3 minuten
+Every 5 minutes	Elke 5 minuten
+Every 10 minutes	Elke 10 minuten

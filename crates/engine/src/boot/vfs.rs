@@ -69,9 +69,7 @@ fn map_devices(root: &str) {
     let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
     map(c"/dev_bdvd/", root);
     map(c"/dev_hdd1/", root);
-    if cfg!(windows)
-        && let Some(h1) = env("PS3_HDD1_ROOT")
-    {
+    if let Some(h1) = env("PS3_HDD1_ROOT") {
         map(c"/dev_hdd1/", &h1);
     }
     if let Some(h0) = env("PS3_HDD0_ROOT") {
@@ -80,36 +78,35 @@ fn map_devices(root: &str) {
 }
 
 /// A cache of another menu archive's pieces is removed ([`crate::menu_cache`]).
-fn check_menu_cache(root: &Path) {
-    use crate::menu_archive::{original_in, redirect};
+#[cfg(feature = "game-acit")]
+pub fn check_menu_cache(root: &Path) {
     let env = |k: &str| {
         std::env::var_os(k)
             .filter(|v| !v.is_empty())
             .map(std::path::PathBuf::from)
     };
-    // As `map_devices` places /dev_hdd1.
-    let hdd1 = if cfg!(windows) {
-        env("PS3_HDD1_ROOT")
-    } else {
-        None
-    };
-    let hdd1 = hdd1.unwrap_or_else(|| root.to_path_buf());
-    let hdd0 = env("PS3_HDD0_ROOT");
-    crate::menu_cache::check_all(&hdd1, hdd0.as_deref(), || {
+    let (hdd1, hdd0) = (env("PS3_HDD1_ROOT"), env("PS3_HDD0_ROOT"));
+    check_menu_cache_in(root, hdd1.as_deref(), hdd0.as_deref());
+}
+
+/// Only where the game keeps it, as `map_devices` places /dev_hdd1: with a folder of its own, one
+/// left in the game's folder is neither used nor touched.
+#[cfg(feature = "game-acit")]
+fn check_menu_cache_in(root: &Path, hdd1: Option<&Path>, hdd0: Option<&Path>) {
+    use crate::menu_archive::{original_in, redirect};
+    crate::menu_cache::check_all(hdd1.unwrap_or(root), hdd0, || {
         let original = original_in(root);
         redirect(&original, true).unwrap_or(original)
     });
 }
 
-/// The root from the program's path, the menu archive's game data restored (before the game
-/// checks its data: GitHub #169), and cellFs's devices mapped. Returns the root.
+/// The root from the program's path, the game's own files looked after, and cellFs's devices
+/// mapped. Returns the root.
 pub fn setup(eboot: &Path) -> &'static CStr {
     let root = set_root(&eboot.to_string_lossy());
     let r = root.to_string_lossy();
     super::sys::elog!("[boot] VFS root: {r}");
-    // SAFETY: a NUL-terminated root.
-    unsafe { crate::menu_archive::ffi::acit_menu_archive_restore_game_data(root.as_ptr()) };
-    check_menu_cache(Path::new(&*r));
+    super::game::files(root);
     map_devices(&r);
     root
 }
@@ -117,6 +114,34 @@ pub fn setup(eboot: &Path) -> &'static CStr {
 #[cfg(test)]
 mod tests {
     use super::root_of;
+
+    #[test]
+    #[cfg(feature = "game-acit")]
+    fn an_old_cache_in_the_game_folder_is_left_alone() {
+        use super::check_menu_cache_in;
+        use crate::menu_cache::tests::cache_of;
+        let t = std::env::temp_dir().join(format!("aph-vfs-cache-{}", std::process::id()));
+        let (root, hdd1) = (t.join("disc"), t.join("hdd1"));
+        let archive = crate::menu_archive::original_in(&root);
+        std::fs::create_dir_all(archive.parent().unwrap()).unwrap();
+        std::fs::write(&archive, [1; 9000]).unwrap();
+        let (old, own) = (root.join("cache/BCUS98124"), hdd1.join("cache/BCUS98124"));
+        cache_of(&old, &[2; 9000]);
+        // None yet, a good one, a stale one.
+        check_menu_cache_in(&root, Some(&hdd1), None);
+        assert!(!hdd1.exists());
+        cache_of(&own, &[1; 9000]);
+        check_menu_cache_in(&root, Some(&hdd1), None);
+        assert!(own.join("cache.idx").exists());
+        cache_of(&own, &[2; 9000]);
+        check_menu_cache_in(&root, Some(&hdd1), None);
+        assert!(!own.join("cache.idx").exists() && !own.join("cache.dat").exists());
+        assert!(old.join("cache.idx").exists() && old.join("cache.dat").exists());
+        // Without one of its own the game uses the one in its folder.
+        check_menu_cache_in(&root, None, None);
+        assert!(!old.join("cache.idx").exists());
+        std::fs::remove_dir_all(&t).unwrap();
+    }
 
     #[test]
     fn roots_as_before() {

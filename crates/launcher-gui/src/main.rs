@@ -1,9 +1,13 @@
-//! Aphelion's launcher: the players' window on macOS, Windows and Linux. It sets up A Crack in Time
-//! (and Into the Nexus) from the player's own copy, builds the game with `aphelion build`,
+//! Aphelion's launcher: the players' window on macOS, Windows and Linux. It sets up each game
+//! from the player's own copy, builds it with `aphelion build`,
 //! edits settings, key bindings, mods and saves, checks for updates, and starts the game.
 //!
 //! `aphelion-launcher [--root DIR] [--snapshot DIR] [--headless] [--size WxH]
-//! [--self-test]`
+//! [--hidden-games] [--self-test] [--save-sync] [--play ID]`
+//! `--play ID` starts a game (`acit`, `nexus`, ...) as Play does, for a shortcut or Steam: the window
+//! shows only when there is something to say (app/direct.rs).
+//! `--hidden-games` also lists the games that aren't finished, for tests.
+//! `--save-sync` is the save sync helper (helper.rs): no window.
 //! `--snapshot DIR` draws every screen to PNGs in DIR with no window. `--headless` runs the
 //! whole launcher with no window, driven by `APH_LAUNCHER_SCRIPT` (app/mod.rs), so a test can
 //! go through set up, the build and Play without touching anyone's screen. Both draw a window
@@ -11,15 +15,22 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod app;
+mod autostart;
 mod build_step;
+#[cfg(test)]
+mod carry_over;
 mod get;
 mod gfx;
+mod helper;
 mod keys;
+mod local_build;
 mod net;
 mod playing;
 mod profile;
+mod save_sync;
 mod settings_file;
 mod setup;
+mod shortcut;
 mod store;
 mod sys;
 mod util;
@@ -44,7 +55,6 @@ pub fn sys_hidden(c: &mut std::process::Command) {
 
 use app::App;
 use gfx::Gfx;
-use profile::ACIT;
 use std::path::{Path, PathBuf};
 use store::Store;
 
@@ -65,6 +75,19 @@ fn snapshots(a: &mut App, dir: &Path) {
     let _ = std::fs::create_dir_all(dir);
     let mut n = 1;
     let mut shot = |a: &mut App, name: &str| snapshot(a, dir, &mut n, name);
+    if a.games.len() > 1 {
+        app::first_screen(a);
+        shot(a, "games");
+        for g in 1..a.games.len() {
+            a.show_game(g);
+            let id = a.s().prof.game.id;
+            a.go(app::home);
+            shot(a, &format!("{id}-home"));
+            a.go(app::setup_screen);
+            shot(a, &format!("{id}-setup"));
+        }
+        a.show_game(0);
+    }
     a.go(app::home);
     shot(a, "home");
     a.go(app::setup_screen);
@@ -75,6 +98,7 @@ fn snapshots(a: &mut App, dir: &Path) {
     shot(a, "settings-end");
     for (f, name) in [
         (app::saves_screen as fn(&mut App), "saves"),
+        (app::sync_screen, "save-sync"),
         (app::backups_screen, "backups"),
         (app::updates_screen, "updates"),
         (app::mods_screen, "mods"),
@@ -94,10 +118,6 @@ fn snapshots(a: &mut App, dir: &Path) {
         |_| {},
     );
     shot(a, "dialog-confirm");
-    a.ov = app::Overlay::default();
-    a.go(app::help_screen);
-    build_step::android_license(a);
-    shot(a, "dialog-android-license");
     a.ov = app::Overlay::default();
     app::show_progress(
         a,
@@ -206,15 +226,32 @@ fn main() {
             .map(PathBuf::from)
     };
     let root = arg("--root").unwrap_or_else(sys::launcher_root);
-    let snap = arg("--snapshot");
-    #[cfg(windows)]
-    if snap.is_none() && !single_instance() {
+    if args.iter().any(|a| a == "--save-sync") {
+        let games: Vec<Store> = profile::offered(false)
+            .map(|p| Store::new(root.join(p.folder), p))
+            .collect();
+        helper::run(&games);
         return;
     }
-    let acit = Store::new(root, &ACIT);
-    acit.clean_update_leftovers();
-    // 1.0 plays one game.
-    let (games, cur) = (vec![acit], 0);
+    let snap = arg("--snapshot");
+    let play = arg("--play");
+    #[cfg(windows)]
+    if snap.is_none() && play.is_none() && !single_instance() {
+        return;
+    }
+    let hidden = args.iter().any(|a| a == "--hidden-games");
+    // A Crack in Time is the first, and its folder is the launcher's own.
+    let games: Vec<Store> = profile::offered(hidden)
+        .map(|p| Store::new(root.join(p.folder), p))
+        .collect();
+    if play.is_none() {
+        games[0].clean_update_leftovers();
+        games.iter().for_each(app::clean);
+    } else {
+        // Another launcher may be open, and those files its download.
+        games[0].wait_for_install();
+    }
+    let cur = 0;
     let headless_run = args.iter().any(|x| x == "--headless");
     let (w, h) = arg("--size")
         .and_then(|s| {
@@ -230,10 +267,19 @@ fn main() {
         snapshots(&mut a, &dir);
         return;
     }
+    if games.len() > 1 {
+        build_step::ask_kit();
+    }
     let mut a = App::new(Gfx::new(w, h, 1.0), games, cur);
     a.fit(w, h);
-    a.go(app::home);
-    a.quiet_update_check();
+    if let Some(id) = play {
+        if !app::direct::start(&mut a, &id.to_string_lossy()) {
+            return;
+        }
+    } else {
+        app::first_screen(&mut a);
+        a.quiet_update_check();
+    }
     if headless_run {
         sys::set_headless();
         headless(&mut a);

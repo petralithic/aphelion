@@ -5,6 +5,7 @@
 //! colour, and five tracks' clocks. What a module works out goes to the emitter's record, for the
 //! drawing modules; the record has the clocks of the tracks only some emitters have.
 
+use crate::jobs::simd::map;
 use perihelion_runtime::spu::Q;
 use perihelion_runtime::spu::float::Fpu;
 use perihelion_runtime::spu::ls::{Ls, cmd};
@@ -942,7 +943,7 @@ fn drawn_in<L: Lanes>(o: &mut L, [a, b]: [W; 2], part: W, wide: W) -> [W; 2] {
     let way = o.fs(b, a);
     let middle = o.fma(way, L::v(part), a);
     let twice = o.fm(L::v(wide), L::dup(2f32.to_bits()));
-    [a, b].map(|x| {
+    map!([a, b], |x| {
         let off = o.fs(x, middle);
         words::<L>(o.fma(twice, off, middle))
     })

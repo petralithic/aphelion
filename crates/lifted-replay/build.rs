@@ -3,17 +3,20 @@
 //!
 //! The sources are generated from the game's executable, so they are never in the
 //! repository: `APH_LIFTED_SPU` names the build's `spu` folder (default: this checkout's
-//! `games/acit/out/BCUS98124-1.20/spu`) and `APH_PS3RECOMP` the runtime checkout whose headers
+//! `games/acit/out/BCUS98124-1.20/spu`; the physics tests need the one `lift-spu-jobs --replay`
+//! makes) and `APH_PS3RECOMP` the runtime checkout whose headers
 //! they need (default `games/acit/tools/perihelion/ps3recomp`). A job whose source isn't there is left
 //! out, and the benchmark skips it. The narrow job's callback overlays come too, with their
 //! bytes from the build's `spu_jobs` folder, so the stub can tell which one is loaded.
+//! `APH_LIFTED_SPU_NEXUS` is the `spu` folder of an Into the Nexus build (default:
+//! `games/nexus/out/BCUS99245-1.00/spu`).
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 /// The recorded functions (aphelion_engine::replay::Job, in order): the lifted image and the
 /// function the recorder wraps.
-const JOBS: [(&str, u32); 16] = [
+const JOBS: [(&str, u32); 28] = [
     ("job_B89800", 0x168),
     ("job_B63680", 0x168),
     ("job_B9B580", 0x4B80),
@@ -30,13 +33,32 @@ const JOBS: [(&str, u32); 16] = [
     ("job_BA7C00", 0x818),
     ("job_B61B00", 0x15A8),
     ("job_B68E80", 0xD9C0),
+    ("job_B39700", 0xB288),
+    ("job_B87D00", 0x1380),
+    ("job_B5E400", 0xE50),
+    ("job_BB3980", 0x3078),
+    ("job_B55980", 0x3778),
+    ("job_BAEB80", 0x1DC8),
+    ("job_BA9700", 0x1E8),
+    ("job_B25480", 0x5610),
+    ("job_B18180", 0x4B58),
+    ("job_B04E80", 0x11E78),
+    // The sound programs, which their job manager calls (jobs::sound).
+    ("spu_0001_at_00BECF80", 0x4080),
+    ("spu_0002_at_00BFB680", 0x4080),
 ];
+
+/// Into the Nexus's functions with a Rust version, after [`JOBS`] in the stub's table: only the tests
+/// run them (src/vertex.rs).
+const NEXUS_JOBS: [(&str, u32); 2] = [("job_C7CA00", 0x120), ("job_C7CA00", 0x3C0)];
 
 /// Code the recorded functions load into local store and call: the narrow job's (B8A980)
 /// callback overlays and the particle job's modules, by lifted name (its EBOOT address and the LS base it loads at). The stub
 /// finds which one is loaded by comparing local store with its bytes (`spu_jobs/<name>.bin`
 /// beside the `spu` folder).
-const OVERLAYS: [&str; 101] = [
+const OVERLAYS: [&str; 102] = [
+    // The sound programs' job manager, whose services they call. It is always loaded.
+    MANAGER,
     "sub_DB9580_10D00",
     "sub_DB9B00_11280",
     "sub_DBA980_10D00",
@@ -142,6 +164,60 @@ const OVERLAYS: [&str; 101] = [
     "sub_BDC180_29C00",
 ];
 
+const MANAGER: &str = "pm_wwsjob";
+
+/// The physics job's solvers and shape tests, which it loads wherever it has room: lifted to run at any base.
+const RELOCATABLE: [&str; 45] = [
+    "sub_B28D00_1CD20",
+    "sub_B33480_28D50",
+    "sub_B36A80_28D50",
+    "sub_DC5700_2A410",
+    "sub_DC6080_2A410",
+    "sub_DC6A00_2AE90",
+    "sub_DC8C00_2AE90",
+    "sub_DCAE00_29490",
+    "sub_DCB200_29490",
+    "sub_DCB600_29990",
+    "sub_DCC000_29990",
+    "sub_DCCA00_29010",
+    "sub_DCCD80_29010",
+    "sub_DCD180_29010",
+    "sub_DCD380_29010",
+    "sub_DCD580_2A740",
+    "sub_DCDD80_2A740",
+    "sub_DCE580_2B040",
+    "sub_DCF280_2B040",
+    "sub_DCFF80_2BE40",
+    "sub_DD1480_2D340",
+    "sub_DD2A80_29010",
+    "sub_DD2B00_29010",
+    "sub_DD2C00_29010",
+    "sub_DD2D80_29010",
+    "sub_DD2F00_29010",
+    "sub_DC1880_10D00",
+    "sub_DC2800_11C80",
+    // The physics job's joints and contacts (jobs::physics::kinds).
+    "sub_B30A80_2C890",
+    "sub_B2F380_2C890",
+    "sub_B2E900_2C890",
+    "sub_B2DC80_2C890",
+    "sub_B2D400_2C890",
+    "sub_B2C880_2C890",
+    "sub_B31780_2C890",
+    "sub_B2FA80_2C890",
+    "sub_B30980_2C890",
+    "sub_B32480_2C890",
+    "sub_B31180_2C890",
+    // The effects job's programs (jobs::effects).
+    "sub_DD3100_05660",
+    "sub_BF2200_10680",
+    "sub_BEB600_10680",
+    "sub_BE3880_10680",
+    "sub_BE7280_10680",
+    // The physics groups' search of the level (jobs::groups::search).
+    "sub_AF7200_0ACB0",
+];
+
 fn env_path(var: &str, default: PathBuf) -> PathBuf {
     println!("cargo:rerun-if-env-changed={var}");
     std::env::var_os(var).map(PathBuf::from).unwrap_or(default)
@@ -219,14 +295,13 @@ const OFF: [&str; 6] = [
 
 /// The runtime names lifted code uses, which src/stub.rs defines as `lh_...`: under their own
 /// names they would meet the real runtime's in the link. A `bisl` goes to the resolver itself.
-const RUNTIME: [&str; 20] = [
+const RUNTIME: [&str; 18] = [
     "g_spu_chhist_wr",
+    "g_spu_ls_in_context",
     "g_spu_depth_guard_limit",
     "g_spu_direct",
     "g_spu_stack_reset_count",
     "g_spu_stack_reset_hint",
-    "g_spu_tramp_epoch",
-    "g_spu_trampoline_fn",
     "spu_depth_guard",
     "spu_drain_call_full",
     "spu_halt",
@@ -237,7 +312,6 @@ const RUNTIME: [&str; 20] = [
     "spu_rdch",
     "spu_register_function",
     "spu_stop",
-    "spu_tramp_slot_take",
     "spu_wrch",
     "spu_call_indirect",
 ];
@@ -249,18 +323,43 @@ fn main() {
         "APH_LIFTED_SPU",
         root.join("games/acit/out/BCUS98124-1.20/spu"),
     );
+    // The tests read the modules' bytes there. Only a folder that was asked for: the game's own
+    // lift lacks some.
+    if std::env::var_os("APH_LIFTED_SPU").is_some() {
+        println!("cargo:rustc-env=APH_LIFTED_AT={}", spu.display());
+    }
+    let nexus = env_path(
+        "APH_LIFTED_SPU_NEXUS",
+        root.join("games/nexus/out/BCUS99245-1.00/spu"),
+    );
+    if nexus.is_dir() {
+        println!("cargo:rustc-env=APH_LIFTED_NEXUS_AT={}", nexus.display());
+    }
     let rt = env_path(
         "APH_PS3RECOMP",
         root.join("games/acit/tools/perihelion/ps3recomp"),
     );
     let inc = rt.join("runtime/spu");
+    // The lifted code is compiled with these headers: another runtime needs it compiled again.
+    for h in [
+        "runtime/spu",
+        "runtime/platform/win32_compat.h",
+        "include/ps3emu/endian.h",
+        "include/ps3emu/log_first.h",
+        "include/ps3emu/ps3types.h",
+    ] {
+        println!("cargo:rerun-if-changed={}", rt.join(h).display());
+    }
     let out = PathBuf::from(std::env::var("OUT_DIR").unwrap());
     let apple_arm = std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos")
         && std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("aarch64");
 
-    let found: Vec<Option<PathBuf>> = JOBS
+    let all: Vec<(&Path, &str, u32)> = (JOBS.iter().map(|&(j, at)| (spu.as_path(), j, at)))
+        .chain(NEXUS_JOBS.iter().map(|&(j, at)| (nexus.as_path(), j, at)))
+        .collect();
+    let found: Vec<Option<PathBuf>> = all
         .iter()
-        .map(|(j, _)| {
+        .map(|(spu, j, _)| {
             let p = spu.join(j).join("spu_recomp.c");
             println!("cargo:rerun-if-changed={}", p.display());
             p.exists().then_some(p)
@@ -279,8 +378,12 @@ fn main() {
     let jobs_dir = spu.parent().map(|p| p.join("spu_jobs")).unwrap_or_default();
     let overlays: Vec<(&str, u32, PathBuf, PathBuf)> = OVERLAYS
         .iter()
+        .chain(&RELOCATABLE)
         .filter_map(|&n| {
-            let base = u32::from_str_radix(n.rsplit('_').next()?, 16).ok()?;
+            let base = match n {
+                MANAGER => 0xA00,
+                _ => u32::from_str_radix(n.rsplit('_').next()?, 16).ok()?,
+            };
             let (src, bin) = (
                 spu.join(n).join("spu_recomp.c"),
                 jobs_dir.join(format!("{n}.bin")),
@@ -310,7 +413,7 @@ fn main() {
     let mut externs = String::new();
     let mut jobs = String::new();
     let mut registers = BTreeSet::new();
-    for ((job, entry), p) in JOBS.iter().zip(&found) {
+    for ((_, job, entry), p) in all.iter().zip(&found) {
         if p.is_some() {
             externs += &format!("    fn {job}_spu_func_{entry:08X}(c: *mut SpuCtx);\n");
             registers.insert(format!("{job}_spu_recomp_register"));
@@ -325,7 +428,8 @@ fn main() {
     for (n, base, _, bin) in &overlays {
         registers.insert(format!("{n}_spu_recomp_register"));
         table += &format!(
-            "    (0x{base:X}, include_bytes!({:?}), {n}_spu_recomp_register),\n",
+            "    Overlay {{ base: 0x{base:X}, moves: {}, bytes: include_bytes!({:?}), register: {n}_spu_recomp_register }},\n",
+            RELOCATABLE.contains(n),
             bin.display().to_string()
         );
     }
@@ -337,10 +441,9 @@ fn main() {
         "unsafe extern \"C-unwind\" {{\n{externs}}}\nunsafe extern \"C\" {{\n{registers}}}\n\
          /// A recorded function each, `None` without its lifted source.\n\
          static JOBS: [Option<Entry>; {}] = [\n{jobs}];\n\
-         /// The overlays the recorded code loads and calls: LS base, bytes, registration.\n\
-         #[allow(clippy::type_complexity, reason = \"generated\")]\n\
-         static OVERLAYS: [(u32, &[u8], unsafe extern \"C\" fn()); {}] = [\n{table}];\n",
-        JOBS.len(),
+         /// The overlays the recorded code loads and calls.\n\
+         static OVERLAYS: [Overlay; {}] = [\n{table}];\n",
+        all.len(),
         overlays.len()
     );
     std::fs::write(out.join("lifted.rs"), rust).unwrap();
@@ -374,19 +477,28 @@ fn main() {
             b.flag(f);
         }
         b.define("__linux__", "1");
+        b.define("g_spu_float_flag", "lh_g_spu_float_flag");
         println!("cargo:rustc-cfg=lifted_x86");
     }
     for n in &words {
         b.define(n, format!("lh_{n}").as_str());
     }
+    // Code that moves works out where a call returns to after it (src/stub.rs); the last one counts.
+    let mut moves = b.clone();
+    moves.define("spu_call_indirect", "lh_spu_call_indirect");
     // One image can have several recorded functions: compile each source once.
     for p in found.iter().flatten().collect::<BTreeSet<_>>() {
         b.file(p);
     }
-    for (_, _, src, _) in &overlays {
-        b.file(src);
+    for (n, _, src, _) in &overlays {
+        if RELOCATABLE.contains(n) {
+            moves.file(src);
+        } else {
+            b.file(src);
+        }
     }
     b.compile("lifted_spu");
+    moves.compile("lifted_spu_moves");
     println!("cargo:rustc-cfg=lifted");
     let have: Vec<String> = JOBS
         .iter()

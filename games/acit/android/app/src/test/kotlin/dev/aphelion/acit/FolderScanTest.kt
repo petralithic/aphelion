@@ -113,10 +113,13 @@ class FolderScanTest {
         assertEquals("Your game copy already has update 1.20 in it, so it doesn't need the update separately.", FolderScan.versionLine("01.20", false))
         assertTrue(FolderScan.versionLine("01.10", false)!!.startsWith("Your game copy is version 1.10."))
         assertNull(FolderScan.versionLine(null, false))
+        assertNull("no update to need", FolderScan.versionLine("01.00", false, GamesTable.GAMES[1]))
     }
 
     @Test fun theReportEndsWithWhatIsStillNeeded() {
         assertEquals("Ready to play.", FolderScan.stillNeeded("ok", FolderScan.Way.BY_HAND))
+        for (way in FolderScan.Way.entries) for (s in listOf(Store.EBOOT_MISSING_DISC, Store.EBOOT_NOT_THE_DISCS))
+            assertTrue(FolderScan.stillNeeded(s, way).let { "update" !in it && "EBOOT.elf" in it })
         assertTrue(FolderScan.stillNeeded(Store.updateMissing("no PARAM.SFO"), FolderScan.Way.BY_HAND).startsWith("Still needed: update 1.20."))
         assertTrue(FolderScan.stillNeeded(Store.EBOOT_MISSING, FolderScan.Way.BY_HAND).startsWith("Still needed: EBOOT.elf"))
         assertTrue(FolderScan.stillNeeded(Store.EBOOT_NOT_120, FolderScan.Way.BY_HAND).startsWith("Still needed: update 1.20's decrypted EBOOT.elf."))

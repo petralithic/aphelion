@@ -106,9 +106,8 @@ CMAKE_BUILD_PARALLEL_LEVEL=2 CMAKE_GENERATOR="Unix Makefiles" \
 
 `BUILD_DIR` selects an external build directory. `CMAKE_GENERATOR` selects Make
 or Ninja, whose default is retained when the variable is unset.
-`PS3RECOMP_VULKAN_INCLUDE_DIR`
-selects Vulkan headers explicitly. `PS3RECOMP_VULKAN_LIBRARY` overrides the
-discovered loader at run time. The loader's normal `VK_DRIVER_FILES` setting can
+`PS3RECOMP_VULKAN_LIBRARY` names the Vulkan loader to use at run time; without it
+the one in `VULKAN_SDK` or Homebrew's is found. The loader's normal `VK_DRIVER_FILES` setting can
 select an installed MoltenVK ICD when needed.
 
 `PS3RECOMP_STRAIGHT_MIN` (default 4000): a function of that many instructions or more
@@ -210,7 +209,7 @@ cargo run --release --manifest-path rust/acit-lift/Cargo.toml --bin package-pc -
 # Players' builds compile linux/: glslang and the Vulkan headers from the kit, SDL2 (or
 # sdl2-compat), SDL3 and the Vulkan loader from the system.
 cargo run --release --manifest-path rust/acit-lift/Cargo.toml --bin package-pc -- --root . --target linux
-# All three from one commit, in a detached worktree (.worktrees/release-<short>), Linux in the
+# All three from one commit, in a detached worktree (.worktrees/release), Linux in the
 # OrbStack x86_64 machine, Rust paths remapped to ~; then SHA256SUMS and the release-file checks
 # (no PS3 files, console binaries, disc keys or personal details) on every archive. --dry-run
 # prints the steps. See the tool's header for its options.
@@ -255,8 +254,7 @@ An arm64 APK of update 1.20, the only version Aphelion plays, built on macOS, Li
 
 ```bash
 cargo build --release --manifest-path rust/acit-lift/Cargo.toml --bin android-build
-# The Android runtime (tools/perihelion-android: the desktop pin with
-# patches/ps3recomp-android.patch on its ps3recomp/), SDL3 with patches/sdl3-android.patch and sdl2-compat with patches/sdl2-compat-android.patch, glslang,
+# The runtime (tools/perihelion-android, at the desktop pin), SDL3 with patches/sdl3-android.patch and sdl2-compat with patches/sdl2-compat-android.patch, glslang,
 # Vulkan-Headers and zlib, into tools/.
 rust/acit-lift/target/release/android-build setup
 # libmain.so, the APK, its signature and checks -> build-android/artifacts/
@@ -267,7 +265,14 @@ The options are listed at the top of `rust/acit-lift/src/bin/android-build.rs`: 
 
 There are two kinds of APK, and the build prints which one it made. `aphelion build --android` puts the player's own update 1.20 files in, so the phone doesn't ask for them; its name ends in `-personal-do-not-share`. Any APK that is uploaded (Google Drive included) or given to someone is made without them: `aphelion build --android --without-update`, or `android-build build` without `--update`.
 
-The Android runtime is kept as a patch over the desktop one, so a desktop build never sees it. To change it, edit `tools/perihelion-android/ps3recomp`, then `android-build patch` writes `patches/ps3recomp-android.patch` again (everything there that differs from the pin). When `perihelion.rev` changes, `android-build setup --reset` moves the checkout and puts the patch in afresh, and an Android patch that no longer applies says so there. `android-build check` asks the same question in a few seconds without the NDK or a checkout, and the pre-push hook runs it whenever a push changes `perihelion.rev` or the patch, so a pin bump that moves code the patch touches has to bring a refreshed patch with it.
+The Android runtime is the desktop one: what only Android needs is behind `__ANDROID__` or `target_os = "android"` in Perihelion. When `perihelion.rev` changes, `android-build setup --reset` moves the checkout. `android-build check` says in a second whether every pin names the same commit, and the pre-push hook runs it whenever a push changes one.
+
+## The other games
+
+`aphelion build --game nexus` (or `tod`, `qfb`) builds that game from the kit, with no Rust and no Git: the kit's
+`pipeline --game` translates the opened program, and the program links an engine library built without `game-acit`.
+The title, memory layout and frame limit come from `host/game_boot.c`, which the translation writes from
+`games/<id>/game.toml`. `--list-games` names the games a kit can build. Desktop only.
 
 ## Linux windowed Vulkan startup
 
@@ -281,7 +286,6 @@ If the GPU lacks a usable Vulkan driver, Mesa Lavapipe provides a CPU Vulkan dev
 | --- | --- |
 | `game/` | The port: startup, hooks into the game's code, Discord, button prompts |
 | `perihelion.rev` | The [Perihelion](https://github.com/petralithic/perihelion) commit the build uses. Its `ps3recomp/` is the [ps3recomp](https://github.com/sp00nznet/ps3recomp) runtime and lifter with this port's changes: renderer, audio, SPU, input |
-| `patches/ps3recomp-android.patch` | The Android runtime, on top of Perihelion's ps3recomp (`android-build patch` writes it) |
 | `android/` | The Android app: Kotlin launcher and SDL glue, Gradle project, and the native build that makes `libmain.so` |
 | `launcher/` | The launcher, with built-in mods in `launcher/mods/` |
 | `scripts/` | The lifting pipeline and its fixes to the generated code |

@@ -21,17 +21,24 @@
 //! block's range. Its cuflt (by 2^26) is the host's
 //! conversion under the SPU float mode (round toward zero), which is exact, and fcgt compares
 //! the SPU's sign-magnitude order in integers. So 0x120 needs that mode (it declines
-//! without it).
+//! without it). On x86-64 the statements of 0x120 run only for a matrix or a box with words out of
+//! the host's range; [`eight`] works out the same table for the others.
 
 use super::simd::{
-    self, Ix, V, add, and, dup, eq, eq8, flush, index, lookup as tbl2, or, orn, plain_index, rev,
-    rotl, shl, shr, sub, turn as rotqbyi, v, w, w0, xor,
+    self, Ix, V, add, and, dup, eq, eq8, flush, index, lookup as tbl2, map, or, orn, plain_index,
+    rev, rotl, shl, shr, sub, turn as rotqbyi, v, w, w0, xor,
 };
 use super::spu_ops::{Loose, Regs, apart, fcgt_ieee, fcgt_v as fcgt, shufb_v as shufb};
 use perihelion_runtime::spu::float::Fpu;
 use perihelion_runtime::spu::ls::LS_SIZE;
 
+#[cfg(target_arch = "x86_64")]
+mod eight;
+
 const LS_MASK: u32 = (LS_SIZE as u32 - 1) & !15;
+/// 0x120's five shuffle controls in the job's constants.
+#[cfg(any(test, target_arch = "x86_64"))]
+const SHUFFLES: u32 = 0x10B00;
 
 /// The local store, read and written a quadword at a time as lqd/lqx and stqd do (the
 /// address wraps and its low four bits are ignored), in SPU byte order.
@@ -69,8 +76,9 @@ impl Ls {
         (a as usize + 0x2000 <= LS_SIZE).then(|| unsafe { self.0.add(a as usize).cast_const() })
     }
     /// The five quadwords from `a` (a leaf's shuffle constants).
+    #[cfg_attr(target_arch = "x86_64", inline(always))]
     fn five(self, a: u32) -> [V; 5] {
-        [0, 16, 32, 48, 64].map(|o| self.q(a + o))
+        map!([0, 16, 32, 48, 64], |o| self.q(a + o))
     }
     /// [`Ls::str`] at `a + off` (`off` under 0x80), when the caller knows `a + off`
     /// doesn't wrap past the end of the store: one mask for a base and its offsets.
@@ -305,7 +313,7 @@ fn xf_run(
 /// count, matrix), with the store's constants as they are now.
 pub fn transform_takes(ls: *mut u8, r3: u32, r4: u32, r5: u32, r6: u32) -> bool {
     let ls = Ls(ls);
-    transform_fits(r3, r4, r5, r6) && simd::wide(|| lookups(ls.five(0x10B00)))
+    transform_fits(r3, r4, r5, r6) && simd::wide!(lookups(ls.five(0x10B00)))
 }
 
 /// [`transform`]'s checks on its registers: the SPU float mode, a count of 1 to 0x4000
@@ -332,7 +340,17 @@ pub fn transform(ls: *mut u8, r: &mut Regs) -> bool {
     if !transform_fits(r[3][0], r[4][0], r[5][0], r[6][0]) {
         return false;
     }
-    simd::wide(|| transform_on(Ls(ls), r))
+    #[cfg(target_arch = "x86_64")]
+    // SAFETY: the processor has what the build is for (`simd::wide`), and `transform_fits` holds.
+    unsafe {
+        if let Some(c) = eight::Case::new(Ls(ls), r) {
+            let trips = r[5][0].div_ceil(8);
+            eight::run(Ls(ls), &c, r, trips as usize);
+            r[3] = r[3].map(|x| x.wrapping_add(128 * trips));
+            return true;
+        }
+    }
+    simd::wide!(transform_on(Ls(ls), r))
 }
 
 /// [`transform`] past its checks.
@@ -427,7 +445,7 @@ fn indices<const N: usize>(c: [V; N]) -> Option<[V; N]> {
 #[inline(always)]
 fn raw_indices<const N: usize>(c: [V; N]) -> Option<[Ix; N]> {
     // A zero's index keeps its top bit.
-    indices(c).map(|i| i.map(|i| index(rev(simd::flip3(i)))))
+    indices(c).map(|i| map!(i, |i| index(rev(simd::flip3(i)))))
 }
 /// An [`indices`] index whose lookup gives its result in SPU byte order: the shuffle
 /// with each word's bytes flipped after.
@@ -461,7 +479,7 @@ pub fn gather_takes(ls: *mut u8, r5: u32, r6: u32) -> bool {
     let ls = Ls(ls);
     (r5.wrapping_mul(4).wrapping_add(15) & !15) != 0
         && ls.base(r6).is_some()
-        && simd::wide(|| lookups(ls.five(0x10B40)))
+        && simd::wide!(lookups(ls.five(0x10B40)))
 }
 
 /// 0x380 whole, from the registers at its entry. Integer ops only, so always taken.
@@ -472,7 +490,7 @@ pub fn gather(ls: *mut u8, r: &mut Regs) -> bool {
     // trip, (r5 * 4 rounded up to 16) / 16 trips.
     let trips = u64::from(r[5][0].wrapping_mul(4).wrapping_add(15) & !15) / 16;
     let near = u64::from(r[3][0] & 0x3_FFFF) + 0x30 * (4 * trips + 1) <= LS_SIZE as u64;
-    simd::wide(|| match (r[10][0] != 0, near) {
+    simd::wide!(match (r[10][0] != 0, near) {
         (true, true) => gather_with::<true, true>(ls, r),
         (true, false) => gather_with::<true, false>(ls, r),
         (false, true) => gather_with::<false, true>(ls, r),
@@ -792,6 +810,102 @@ mod tests {
             assert!(a == b, "case {case}: the stores differ");
         }
         assert!(ran > 2000, "{ran} cases ran");
+    }
+
+    /// 0x120 leaves what its statements do with every op exact, on matrices and boxes of all kinds.
+    #[test]
+    fn the_transform_is_the_exact_one() {
+        const MESH: u32 = 0x2_0000;
+        const MATRIX: u32 = 0x3_0000;
+        const OUT: u32 = 0x3_1000;
+        const CONTROLS: [u32; 20] = [
+            0x0203_8080,
+            0x0607_8080,
+            0x0A0B_8080,
+            0x0E0F_8080,
+            0x0011_0213,
+            0x0415_0617,
+            0x0819_0A1B,
+            0x0C1D_0E1F,
+            0x0001_1213,
+            0x0405_1617,
+            0x0809_1A1B,
+            0x0C0D_1E1F,
+            0x0001_0203,
+            0x1011_1213,
+            0x0405_0607,
+            0x1415_1617,
+            0x0809_0A0B,
+            0x1819_1A1B,
+            0x0C0D_0E0F,
+            0x1C1D_1E1F,
+        ];
+        spu_ops::in_spu_float_mode(|| {
+            let mut g = Rng(0x0120_0120);
+            let mut store = vec![0u8; LS_SIZE];
+            let put = |s: &mut [u8], a: u32, x: u32| {
+                s[a as usize..a as usize + 4].copy_from_slice(&x.to_be_bytes());
+            };
+            for (i, x) in CONTROLS.into_iter().enumerate() {
+                put(&mut store, SHUFFLES + 4 * i as u32, x);
+            }
+            let mut eights = 0;
+            for case in 0..4000u32 {
+                // Words that put many places on the box's faces, or any.
+                let some = [!0, 0x0C00_0C00, 0x0C00_0000][(case % 3) as usize];
+                for a in (MESH..MESH + 0x400).step_by(4) {
+                    put(&mut store, a, g.next() & some);
+                }
+                let mut one = |m: f32| match case / 3 % 4 {
+                    // Any size, 2^-100 to 2^100.
+                    0 => (g.next() & 0x807F_FFFF) | (27 + g.next() % 200) << 23,
+                    1 => g.f(m),
+                    2 => ((g.next() % 9) as f32 - 4.0).to_bits(),
+                    _ => ((g.next() % 20001) as f32 / 1e4 - 1.0).to_bits(),
+                };
+                for a in (MATRIX..MATRIX + 0x40).step_by(4) {
+                    put(&mut store, a, one(2.0));
+                }
+                let mut r: Regs = [[0; 4]; 128];
+                (r[7], r[8]) = ([0; 4].map(|_| one(60.0)), [0; 4].map(|_| one(60.0)));
+                r[3] = [OUT, 1, 2, u32::MAX];
+                r[4] = [MESH + g.next() % 16; 4];
+                (r[5], r[6]) = ([1 + g.next() % 64; 4], [MATRIX; 4]);
+                let (mut a, mut b, mut ra) = (store.clone(), store.clone(), r);
+                #[cfg(target_arch = "x86_64")]
+                // SAFETY: the processor has what the build is for.
+                let taken = unsafe { eight::Case::new(Ls(a.as_mut_ptr()), &r).is_some() };
+                #[cfg(not(target_arch = "x86_64"))]
+                let taken = true;
+                eights += u32::from(taken);
+                assert!(transform(a.as_mut_ptr(), &mut ra));
+                let ls = Ls(b.as_mut_ptr());
+                let i = indices(ls.five(SHUFFLES)).unwrap();
+                let ix = [
+                    i[0],
+                    i[1],
+                    i[2],
+                    i[3],
+                    i[4],
+                    out_index(i[3]),
+                    out_index(i[4]),
+                ];
+                let mut q = [dup(0); 80];
+                (3..=8).for_each(|k| q[k] = v(r[k]));
+                let f = Fpu::current();
+                xf_run(
+                    &mut |x, y, z, _| v(f.fma4(w(x), w(y), w(z))),
+                    &mut q,
+                    ls,
+                    &ix.map(index),
+                    fcgt,
+                );
+                assert_eq!(ra[3], w(q[3]), "case {case}");
+                let at = (0..LS_SIZE).find(|&i| a[i] != b[i]);
+                assert_eq!(at, None, "case {case}, eight at a time: {taken}");
+            }
+            assert!((1000..4000).contains(&eights) || cfg!(not(target_arch = "x86_64")));
+        });
     }
 
     /// No triangles (or a count that wraps to none) is declined before the loop, which

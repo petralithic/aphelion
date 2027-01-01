@@ -23,7 +23,7 @@ internal fun LauncherActivity.presetName(): String {
         while (i < p.size && all) {
             val k = p[i].substring(0, p[i].indexOf('=')); val v = p[i].substring(p[i].indexOf('=') + 1)
             val have = cur[k] ?: def(k)?.def
-            all = v == have
+            all = v == have || !reads(store.game, k)
             i++
         }
         if (all) return p[0]
@@ -31,9 +31,10 @@ internal fun LauncherActivity.presetName(): String {
     return "Custom"
 }
 
-/** Medium with the memory and the cores to carry it, Low otherwise. Android says nothing useful
- *  about the GPU, so that is left to the player. */
+/** The place in [PRESETS] for this phone: what the game picked at its first start, when it also asked the
+ *  graphics chip (engine boot/suits.rs), and before that what the memory and the cores say. */
 internal fun LauncherActivity.recommendedPreset(): Int {
+    picked(try { File(store.settingsFile().parentFile, "suits.txt").readText() } catch (_: Exception) { "" })?.let { return it }
     val mi = ActivityManager.MemoryInfo()
     (getSystemService(android.content.Context.ACTIVITY_SERVICE) as ActivityManager?)?.getMemoryInfo(mi)
     var top = 0L; var fast = 0
@@ -45,8 +46,25 @@ internal fun LauncherActivity.recommendedPreset(): Int {
         } catch (_: Exception) { break }
     }
     for (v in cap) if (v * 2 >= top && v > 0) fast++
-    return if (mi.totalMem >= 5500L shl 20 && (top == 0L || fast >= 4)) 1 else 0
+    return presetFor(mi.totalMem, if (top == 0L) null else fast)
 }
+
+/** The place in [PRESETS] of the preset the game wrote down. */
+internal fun picked(said: String): Int? = PRESETS.indexOfFirst { it[0].equals(said.trim(), ignoreCase = true) }.takeIf { it >= 0 }
+
+/** Minimum with fewer than four [fast] cores (a Helio G99 has two; null when Android doesn't say),
+ *  Medium with four and the [memory] for it, Low otherwise. */
+internal fun presetFor(memory: Long, fast: Int?): Int = when {
+    fast != null && fast < 4 -> 0
+    memory >= 5500L shl 20 -> 2
+    else -> 1
+}
+
+/** Whether [game] reads setting [key]: all of them, or the ones every game does. */
+internal fun reads(game: GamesTable.Game, key: String) = game.allSettings || key in SettingsTable.SHARED
+
+/** The settings of the game shown. */
+internal fun LauncherActivity.gameSettings(): List<Def> = SETTINGS.filter { reads(store.game, it.key) }
 
 internal fun LauncherActivity.value(d: Def): String = store.settings()[d.key] ?: d.def
 
@@ -55,8 +73,8 @@ internal fun LauncherActivity.applyPreset(p: Array<String>) {
         val changes = LinkedHashMap<String, String?>()
         for (i in 2 until p.size) {
             val eq = p[i].indexOf('=')
-            val v = p[i].substring(eq + 1)
-            changes[p[i].substring(0, eq)] = v.ifEmpty { null }
+            val v = p[i].substring(eq + 1); val k = p[i].substring(0, eq)
+            if (reads(store.game, k)) changes[k] = v.ifEmpty { null }
         }
         store.putSettings(changes)
     } catch (e: Exception) { toast("Settings", e.message) }
@@ -92,8 +110,9 @@ internal fun LauncherActivity.settingLabel(d: Def): String {
 }
 
 /** The sections this device shows: Dual screen only with a second display, and none that this release empties (SettingsTable.HIDDEN). */
-internal fun LauncherActivity.cats(): Array<String> =
-    CATS.filter { c -> (secondDisplay() || c != "Dual screen") && SETTINGS.any { it.cat == c } }.toTypedArray()
+internal fun LauncherActivity.cats(): Array<String> = gameSettings().let { all ->
+    CATS.filter { c -> (secondDisplay() || c != "Dual screen") && all.any { it.cat == c } }.toTypedArray()
+}
 
 /** What each section is about, for the list of them. */
 private val CAT_ABOUT = mapOf("Graphics" to "Presets, resolution, filtering", "Display" to "Screen, frame rate, shape", "Performance" to "Heat, battery, processor",
@@ -165,7 +184,7 @@ private fun LauncherActivity.fillSection(col: LinearLayout, name: String, c: Int
     if (name == "Dual screen") col.addView(button("Preview the lower screen", "What it shows while you play") { previewCompanion() })
     val dm = getSystemService(android.content.Context.DISPLAY_SERVICE) as DisplayManager?
     val externals = if (name == "Display") DisplayPicker.externalDisplays(dm) else emptyList()
-    for (d in SETTINGS) {
+    for (d in gameSettings()) {
         if (d.cat != name || plusOnlyOff(d.key)) continue
         col.addView(if (d.key == "APH_MONITOR") {
             if (!DisplayPicker.shouldShowMonitorSetting(externals)) continue
@@ -177,7 +196,7 @@ private fun LauncherActivity.fillSection(col: LinearLayout, name: String, c: Int
     if (name == "Graphics" || name == "Display" || name == "Performance") heading(col, "These are in the game too: press Start, then choose Settings.")
     col.addView(button("Reset $name", "Every setting here back to how it came") {
         dialog("Reset $name?", "Every setting here goes back to how it came.", arrayOf("Reset", "Cancel"), arrayOf(Runnable {
-            try { store.putSettings(SETTINGS.filter { it.cat == name }.associateTo(LinkedHashMap<String, String?>()) { it.key to null }) }
+            try { store.putSettings(gameSettings().filter { it.cat == name }.associateTo(LinkedHashMap<String, String?>()) { it.key to null }) }
             catch (e: Exception) { toast("Settings", e.message) }
             showGameSettings(c)
         }, null))
@@ -249,16 +268,17 @@ internal fun def(key: String): Def? = SETTINGS.firstOrNull { it.key == key }
 internal val SETTINGS = SettingsTable.SETTINGS
 /* Graphics presets, as in the in-game menu: name, what it is, key=value pairs. */
 internal val PRESETS = arrayOf(
+    arrayOf("Minimum", "Half the PS3's resolution, low textures, no glow. For older phones, such as those with a Helio or an older Mali chip.",
+      "APH_RES_SCALE=0.5", "APH_ANISO=0", "APH_TRILINEAR=0", "APH_TEX_QUALITY=low", "APH_BLOOM=off", "APH_FAR_DETAIL=least"),
     arrayOf("Low", "75% resolution, plain filtering, lower texture detail. A conservative starting point for older GPUs and long sessions.",
-      "APH_RES_SCALE=0.75", "APH_ANISO=0", "APH_TRILINEAR=0", "APH_TEX_QUALITY=low"),
-    arrayOf("Medium", "The PS3's resolution with 2x filtering and medium textures. Balanced image quality and memory use.",
-      "APH_RES_SCALE=1", "APH_ANISO=2", "APH_TRILINEAR=1", "APH_TEX_QUALITY=medium"),
+      "APH_RES_SCALE=0.75", "APH_ANISO=0", "APH_TRILINEAR=0", "APH_TEX_QUALITY=low", "APH_BLOOM=on", "APH_FAR_DETAIL=less"),    arrayOf("Medium", "The PS3's resolution with 2x filtering and medium textures. Balanced image quality and memory use.",
+      "APH_RES_SCALE=1", "APH_ANISO=2", "APH_TRILINEAR=1", "APH_TEX_QUALITY=medium", "APH_BLOOM=on", "APH_FAR_DETAIL=full"),
     arrayOf("High", "150% resolution, 4x filtering, full textures. Needs a strong GPU.",
-      "APH_RES_SCALE=1.5", "APH_ANISO=4", "APH_TRILINEAR=1", "APH_TEX_QUALITY=high"),
+      "APH_RES_SCALE=1.5", "APH_ANISO=4", "APH_TRILINEAR=1", "APH_TEX_QUALITY=high", "APH_BLOOM=on", "APH_FAR_DETAIL=full"),
     arrayOf("Ultra", "200% resolution, 16x filtering, full textures. The sharpest picture; a very strong GPU only.",
-      "APH_RES_SCALE=2", "APH_ANISO=16", "APH_TRILINEAR=1", "APH_TEX_QUALITY=high"),
+      "APH_RES_SCALE=2", "APH_ANISO=16", "APH_TRILINEAR=1", "APH_TEX_QUALITY=high", "APH_BLOOM=on", "APH_FAR_DETAIL=full"),
     arrayOf("Original (PS3)", "Exactly the PS3's image: 960x704, plain filtering, every texture level.",
-      "APH_RES_SCALE=1", "APH_ANISO=0", "APH_TRILINEAR=0", "APH_TEX_QUALITY=high"),
+      "APH_RES_SCALE=1", "APH_ANISO=0", "APH_TRILINEAR=0", "APH_TEX_QUALITY=high", "APH_BLOOM=on", "APH_FAR_DETAIL=full"),
 )
 // Explicit selections only: never overwrite saved custom budgets when the app starts.
 internal val MEMORY_PRESETS = arrayOf(

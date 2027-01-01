@@ -30,20 +30,62 @@ use perihelion_runtime::spu::Q;
 use perihelion_runtime::spu::float::{self, Fpu};
 use perihelion_runtime::spu::ls::{LS_SIZE, Ls, Mfc, cmd};
 
+use super::simd;
+use super::simd::map;
+
 /// The box tests the query can name (r7).
 pub const TEST_SEGMENT: u32 = 0x47E0;
 pub const TEST_SPHERE: u32 = 0x4960;
 pub const TEST_SWEPT: u32 = 0x4650;
 
-/// Local store constants of the job image: shuffle patterns and the box test's epsilon.
-const PAT_LO: u32 = 0xC180;
-const PAT_HI: u32 = 0xC190;
-const PAT_NODE: u32 = 0xC1A0; // ten more patterns, 0xC1A0..0xC230
-const EPS: u32 = 0xC240;
-const COMPACT_TABLE: u32 = 0xC310;
-const COMPACT_ROT: u32 = 0xC710;
-const COMPACT_SPREAD: u32 = 0xC740;
-const FLAG_SHIFT: u32 = 0x76F0;
+// The job image's own constants (0xC180 to 0xC740 and 0x76F0). The physics groups' search program
+// (`groups::search`) has the same.
+/// Shuffles that turn four boxes, or four nodes' records, into blocks by lane.
+const PAT_LO: Q = Q([0x0001_0203, 0x1011_1213, 0x0405_0607, 0x1415_1616]);
+const PAT_HI: Q = Q([0x0809_0A0B, 0x1819_1A1B, 0x0C0D_0E0F, 0x1C1D_1E1F]);
+const PAT_NODE: [Q; 10] = {
+    const NONE: u32 = 0x8080_8080;
+    const META: u32 = 0x0607_1617;
+    const ITEM: [u32; 3] = [0x0001_0203, 0x8080_0405, NONE];
+    [
+        Q([META, NONE, NONE, NONE]),
+        Q([NONE, META, NONE, NONE]),
+        Q([NONE, NONE, META, NONE]),
+        Q([NONE, NONE, NONE, META]),
+        Q([0x8080_0001, 0x8080_0203, 0x8080_0405, 0x8080_0607]),
+        Q([0x8080_0809, 0x8080_0A0B, 0x8080_0C0D, 0x8080_0E0F]),
+        Q([0x1011_1213, ITEM[0], ITEM[1], ITEM[2]]),
+        Q([0x1415_1617, ITEM[0], ITEM[1], ITEM[2]]),
+        Q([0x1819_1A1B, ITEM[0], ITEM[1], ITEM[2]]),
+        Q([0x1C1D_1E1F, ITEM[0], ITEM[1], ITEM[2]]),
+    ]
+};
+/// What the segment's box test forgives.
+const EPS: Q = Q([0x38D1_B717; 4]);
+/// For each byte of a mask, which of eight halfwords it keeps, as a shuffle's bytes: the first four
+/// in the low halves of its bytes, the rest in the high ones.
+const COMPACT_TABLE: [u32; 256] = {
+    let mut table = [0; 256];
+    let mut i = 0;
+    while i < 256 {
+        let (mut kept, mut bit) = (0, 0);
+        while bit < 8 {
+            if i >> (7 - bit) & 1 != 0 {
+                let high = if kept < 4 { 0 } else { 4 };
+                table[i] |= (8 + bit) << (24 - 8 * (kept % 4) + high);
+                kept += 1;
+            }
+            bit += 1;
+        }
+        i += 1;
+    }
+    table
+};
+/// How an entry's halves become two bytes of a halfword's place.
+const COMPACT_ROT: Q = Q([0x0001_0001, 0x0001_0001, 0x0005_0005, 0x0005_0005]);
+const COMPACT_SPREAD: Q = Q([0x0000_0101, 0x0202_0303, 0x0000_0101, 0x0202_0303]);
+/// Puts eight more bits behind the ones there are.
+const FLAG_SHIFT: Q = Q([0x0102_0313, 0x0506_0708, 0x090A_0B0C, 0x0D0E_0F00]);
 
 const SIGN: u32 = 0x8000_0000;
 const HALF: u32 = 0x3F00_0000;
@@ -51,10 +93,10 @@ const HALF: u32 = 0x3F00_0000;
 // ---- The quadword ops of the float blocks, exact or four lanes at a time ----
 
 /// The ops the box tests and the record unpacking use. [`Exact`] is the SPU's arithmetic lane
-/// by lane through [`Fpu`]. [`Fast`] runs a whole block as host vector ops through
-/// Perihelion's quadword fast path (`float::neon::Block`): where the thread runs at round
-/// toward zero with flush to zero (as the PS3 runtime's SPU threads do,
-/// [`float::host_truncates`]), a host op gives the SPU's bits whenever its result is finite
+/// by lane through [`Fpu`]. `fast::Fast` runs a whole block as host vector ops, through
+/// Perihelion's quadword fast path (`float::neon::Block`) on aarch64 and [`simd`]'s floats on
+/// x86-64: where the thread runs at round toward zero with flush to zero (as the PS3 runtime's
+/// SPU threads do, [`simd::truncates`]), a host op gives the SPU's bits whenever its result is finite
 /// and below the largest single (exponent-0 results made +0), [`Fpu`]'s own fast-path rule.
 /// It notes whether every result in the block was, and a block where one wasn't is run again
 /// with [`Exact`]: a block writes nothing until it is done, so this is the SPU's result either way.
@@ -62,6 +104,11 @@ trait Ops {
     type V: Copy;
     fn v(&self, q: Q) -> Self::V;
     fn q(&self, v: Self::V) -> Q;
+    /// A float result as the SPU has it, for one that leaves the block.
+    #[inline(always)]
+    fn flush(&self, v: Self::V) -> Self::V {
+        v
+    }
     fn fa(&mut self, a: Self::V, b: Self::V) -> Self::V;
     fn fs(&mut self, a: Self::V, b: Self::V) -> Self::V;
     fn fm(&mut self, a: Self::V, b: Self::V) -> Self::V;
@@ -71,13 +118,14 @@ trait Ops {
     fn fnms(&mut self, a: Self::V, b: Self::V, c: Self::V) -> Self::V;
     /// The bits below the sign (andc with 0x80000000).
     fn abs(&self, a: Self::V) -> Self::V;
-    /// cgt: signed word compare.
+    /// cgt: signed word compare, of a result's [`Ops::abs`] and a result.
     fn cgt(&self, a: Self::V, b: Self::V) -> Self::V;
     fn nor(&self, a: Self::V, b: Self::V) -> Self::V;
     fn and(&self, a: Self::V, b: Self::V) -> Self::V;
     /// selb: bits of `b` where `m` is set, else bits of `a`.
     fn sel(&self, a: Self::V, b: Self::V, m: Self::V) -> Self::V;
-    /// fcmgt: |a| > |b|, exponent 0 counting as zero.
+    /// fcmgt: |a| > |b|, exponent 0 counting as zero, of a result and a word that a later op
+    /// of the block takes too.
     fn fcmgt(&self, a: Self::V, b: Self::V) -> Self::V;
     /// fcgt: a > b, exponent 0 counting as zero.
     fn fcgt(&self, a: Self::V, b: Self::V) -> Self::V;
@@ -239,12 +287,108 @@ mod fast {
     }
 }
 
+#[cfg(target_arch = "x86_64")]
+mod fast {
+    use super::super::simd::{self, V, and, andn, dup, fgt, or, sel};
+    use super::super::spu_ops::{Loose, fcgt_v};
+    use super::{Ops, Q, SIGN};
+
+    /// See [`Ops`]. A zero result may be -0 until it leaves the block ([`Loose`]): the float ops
+    /// and the host's compares take it as +0. A block with an exponent of 255 in an operand is
+    /// out of range, so the host's compares only order numbers in one that is kept.
+    pub(super) struct Fast(Loose);
+
+    impl Fast {
+        #[inline(always)]
+        pub(super) fn new() -> Self {
+            Self(Loose::new())
+        }
+
+        /// True when every result of the block was in the SPU's range.
+        #[inline(always)]
+        pub(super) fn exact(&self) -> bool {
+            self.0.in_range()
+        }
+    }
+
+    impl Ops for Fast {
+        type V = V;
+        #[inline(always)]
+        fn v(&self, q: Q) -> V {
+            simd::v(q.0)
+        }
+        #[inline(always)]
+        fn q(&self, v: V) -> Q {
+            Q(simd::w(v))
+        }
+        #[inline(always)]
+        fn flush(&self, v: V) -> V {
+            simd::flush(v)
+        }
+        #[inline(always)]
+        fn fa(&mut self, a: V, b: V) -> V {
+            self.0.fa(a, b)
+        }
+        #[inline(always)]
+        fn fs(&mut self, a: V, b: V) -> V {
+            self.0.fs(a, b)
+        }
+        #[inline(always)]
+        fn fm(&mut self, a: V, b: V) -> V {
+            self.0.fm(a, b)
+        }
+        #[inline(always)]
+        fn fma(&mut self, a: V, b: V, c: V) -> V {
+            self.0.fma(a, b, c)
+        }
+        #[inline(always)]
+        fn fnms(&mut self, a: V, b: V, c: V) -> V {
+            self.0.fnms(a, b, c)
+        }
+        #[inline(always)]
+        fn abs(&self, a: V) -> V {
+            andn(a, dup(SIGN))
+        }
+        #[inline(always)]
+        fn cgt(&self, a: V, b: V) -> V {
+            fgt(a, b)
+        }
+        #[inline(always)]
+        fn nor(&self, a: V, b: V) -> V {
+            andn(dup(!0), or(a, b))
+        }
+        #[inline(always)]
+        fn and(&self, a: V, b: V) -> V {
+            and(a, b)
+        }
+        #[inline(always)]
+        fn sel(&self, a: V, b: V, m: V) -> V {
+            sel(m, b, a)
+        }
+        #[inline(always)]
+        fn fcmgt(&self, a: V, b: V) -> V {
+            fgt(self.abs(a), self.abs(b))
+        }
+        #[inline(always)]
+        fn fcgt(&self, a: V, b: V) -> V {
+            fcgt_v(a, b)
+        }
+    }
+}
+
+/// The exact form of a block, kept out of the way of the fast one.
+#[cold]
+#[inline(never)]
+fn exactly<T>(f: impl FnOnce() -> T) -> T {
+    f()
+}
+
 /// Runs a float block the fast way where the thread allows it and every result is in range,
 /// else exactly. The block is written once, generic over [`Ops`].
 macro_rules! block {
     ($f:expr, |$o:ident| $body:expr) => {{
         let f: F = $f;
-        #[cfg(target_arch = "aarch64")]
+        #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
         let fast = if f.fast {
             let mut $o = fast::Fast::new();
             let r = $body;
@@ -252,24 +396,26 @@ macro_rules! block {
         } else {
             None
         };
-        #[cfg(not(target_arch = "aarch64"))]
+        #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
         let fast = None;
         match fast {
             Some(r) => r,
-            None => {
+            None => exactly(|| {
                 let mut $o = Exact(f.f);
                 $body
-            }
+            }),
         }
     }};
 }
 
-/// The thread's float ops: [`Fpu`] and whether the host vector form may be tried (only on
-/// aarch64, the one host where [`float::host_truncates`] can hold).
+/// The thread's float ops: [`Fpu`] and whether the host vector form may be tried.
 #[derive(Clone, Copy)]
 struct F {
     f: Fpu,
-    #[cfg(target_arch = "aarch64")]
+    #[cfg_attr(
+        not(any(target_arch = "aarch64", target_arch = "x86_64")),
+        allow(dead_code)
+    )]
     fast: bool,
 }
 
@@ -277,8 +423,7 @@ impl F {
     fn new(f: Fpu) -> Self {
         Self {
             f,
-            #[cfg(target_arch = "aarch64")]
-            fast: float::host_truncates(),
+            fast: simd::truncates(),
         }
     }
 
@@ -286,7 +431,6 @@ impl F {
     fn exact() -> Self {
         Self {
             f: Fpu::exact(),
-            #[cfg(target_arch = "aarch64")]
             fast: false,
         }
     }
@@ -310,10 +454,18 @@ fn from_bytes(b: [u8; 16]) -> Q {
 }
 
 /// shufb: each control byte picks a byte of `a:b`, or 0x00 / 0xFF / 0x80.
-#[cfg(not(target_arch = "aarch64"))]
+#[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
 #[inline(always)]
 fn shufb(a: Q, b: Q, c: Q) -> Q {
     shufb_bytes(a, b, c)
+}
+
+/// [`shufb`] as table lookups.
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+fn shufb(a: Q, b: Q, c: Q) -> Q {
+    use simd::{v, w};
+    Q(w(super::spu_ops::shufb_v(v(a.0), v(b.0), v(c.0))))
 }
 
 /// [`shufb`] as one table lookup: the words byte-reversed into SPU byte order, `tbl` over
@@ -342,7 +494,7 @@ fn shufb(a: Q, b: Q, c: Q) -> Q {
 }
 
 /// shufb byte by byte, as the SPU ISA states it.
-#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
+#[cfg_attr(any(target_arch = "aarch64", target_arch = "x86_64"), allow(dead_code))]
 fn shufb_bytes(a: Q, b: Q, c: Q) -> Q {
     let (a, b, c) = (bytes(a), bytes(b), bytes(c));
     let mut r = [0u8; 16];
@@ -376,12 +528,6 @@ fn narrow(v: u128) -> Q {
         (v >> 32) as u32,
         v as u32,
     ])
-}
-
-/// rotqby: rotate left by `n & 15` bytes.
-#[inline(always)]
-fn rotqby(q: Q, n: u32) -> Q {
-    narrow(wide(q).rotate_left(8 * (n & 15)))
 }
 
 /// shlqby: shift left by `n & 31` bytes.
@@ -583,6 +729,7 @@ fn expand(ls: &mut Ls, out: u32, table: u32, idx: u32, n: u32, first: bool) -> u
 }
 
 /// 0x3FF0: the 32-byte boxes of the listed nodes (at most 1024), one after another.
+#[inline(always)]
 fn gather(ls: &mut Ls, out: u32, table: u32, idx: u32, n: u32) {
     let n = umin(n, 1024);
     let mut o = out;
@@ -598,12 +745,12 @@ fn gather(ls: &mut Ls, out: u32, table: u32, idx: u32, n: u32) {
 }
 
 /// 0x4260: every four 32-byte boxes made one 96-byte SoA block, in place.
+#[inline(always)]
 fn transpose(ls: &mut Ls, p: u32, n: u32) {
     if n == 0 {
         return;
     }
-    let lo = ls.q(PAT_LO);
-    let hi = ls.q(PAT_HI);
+    let (lo, hi) = (PAT_LO, PAT_HI);
     let (mut src, mut dst, mut done) = (p, p, 0u32);
     loop {
         done = done.wrapping_add(4);
@@ -633,18 +780,20 @@ fn transpose(ls: &mut Ls, p: u32, n: u32) {
 
 /// 0x3E38: for each u16 count at `inp`, how many of the next that many bits of `mask` are
 /// set, written to `out`.
+#[inline(always)]
 fn count_bits(ls: &mut Ls, out: u32, inp: u32, mask: u32, n: u32) {
-    let mut pos = 0u32;
+    let mut pos = 8 * (mask & 3);
+    let mask = mask & !3;
     for i in 0..n {
         let off = i.wrapping_mul(2);
         let c = rd_h(ls, off.wrapping_add(inp));
-        // The bits a mask byte at a time: those from `pos` on, up to `left` of them.
+        // The bits a mask word at a time: those from `pos` on, up to `left` of them.
         let (mut set, mut left) = (0u32, c);
         while left != 0 {
-            let byte = rd_b(ls, (pos >> 3).wrapping_add(mask));
-            let from = pos & 7;
-            let take = left.min(8 - from);
-            let bits = (byte << from & 0xFF) >> (8 - take);
+            let word = ls.w((pos >> 5 << 2).wrapping_add(mask));
+            let from = pos & 31;
+            let take = left.min(32 - from);
+            let bits = word << from >> (32 - take);
             set += bits.count_ones();
             pos = pos.wrapping_add(take);
             left -= take;
@@ -655,6 +804,7 @@ fn count_bits(ls: &mut Ls, out: u32, inp: u32, mask: u32, n: u32) {
 
 /// 0x4320: the 16-byte records whose bit is set, packed at `dst` (each record is stored, the
 /// next one lands on it unless its bit was set).
+#[inline(always)]
 fn compact16(ls: &mut Ls, dst: u32, src: u32, mask: u32, n: u32) {
     let mut kept = 0u32;
     for i in 0..n {
@@ -671,12 +821,13 @@ fn compact16(ls: &mut Ls, dst: u32, src: u32, mask: u32, n: u32) {
 /// table, eight entries per mask byte. `mask` is the whole register: its other words pick the
 /// bytes that the SPU code counts into the other words of the result. Returns the count (all
 /// four words, as the SPU leaves them).
+#[inline(always)]
 fn compact_h(ls: &mut Ls, dst: Q, src: u32, mask: Q, n: u32) -> Q {
     if n == 0 {
         return Q::ZERO;
     }
-    let rot = ls.q(COMPACT_ROT);
-    let spread = ls.q(COMPACT_SPREAD);
+    let rot = COMPACT_ROT;
+    let spread = COMPACT_SPREAD;
     let sel_mask = Q::splat(0xE1E1_E1E1);
     let one = Q::splat(0x0001_0001);
     let tail = narrow(wide(Q::splat(127)) >> (n.wrapping_sub(1) & 7));
@@ -697,8 +848,7 @@ fn compact_h(ls: &mut Ls, dst: Q, src: u32, mask: Q, n: u32) -> Q {
         let ctl = map(m, |w| 0x8080_8000 | (w & 15));
         picked = shufb(mq, mq, ctl);
         m = ai(m, 1);
-        let at = picked.0[0] << 2;
-        let entry = rotqby(ls.q(COMPACT_TABLE.wrapping_add(at)), at);
+        let entry = Q::splat(COMPACT_TABLE[picked.0[0] as usize & 0xFF]);
         let sel = roth(shufb(entry, entry, spread), rot);
         let sel = sel.sel(one, sel_mask);
         let packed = shufb(Q::ZERO, src_q, sel);
@@ -724,11 +874,12 @@ fn compact_h(ls: &mut Ls, dst: Q, src: u32, mask: Q, n: u32) -> Q {
 /// command's filter flags: set when the metadata has bit 3, a bit the flags ask for (bit 22
 /// of the flags: 64, bit 23: 32), and none of the bits the flags exclude (bit 16: 2, bit 18:
 /// 256, bit 19: 0x600).
+#[inline(always)]
 fn filter(ls: &mut Ls, out: u32, flags: u32, meta: u32, n: u32) {
     let on = |bit: u32, v: u32| if flags & (1 << bit) != 0 { v } else { 0 };
     let want = on(22, 64) | on(23, 32);
     let deny = on(16, 2) | on(18, 256) | on(19, 0x600);
-    let shift = ls.q(FLAG_SHIFT);
+    let shift = FLAG_SHIFT;
     let mut chunk = n.wrapping_add(7) & !7;
     let mut quads = (chunk.wrapping_add(127) & !127) as i32 >> 7;
     let (mut o, mut p) = (out, meta);
@@ -825,6 +976,7 @@ fn build_list(
 /// at `boxes` (centre and half extent from the two corners), 16-byte items at `items` (record
 /// words and the record's EA) and per-pass metadata at `meta`.
 #[allow(clippy::too_many_arguments)]
+#[inline(always)]
 fn nodes(
     ls: &mut Ls,
     f: F,
@@ -839,11 +991,8 @@ fn nodes(
     if n == 0 {
         return;
     }
-    let p29 = ls.q(PAT_LO);
-    let p31 = ls.q(PAT_HI);
-    let pat = |k: u32| ls.q(PAT_NODE + 16 * k);
-    let (p49, p48, p47, p46, p45, p44) = (pat(0), pat(1), pat(2), pat(3), pat(4), pat(5));
-    let (p43, p42, p41, p40) = (pat(6), pat(7), pat(8), pat(9));
+    let (p29, p31) = (PAT_LO, PAT_HI);
+    let [p49, p48, p47, p46, p45, p44, p43, p42, p41, p40] = PAT_NODE;
     let ea = Q::splat(ea);
     let (mut bx, mut it, mut me, mut s, mut ix, mut done) = (boxes, items, meta, src, idx, 0u32);
     loop {
@@ -920,6 +1069,7 @@ fn nodes(
 }
 
 /// For three (low, high) pairs: (low + high) / 2 for each, then (high - low) / 2 for each.
+#[inline(always)]
 fn centres<O: Ops>(o: &mut O, pairs: [(Q, Q); 3]) -> [Q; 6] {
     let half = o.v(Q::splat(HALF));
     let mut r = [Q::ZERO; 6];
@@ -929,14 +1079,15 @@ fn centres<O: Ops>(o: &mut O, pairs: [(Q, Q); 3]) -> [Q; 6] {
         let diff = o.fs(hi, lo);
         let sum = o.fm(sum, half);
         let diff = o.fm(diff, half);
-        r[i] = o.q(sum);
-        r[i + 3] = o.q(diff);
+        r[i] = o.q(o.flush(sum));
+        r[i + 3] = o.q(o.flush(diff));
     }
     r
 }
 
 /// Lays the mask quadwords out the way the box tests do: four bits per four boxes, 128 boxes
 /// a quadword, each quadword rotated so box 0 is the top bit.
+#[inline(always)]
 fn box_test(ls: &mut Ls, out: u32, boxes: u32, n: u32, mut test: impl FnMut(&Ls, u32) -> Q) {
     let mut left = n.wrapping_add(3) & !3;
     let quads = left.wrapping_add(127) >> 7;
@@ -970,32 +1121,41 @@ fn box_test(ls: &mut Ls, out: u32, boxes: u32, n: u32, mut test: impl FnMut(&Ls,
 }
 
 /// The six quadwords of one SoA block of four boxes.
+#[inline(always)]
 fn block_at(ls: &Ls, b: u32) -> [Q; 6] {
     std::array::from_fn(|k| ls.q(b.wrapping_add(16 * k as u32)))
 }
 
 /// 0x47E0: the segment against each box (separating axes: the box axes, then the segment's
 /// direction crossed with each).
+#[inline(always)]
 fn test_segment(ls: &mut Ls, f: F, out: u32, q: u32, boxes: u32, n: u32) {
     let g = |k: u32| ls.q(q.wrapping_add(k));
     let k: [Q; 9] = std::array::from_fn(|i| g(0x100 + 16 * i as u32));
-    let eps = ls.q(EPS);
     let grown = block!(f, |o| {
-        let e = o.v(eps);
-        [0x180, 0x160, 0x170].map(|a| {
+        let e = o.v(EPS);
+        map!([0x180, 0x160, 0x170], |a| {
             let x = o.v(g(a));
             let x = o.fa(x, e);
-            o.q(x)
+            o.q(o.flush(x))
         })
     });
-    box_test(ls, out, boxes, n, |ls, b| {
-        let l = block_at(ls, b);
-        block!(f, |o| segment(&mut o, &k, &grown, &l))
-    });
+    box_test(
+        ls,
+        out,
+        boxes,
+        n,
+        #[cfg_attr(target_arch = "x86_64", inline(always))]
+        |ls, b| {
+            let l = block_at(ls, b);
+            block!(f, |o| segment(&mut o, &k, &grown, &l))
+        },
+    );
 }
 
 /// One block of [`test_segment`]: `k` the query's +0x100..+0x180, `grown` its +0x180,
 /// +0x160 and +0x170 plus the epsilon.
+#[inline(always)]
 fn segment<O: Ops>(o: &mut O, k: &[Q; 9], grown: &[Q; 3], l: &[Q; 6]) -> Q {
     let [r29, r27, r26, r25, r24, r23, r30, r28, r31] = k.map(|q| o.v(q));
     let [r22, r21, r20] = grown.map(|q| o.v(q));
@@ -1030,26 +1190,34 @@ fn segment<O: Ops>(o: &mut O, k: &[Q; 9], grown: &[Q; 3], l: &[Q; 6]) -> Q {
 
 /// 0x4650: the swept sphere against each box (as the segment, with the boxes grown by the
 /// radius at +0x190).
+#[inline(always)]
 fn test_swept(ls: &mut Ls, f: F, out: u32, q: u32, boxes: u32, n: u32) {
     let g = |k: u32| ls.q(q.wrapping_add(k));
     let k: [Q; 10] = std::array::from_fn(|i| g(0x100 + 16 * i as u32));
-    let eps = ls.q(EPS);
     let grown = block!(f, |o| {
-        let e = o.v(eps);
-        [0x180, 0x160, 0x170].map(|a| {
+        let e = o.v(EPS);
+        map!([0x180, 0x160, 0x170], |a| {
             let x = o.v(g(a));
             let x = o.fa(x, e);
-            o.q(x)
+            o.q(o.flush(x))
         })
     });
-    box_test(ls, out, boxes, n, |ls, b| {
-        let l = block_at(ls, b);
-        block!(f, |o| swept(&mut o, &k, &grown, &l))
-    });
+    box_test(
+        ls,
+        out,
+        boxes,
+        n,
+        #[cfg_attr(target_arch = "x86_64", inline(always))]
+        |ls, b| {
+            let l = block_at(ls, b);
+            block!(f, |o| swept(&mut o, &k, &grown, &l))
+        },
+    );
 }
 
 /// One block of [`test_swept`]: `k` the query's +0x100..+0x190, `grown` its +0x180, +0x160
 /// and +0x170 plus the epsilon.
+#[inline(always)]
 fn swept<O: Ops>(o: &mut O, k: &[Q; 10], grown: &[Q; 3], l: &[Q; 6]) -> Q {
     let [r30, r28, r27, r26, r25, r24, r31, r29, r32, r17] = k.map(|q| o.v(q));
     let [r23, r22, r21] = grown.map(|q| o.v(q));
@@ -1087,21 +1255,30 @@ fn swept<O: Ops>(o: &mut O, k: &[Q; 10], grown: &[Q; 3], l: &[Q; 6]) -> Q {
 
 /// 0x4960: the sphere against each box (squared distance from the centre to the box, below
 /// the radius squared).
+#[inline(always)]
 fn test_sphere(ls: &mut Ls, f: F, out: u32, q: u32, boxes: u32, n: u32) {
     let g = |k: u32| ls.q(q.wrapping_add(k));
     let (r2, centre) = (g(0x190), [g(0x100), g(0x110), g(0x120)]);
     let r16 = block!(f, |o| {
         let r = o.v(r2);
         let r = o.fm(r, r);
-        o.q(r)
+        o.q(o.flush(r))
     });
-    box_test(ls, out, boxes, n, |ls, b| {
-        let l = block_at(ls, b);
-        block!(f, |o| sphere(&mut o, &centre, r16, &l))
-    });
+    box_test(
+        ls,
+        out,
+        boxes,
+        n,
+        #[cfg_attr(target_arch = "x86_64", inline(always))]
+        |ls, b| {
+            let l = block_at(ls, b);
+            block!(f, |o| sphere(&mut o, &centre, r16, &l))
+        },
+    );
 }
 
 /// One block of [`test_sphere`]: `c` the centre's three lanes, `r2` the radius squared.
+#[inline(always)]
 fn sphere<O: Ops>(o: &mut O, c: &[Q; 3], r2: Q, l: &[Q; 6]) -> Q {
     let [r19, r18, r17] = c.map(|q| o.v(q));
     let r16 = o.v(r2);
@@ -1124,6 +1301,7 @@ fn sphere<O: Ops>(o: &mut O, c: &[Q; 3], r2: Q, l: &[Q; 6]) -> Q {
 
 /// The box test the query named.
 #[allow(clippy::too_many_arguments)]
+#[inline(always)]
 fn test(ls: &mut Ls, f: F, which: u32, out: u32, q: u32, boxes: u32, n: u32) {
     match which {
         TEST_SEGMENT => test_segment(ls, f, out, q, boxes, n),
@@ -1141,7 +1319,12 @@ pub fn supported(r1: u32, r7: u32) -> bool {
 
 /// The function at 0x4B80; see the module notes. The caller has checked [`supported`].
 pub fn query(ls: &mut Ls, gpr: &mut [[u32; 4]; 128], mfc: &mut (impl Mfc + ?Sized), f: Fpu) {
-    let f = F::new(f);
+    simd::wide!(walk(ls, gpr, mfc, F::new(f)));
+}
+
+/// [`query`], for [`simd::wide!`].
+#[inline(always)]
+fn walk(ls: &mut Ls, gpr: &mut [[u32; 4]; 128], mfc: &mut (impl Mfc + ?Sized), f: F) {
     let r1 = gpr[1][0];
     // The prologue's register saves and back chain.
     for k in 80..=111u32 {
@@ -1334,11 +1517,7 @@ pub fn query(ls: &mut Ls, gpr: &mut [[u32; 4]; 128], mfc: &mut (impl Mfc + ?Size
 #[cfg(test)]
 mod tests {
     use super::*;
-    use perihelion_runtime::spu::ls::LS_SIZE;
-
-    fn store() -> Box<[u8; LS_SIZE]> {
-        vec![0u8; LS_SIZE].into_boxed_slice().try_into().unwrap()
-    }
+    use crate::replay::zeroed_ls;
 
     #[test]
     fn register_ops() {
@@ -1361,11 +1540,6 @@ mod tests {
             ]);
             assert_eq!(shufb(a, b, c), shufb_bytes(a, b, c), "{s:02X}");
         }
-        assert_eq!(
-            rotqby(a, 4),
-            Q([0x0405_0607, 0x0809_0A0B, 0x0C0D_0E0F, 0x0001_0203])
-        );
-        assert_eq!(rotqby(a, 18), rotqby(a, 2));
         assert_eq!(shlqby(a, 16), Q::ZERO);
         assert_eq!(shlqby(a, 12), Q([0x0C0D_0E0F, 0, 0, 0]));
         assert_eq!(rotqmby(a, (-12i32) as u32), Q([0, 0, 0, 0x0001_0203]));
@@ -1391,7 +1565,7 @@ mod tests {
 
     #[test]
     fn scalars_wrap_inside_their_quadword() {
-        let mut b = store();
+        let mut b = zeroed_ls();
         let mut ls = Ls::new(&mut b);
         ls.set_q(0x100, Q([0x1122_3344, 0, 0, 0x5566_7788]));
         assert_eq!(rd_h(&ls, 0x10E), 0x7788);
@@ -1403,7 +1577,7 @@ mod tests {
 
     #[test]
     fn expand_lists_either_child_range() {
-        let mut b = store();
+        let mut b = zeroed_ls();
         let mut ls = Ls::new(&mut b);
         // Node 0: counts 2 and 3, base 10; node 1: counts 1 and 0, base 40.
         ls.set_w(0x1000, 0x0203_000A);
@@ -1417,13 +1591,31 @@ mod tests {
 
     #[test]
     fn count_and_compact_follow_the_mask() {
-        let mut b = store();
+        let mut b = zeroed_ls();
         let mut ls = Ls::new(&mut b);
         // Counts 3 and 5 over the mask bits 1011 0110.
         ls.set_w(0x100, 0x0003_0005);
         ls.set_w(0x200, 0xB600_0000);
         count_bits(&mut ls, 0x100, 0x100, 0x200, 2);
         assert_eq!(ls.w(0x100), 0x0002_0003);
+        // Runs that start inside a mask word and cross into the next ones, and an empty one.
+        let mask = [0xF00F_1234u32, 0x8000_0001, 0xFFFF_FFFF, 0x7FFF_FFFE];
+        for (i, m) in mask.into_iter().enumerate() {
+            ls.set_w(0x200 + 4 * i as u32, m);
+        }
+        let runs = [3u32, 30, 0, 64, 31];
+        let mut bits = mask
+            .iter()
+            .flat_map(|m| (0..32).map(move |b| m << b >> 31))
+            .collect::<Vec<_>>()
+            .into_iter();
+        let want = runs.map(|n| bits.by_ref().take(n as usize).sum::<u32>());
+        for (i, n) in runs.into_iter().enumerate() {
+            set_h(&mut ls, 0x100 + 2 * i as u32, n);
+        }
+        count_bits(&mut ls, 0x120, 0x100, 0x200, 5);
+        assert_eq!([0, 1, 2, 3, 4].map(|i| rd_h(&ls, 0x120 + 2 * i)), want);
+        ls.set_w(0x200, 0xB600_0000);
         for i in 0..8 {
             ls.set_q(0x400 + 16 * i, Q::splat(i));
         }
@@ -1436,7 +1628,7 @@ mod tests {
 
     #[test]
     fn dma_lists_stop_at_128_records_and_resume() {
-        let mut b = store();
+        let mut b = zeroed_ls();
         let mut ls = Ls::new(&mut b);
         // Two leaf nodes: 100 records from 5, then 60 from 1000.
         ls.set_w(0x1000, 0x0064_0005);
@@ -1463,7 +1655,7 @@ mod tests {
 
     #[test]
     fn sphere_test_marks_boxes_within_the_radius() {
-        let mut b = store();
+        let mut b = zeroed_ls();
         let mut ls = Ls::new(&mut b);
         let f = F::exact();
         let q = 0x8000;
@@ -1483,18 +1675,18 @@ mod tests {
         assert_eq!(ls.q(0xA000), Q([0x8000_0000, 0, 0, 0]));
     }
 
-    /// The vector form against [`Exact`] on random blocks, with the thread's FPCR at round
-    /// toward zero and flush to zero as on the runtime's SPU threads: wherever the vector form
+    /// The vector form against [`Exact`] on random blocks, with the thread's float mode at
+    /// round toward zero and flush to zero as on the runtime's SPU threads: wherever the vector form
     /// keeps its result, it is the exact one.
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
     #[test]
     fn the_vector_blocks_match_the_exact_ones() {
-        let old: u64;
-        // SAFETY: reads and sets this test thread's own FPCR, put back below.
-        unsafe {
-            core::arch::asm!("mrs {}, fpcr", out(reg) old);
-            core::arch::asm!("msr fpcr, {}", in(reg) float::FPCR_RZ_FZ);
-        }
+        simd::in_spu_mode(|| simd::wide!(vector_blocks()));
+    }
+
+    #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+    #[inline(always)]
+    fn vector_blocks() {
         let mut seed = 0x1234_5678_9ABC_DEF0u64;
         let mut word = || {
             seed ^= seed << 13;
@@ -1543,8 +1735,6 @@ mod tests {
                 assert_eq!(centred, centres(&mut Exact(exact), pairs));
             }
         }
-        // SAFETY: as above.
-        unsafe { core::arch::asm!("msr fpcr, {}", in(reg) old) };
         assert!(kept > 1000 && redone > 1000, "{kept} kept, {redone} redone");
     }
 }

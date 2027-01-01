@@ -21,7 +21,9 @@
 //! calls as its original. The newest hook is the target, handed the previous one as its
 //! original. Other builds have no pads, so nothing there is hookable.
 
-use aphelion_mod_api::{Func, HookError, Host, Mod, Original};
+use super::{lua, mem, profile};
+use crate::ppu_native::Ctx;
+use aphelion_mod_api::{Func, HookError, Host, Mod, Original, Weapon, level};
 use guest_addr::Version;
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -33,6 +35,8 @@ use std::sync::{Arc, Mutex};
 const BUILT_IN: &[Mod] = &[
     #[cfg(feature = "mod-lua-errors")]
     aphelion_mod_lua_errors::MOD,
+    #[cfg(feature = "mod-level-gift")]
+    aphelion_mod_level_gift::MOD,
 ];
 
 /// Whether this build's lifted code keeps guest registers in locals (Perihelion's
@@ -64,7 +68,25 @@ fn listed(v: Version, addr: u32) -> bool {
 }
 
 type FrameCb = Arc<dyn Fn(u32) + Send + Sync>;
-type LevelCb = Arc<dyn Fn(u32, u32) + Send + Sync>;
+/// Told the old and the new: a level, a weapon.
+type ChangeCb = Arc<dyn Fn(u32, u32) + Send + Sync>;
+
+/// What a mod asked of the game, for [`tick`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ask {
+    Bolts(u32),
+    Heal,
+}
+
+impl Ask {
+    fn script(self) -> String {
+        match self {
+            // More than anyone can hold, and still exact in a Lua number.
+            Self::Bolts(n) => format!("hero_add_bolts(get_hero(), {})", n.min(9_999_999)),
+            Self::Heal => "hero_heal(get_hero())".into(),
+        }
+    }
+}
 
 struct Hook {
     owner: usize,
@@ -83,12 +105,16 @@ struct State {
     mods: Vec<String>,
     sites: HashMap<u32, Site>,
     frame: Vec<(usize, FrameCb)>,
-    level: Vec<(usize, LevelCb)>,
+    level: Vec<(usize, ChangeCb)>,
+    weapon: Vec<(usize, ChangeCb)>,
+    asks: Vec<(usize, Ask)>,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 static FRAME: AtomicU32 = AtomicU32::new(0);
 static LEVEL: AtomicU32 = AtomicU32::new(u32::MAX);
+/// The weapon in hand a frame ago, `u32::MAX` outside a level.
+static WEAPON: AtomicU32 = AtomicU32::new(u32::MAX);
 
 fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
     let mut g = STATE
@@ -219,6 +245,60 @@ impl Host for ModHost {
     fn current_level(&self) -> u32 {
         crate::discord::current_level()
     }
+
+    fn weapon_in_hand(&self) -> Option<u32> {
+        in_hand(self.current_level())
+    }
+
+    fn weapon(&self, id: u32) -> Option<Weapon> {
+        if !in_level(self.current_level()) || id >= WEAPONS {
+            return None;
+        }
+        let e = profile::addrs().player + 0x10 + id * 0x18;
+        (mem::byte(e + 0x15) != 0 && mem::r32(e) == id).then(|| Weapon {
+            level: u32::from(mem::byte(e + 0x16)) + 1,
+            experience: mem::rf(e + 4),
+            ammo: mem::rf(e + 8),
+        })
+    }
+
+    fn on_weapon(&self, cb: Box<dyn Fn(u32, u32) + Send + Sync>) {
+        with(|s| s.weapon.push((self.index, Arc::from(cb))));
+    }
+
+    fn add_bolts(&self, n: u32) {
+        with(|s| s.asks.push((self.index, Ask::Bolts(n))));
+    }
+
+    fn heal(&self) {
+        with(|s| s.asks.push((self.index, Ask::Heal)));
+    }
+}
+
+/// The player record's inventory has this many entries (see `cheat_menu`).
+const WEAPONS: u32 = 0x17;
+
+const fn in_level(lv: u32) -> bool {
+    lv != level::LOADING && lv != level::MENUS
+}
+
+fn in_hand(lv: u32) -> Option<u32> {
+    let id = in_level(lv).then(|| mem::r32(profile::addrs().weapon_id))?;
+    (id < WEAPONS).then_some(id)
+}
+
+/// The main game thread at its per-frame wait: what the mods asked for, by the game's own
+/// scripts. Between levels it waits for the next one's.
+pub fn tick(ctx: &mut Ctx) {
+    let Some(l) = lua::level_state() else { return };
+    let asks = {
+        let Ok(mut g) = STATE.try_lock() else { return };
+        let Some(s) = g.as_mut() else { return };
+        std::mem::take(&mut s.asks)
+    };
+    for (_, ask) in asks {
+        lua::run(ctx, l, &ask.script(), true);
+    }
 }
 
 /// Removes one hook; only the outermost of a chain can go (the one above it would still call
@@ -262,6 +342,8 @@ fn drop_mod(s: &mut State, owner: usize, id: &str) {
     }
     s.frame.retain(|(o, _)| *o != owner);
     s.level.retain(|(o, _)| *o != owner);
+    s.weapon.retain(|(o, _)| *o != owner);
+    s.asks.retain(|(o, _)| *o != owner);
 }
 
 /// `id|name|dir` entries, highest priority first.
@@ -323,18 +405,30 @@ pub extern "C" fn acit_mods_load() {
     }
 }
 
-/// The main thread at its frame end: frame and level events.
+/// The weapon to remember after a frame, and whether it's a change to tell of. `last` is the one
+/// before, `u32::MAX` for none yet. Arriving in a level with a weapon is no change, and the wrench
+/// or empty hands between two weapons don't hide one.
+fn next_weapon(last: u32, in_level: bool, now: Option<u32>) -> (u32, bool) {
+    match now {
+        _ if !in_level => (u32::MAX, false),
+        None => (last, false),
+        Some(id) => (id, last != u32::MAX && last != id),
+    }
+}
+
+/// The main thread at its frame end: frame, level and weapon events.
 pub fn frame() {
     // Copies, so a callback may add callbacks.
-    let (on_frame, on_level): (Vec<FrameCb>, Vec<LevelCb>) = {
+    let (on_frame, on_level, on_weapon): (Vec<FrameCb>, Vec<ChangeCb>, Vec<ChangeCb>) = {
         let Ok(g) = STATE.try_lock() else { return };
         let Some(s) = g.as_ref() else { return };
         (
             s.frame.iter().map(|(_, c)| c.clone()).collect(),
             s.level.iter().map(|(_, c)| c.clone()).collect(),
+            s.weapon.iter().map(|(_, c)| c.clone()).collect(),
         )
     };
-    if on_frame.is_empty() && on_level.is_empty() {
+    if on_frame.is_empty() && on_level.is_empty() && on_weapon.is_empty() {
         return;
     }
     let frame = FRAME.fetch_add(1, Ordering::Relaxed) + 1;
@@ -348,6 +442,17 @@ pub fn frame() {
         if old != u32::MAX && old != lv {
             for cb in &on_level {
                 cb(old, lv);
+            }
+        }
+    }
+    if !on_weapon.is_empty() {
+        let lv = crate::discord::current_level();
+        let was = WEAPON.load(Ordering::Relaxed);
+        let (last, changed) = next_weapon(was, in_level(lv), in_hand(lv));
+        WEAPON.store(last, Ordering::Relaxed);
+        if changed {
+            for cb in &on_weapon {
+                cb(was, last);
             }
         }
     }
@@ -534,6 +639,41 @@ mod tests {
                 ("b".into(), "x".into(), PathBuf::from(".")),
             ]
         );
+    }
+
+    #[test]
+    fn the_wrench_between_two_weapons_hides_no_change() {
+        let none = u32::MAX;
+        assert_eq!(next_weapon(none, true, None), (none, false));
+        assert_eq!(next_weapon(none, true, Some(3)), (3, false));
+        assert_eq!(next_weapon(3, true, None), (3, false));
+        assert_eq!(next_weapon(3, true, Some(3)), (3, false));
+        assert_eq!(next_weapon(3, true, Some(5)), (5, true));
+        assert_eq!(next_weapon(5, false, Some(5)), (none, false));
+    }
+
+    #[test]
+    fn asks_are_the_game_s_own_scripts() {
+        assert_eq!(Ask::Bolts(500).script(), "hero_add_bolts(get_hero(), 500)");
+        assert_eq!(
+            Ask::Bolts(u32::MAX).script(),
+            "hero_add_bolts(get_hero(), 9999999)"
+        );
+        assert!(!in_level(level::LOADING) && !in_level(level::MENUS) && in_level(1));
+    }
+
+    /// A mod whose start failed gets nothing it asked for.
+    #[test]
+    fn a_mod_taken_out_asks_for_nothing() {
+        let mut s = State {
+            asks: vec![(0, Ask::Heal), (1, Ask::Bolts(1)), (0, Ask::Bolts(2))],
+            weapon: vec![(1, Arc::new(|_, _| {}))],
+            ..State::default()
+        };
+        drop_mod(&mut s, 0, "a");
+        assert_eq!((s.asks.len(), s.weapon.len()), (1, 1));
+        drop_mod(&mut s, 1, "b");
+        assert!(s.asks.is_empty() && s.weapon.is_empty());
     }
 
     #[test]

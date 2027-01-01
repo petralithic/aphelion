@@ -122,26 +122,10 @@ float4 finish(float4 h0, float4 tc1, float4 tc2) {
 // back into it (taken on the scene's own pixels, then put through the same tone map and grade as
 // the pixel, which keep the order of values), so it can't smear or ghost.
 Texture2D rsx_history : register(t64);
-Texture2D rsx_scene_depth : register(t60);
-[[vk::binding(73, 0)]] ByteAddressBuffer rsx_velocity;
 // Next frame's history, stored by this draw (Perihelion VK_FX_HISTORY_OUT): the backend needs no
 // copy of the target after it, so no pass break before the HUD. A 1x1 dummy where the backend
 // copies instead (a target that isn't rgba8), which the size check leaves alone.
 [[vk::binding(74, 0)]] [[vk::image_format("rgba8")]] RWTexture2D<float4> rsx_history_out;
-
-// The motion recorded at uv (0..1 of the screen) this frame, in history pixels, current minus
-// last frame; false where none was, or where the recorded mover isn't the surface the depth
-// buffer shows there (a still thing in front of it, whose pixel it doesn't own).
-bool taa_velocity(float2 uv, float z, float2 hd, out float2 v) {
-    v = 0;
-    uint vw = rsx_velocity.Load(0u), vh = rsx_velocity.Load(4u);
-    if (rsx_velocity.Load(12u) == 0u || vw == 0u || vh == 0u) return false;
-    uint2 p = min(uint2(uv * float2(vw, vh)), uint2(vw - 1u, vh - 1u));
-    uint m = rsx_velocity.Load(16u + (p.y * vw + p.x) * 4u);
-    if (m == 0xFFFFFFFFu || abs((float)(m >> 16) / 65535.0 - z) > 0.001) return false;
-    v = (float2((m >> 8) & 255u, m & 255u) - 128.0) * 0.5 * hd / float2(vw, vh);
-    return true;
-}
 
 float4 taa_scene(float2 uvn) {
     return rsx_texmode(rsx_tex[0].SampleLevel(rsx_samp[0], uvn, 0.0), 0u);
@@ -156,6 +140,21 @@ float3 taa_history(float2 p, float2 hd) {
     return rsx_history.SampleLevel(rsx_samp[0], p / hd, 0.0).rgb;
 }
 
+// This frame's picture from an upscaler in a program of its own (Perihelion's rsx::outside), in the
+// scene's colour and at the display's pixels: it takes the history's place. A 1x1 dummy without one,
+// and for each frame it has none for; then the pass resolves by itself, from the history it kept of
+// the upscaler's pictures.
+Texture2D rsx_upscaled : register(t61);
+bool upscaled(float2 pos, out float4 c) {
+    uint2 sz, hd;
+    rsx_upscaled.GetDimensions(sz.x, sz.y);
+    rsx_history.GetDimensions(hd.x, hd.y);
+    c = 0;
+    if (sz.x < 2u || any(sz != hd)) return false;
+    c = float4(rsx_upscaled.Load(int3(pos, 0)).rgb, 1.0);
+    return true;
+}
+
 // `o` is the pixel in the space the history is in: the scene's own colour where this draw
 // stores the history itself (`lin`, rsx_history_out bound), so the box needs no finish (one a
 // pixel, after, where it took four); else the finished colour, as the copied target holds.
@@ -163,40 +162,9 @@ float4 taa(float4 o, float2 pos, float2 uvn, float4 tc1, float4 tc2, bool lin) {
     float2 hd; rsx_history.GetDimensions(hd.x, hd.y);
     if (hd.x < 2.0) return o;   // the first frame, or the target changed size
     if (rsx_fx_params[11].x < -0.5) return o;   // a cut: nothing of last frame belongs here
-    // Where this pixel was last frame, in the history's pixels: by its own recorded motion, else
-    // by the camera's.
-    float2 prev = pos;
-    float2 uv = pos / hd;
-    float2 dd; rsx_scene_depth.GetDimensions(dd.x, dd.y);
-    float z = rsx_scene_depth.Load(int3(min(uv * dd, dd - 1.0), 0)).r;   // the scene's drawn part; 1 (far) without one
-    float2 mv;
-    bool own = taa_velocity(uv, z, hd, mv);
-    // The camera's reprojection of the depth buffer: exact for anything that moved only with it.
-    bool cam = false;
-    float2 cprev = pos;
-    if (rsx_fx_params[11].x > 0.5) {
-        float4 n = float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, z, 1.0);
-        float3 q = float3(dot(rsx_fx_params[8], n), dot(rsx_fx_params[9], n), dot(rsx_fx_params[10], n));
-        if (q.z > 1e-6) {
-            float2 l = q.xy / q.z;
-            cprev = float2(l.x * 0.5 + 0.5, 0.5 - l.y * 0.5) * hd;
-            cam = true;
-        }
-    }
-    if (own) {
-        prev = pos - mv;
-        // Recorded motion comes in half pixels of the velocity buffer (0.67 history pixels across
-        // at 2x, where the scene is 1920 wide and the history 2560): within that rounding of the
-        // camera's motion, the pixel moved with the camera, and the camera's exact position
-        // stops the rounding's bands (dashes on the ground, streaks on walls) showing.
-        float2 vd = float2(rsx_velocity.Load(0u), rsx_velocity.Load(4u));
-        if (cam && all(vd > 0.0) && all(abs(cprev - prev) <= 0.3 * hd / vd)) prev = cprev;   // no size, no snap
-        if (any(prev < 0.0) || any(prev > hd)) return o;   // off last frame's screen
-    } else if (rsx_fx_params[11].x > 0.5) {
-        if (!cam) return o;   // behind last frame's camera
-        prev = cprev;
-        if (any(prev < 0.0) || any(prev > hd)) return o;   // off last frame's screen
-    }
+    float2 prev;
+    if (!came_from(pos, hd, prev)) return o;   // behind last frame's camera
+    if (any(prev < 0.0) || any(prev > hd)) return o;   // off last frame's screen
     float2 sz; rsx_tex[0].GetDimensions(sz.x, sz.y);
     float2 px = 1.0 / sz;
     // The pixel's 3x3 neighbourhood: its range, narrowed to its mean +- 1.25 deviations.
@@ -330,15 +298,18 @@ float4 main(PSInput input) : SV_TARGET {
     uint2 hp = uint2(input.position.xy), hs;
     rsx_history_out.GetDimensions(hs.x, hs.y);
     const bool lin = hs.x > 1u;
-    float4 o, f = (float4)0;
+    float4 o, f = (float4)0, r;
+    const bool outside = upscaled(input.position.xy, r);
+    r.a = h0.a;
     if (lin) {
-        float4 r = taa(h0, input.position.xy, input.tc0.xy * fp_texp[0].xy, input.tc1, input.tc2, true);
+        if (!outside) r = taa(h0, input.position.xy, input.tc0.xy * fp_texp[0].xy, input.tc1, input.tc2, true);
         r = (r == r) ? r : (float4)0;
         if (all(hp < hs)) rsx_history_out[hp] = saturate(r);
         o = finish(r, input.tc1, input.tc2);
     } else {
         f = finish(h0, input.tc1, input.tc2);
-        o = taa(f, input.position.xy, input.tc0.xy * fp_texp[0].xy, input.tc1, input.tc2, false);
+        if (outside) o = finish(r, input.tc1, input.tc2);
+        else o = taa(f, input.position.xy, input.tc0.xy * fp_texp[0].xy, input.tc1, input.tc2, false);
     }
 // @endif
 // @if HIT_FX

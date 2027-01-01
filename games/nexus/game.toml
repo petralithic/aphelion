@@ -1,0 +1,217 @@
+# Ratchet & Clank: Into the Nexus, as acit-lift's pipeline reads it (rust/acit-lift/src/game.rs).
+# The values are from vagenam/nexus-recomp (build_pipeline.py, game/main.cpp) and, for the mapper
+# base and which modules parent jobs load, RACiT (nexus/game/main.cpp, nexus/scripts): CREDITS.md.
+title = "Ratchet & Clank: Into the Nexus"
+title_id = "BCUS99245"
+version = "1.00"
+elf_sha256 = "ca1a1a293d211095fc834eaaa10cd5fa9248b0e0328919fdeadeed1675c52c3f"
+# code_end: the port records none, so the loader's own estimate is used.
+
+[boot]
+# Above the PPU stacks, as for A Crack in Time.
+gcm_window = 0xE0100000
+# The 256 MB heap, where the write watch expects it.
+mapper_base = 0x20000000
+# The game waits for two vblanks each frame, and a console runs it at 30 frames a second.
+# Why the limit is there: at 60 the game's time is right, but code that counts frames as time runs
+# fast, and a jump is 8% lower than at 30 (2.64 against 2.86), 11% with no limit.
+# When it goes: once those counts keep 30 a second and a jump is as high at every frame rate.
+# Until then only a test lifts it: APH_GAME_MAX_FPS=0.
+max_fps = 60
+frame_vblanks = 2
+
+# The least shortest step the clock's init (0x69FDC0) allows, the upper half of a double: 1/75 to
+# 1/1000 s. It runs after a level start and would raise the step below (0x32EE00) to 1/75.
+[[boot.patch]]
+address = 0x69FDB8
+from = 0x3F8B4E81
+to = 0x3F50624D
+in_code = true
+
+[lua]
+setjmp = 0xA084CC
+longjmp = 0xA085F0
+
+# "The GPU has sat idle for 2.5 seconds" stops the game: 20 seconds instead.
+[[constant]]
+function = 0x5F6DC8
+from = 0x0BE420E0
+to = 0x5F2EDC00
+
+# A level start sets the clock's shortest step to 1/60 s, and the frame end waits 0.9 of it, so play ran
+# at up to 66.7 fps and 10% too fast there. 1/1000 s instead: game time is real time at any rate, and a
+# player's cap still holds.
+[[constant]]
+function = 0x32EE00
+from = 0x3C888889
+to = 0x3A83126F
+
+# Code that reads the frame counter as time. The console holds play at 30.
+[frame_count]
+clock = 0xF940E8
+tick = 0x6A0000
+hz = 30
+
+[[frame_count.reader]]   # func_00443800: every 4 frames
+load = 0x4438E0
+kind = "gate"
+
+[[frame_count.reader]]   # func_004E0BA0: every 5 frames
+load = 0x4E1028
+kind = "gate"
+
+[[frame_count.reader]]   # func_0050C6C0: every 10 frames
+load = 0x50C8F4
+kind = "gate"
+
+[[frame_count.reader]]   # func_00099058: every 15 frames
+load = 0x9909C
+kind = "gate"
+
+[[frame_count.reader]]   # func_004C4A30: every 15 frames
+load = 0x4C50BC
+kind = "gate"
+
+[[frame_count.reader]]   # func_003156E0: every 16 frames
+load = 0x315920
+kind = "gate"
+
+[[frame_count.reader]]   # func_00409AB4: every 20 frames
+load = 0x409ADC
+kind = "gate"
+
+[[frame_count.reader]]   # func_0045B898: every 20 frames
+load = 0x45BA08
+kind = "gate"
+
+[[frame_count.reader]]   # func_004A7248: every 30 frames
+load = 0x4A7538
+kind = "gate"
+
+[[frame_count.reader]]   # func_004ADDD8: every 30 frames
+load = 0x4ADF50
+kind = "gate"
+
+[[frame_count.reader]]   # func_000A4C14: every 60 frames
+load = 0xA4CA4
+kind = "gate"
+
+[[frame_count.reader]]   # func_0012CF90: every 60 frames
+load = 0x12DE84
+kind = "gate"
+
+[[frame_count.reader]]   # func_00383320: every 60 frames
+load = 0x383378
+kind = "gate"
+
+[[frame_count.reader]]   # func_003B6888: every 60 frames
+load = 0x3B6974
+kind = "gate"
+
+[[frame_count.reader]]   # func_003BAAB8: every 60 frames
+load = 0x3BAB84
+kind = "gate"
+
+[[frame_count.reader]]   # func_003CB190: every 60 frames
+load = 0x3CB27C
+kind = "gate"
+
+[[frame_count.reader]]   # func_0040CD88: every 60 frames
+load = 0x40CE88
+kind = "gate"
+
+[[frame_count.reader]]   # func_0012CF90: every 240 frames
+load = 0x12DFB0
+kind = "gate"
+
+[[frame_count.reader]]   # func_003DA2C0: every 500 frames
+load = 0x3DA308
+kind = "gate"
+
+[[frame_count.reader]]   # func_0012CF90: 30 frames, reads the stamp 7723A0 writes
+load = 0x12D078   # GROUP A: all three or none
+kind = "plain"
+
+[[frame_count.reader]]   # func_00770950: seconds x 30, reads the stamp 7723A0 writes
+load = 0x7709A8   # GROUP A: all three or none
+kind = "plain"
+
+[[frame_count.reader]]   # func_00771F60: stamp, writes the last frame with input on a pad's record (+0xC)
+load = 0x7723A0   # GROUP A: all three or none
+kind = "plain"
+
+[[frame_count.reader]]   # func_00493CC0: 60 frames, reads and writes 0xD92368
+load = 0x493D10
+kind = "plain"
+
+[[frame_count.reader]]   # func_00492664: 20 frames, since the level began
+load = 0x492680
+kind = "plain"
+
+[[frame_count.reader]]   # func_004A7698: 60 frames, since the level began
+load = 0x4A79D0
+kind = "plain"
+
+[[frame_count.reader]]   # func_004A7698: 60 frames, since the level began
+load = 0x4A7A98
+kind = "plain"
+
+# Jumps as high as at 30 frames a second. The jump's own speed gains while the button is held, before
+# the move, and the pull comes after it: shorter steps made a jump 8% lower at 60 and 11% at 130.
+# The second gain is another jump state's; which jump that is wasn't seen in a run.
+[half_step]
+load = 0x2CB468
+contact = 0x2CB68C
+pull = 0x2CCB70
+gains = [0x1801F0, 0x19B1C4]
+
+[[spu.policy]]
+name = "pm_wwsjob"
+address = 0xD3D680
+size = 0x3100
+sizes = [0x30C0, 0x3100]
+# Entered in the middle of a run, which the lift alone does not see (RACiT, spu_starts.txt).
+entries = [0xA68]
+
+[[spu.policy]]
+name = "pm_igpm"
+address = 0xC14800
+size = 0x230
+sizes = [0x200, 0x280]
+
+[[spu.block]]
+name = "igpm_rt"
+address = 0xC14A80
+size = 0x580
+base = 0x3F580
+entries = [0x3F5A0, 0x3F5C0]
+code_end = 0x3FA00
+
+# Jobs, and the modules parent jobs load above themselves at an address of their choice
+# (relocatable): RACiT has seen 137 of those loaded, all in the relocatable ranges here.
+[[spu.jobs]]
+from = 0xC15000
+to = 0xC9EC80
+
+[[spu.jobs]]
+from = 0xC9EC80
+to = 0xCA1700
+relocatable = true
+
+[[spu.jobs]]
+from = 0xCA1700
+to = 0xCD9000
+
+[[spu.jobs]]
+from = 0xCD9000
+to = 0xD0EB80
+relocatable = true
+
+[[spu.jobs]]
+from = 0xD0EB80
+to = 0xD19B00
+
+[[spu.jobs]]
+from = 0xE52280
+to = 0xE82B80
+relocatable = true

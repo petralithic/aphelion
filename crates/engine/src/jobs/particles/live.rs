@@ -6,6 +6,7 @@
 //! the batch, as 16-bit floats and bytes. The six kinds differ in what a particle is besides a
 //! place: nothing, the end of a line, a way along a ribbon, the far side of a beam, or a trail.
 
+use crate::jobs::simd::map;
 use perihelion_runtime::spu::Q;
 use perihelion_runtime::spu::float::Fpu;
 use perihelion_runtime::spu::ls::{Ls, cmd};
@@ -363,7 +364,7 @@ fn spun<L: Lanes>(o: &mut L, [a, b]: [W; 2], part: W, axis: W, spin: u32) -> [W;
     let across = o.fs(b, a);
     let middle = o.fma(across, L::v(part), a);
     let m = about(o, L::v(axis), L::dup(spin)).map(|r| L::v(words::<L>(r)));
-    [a, b].map(|x| {
+    map!([a, b], |x| {
         let x = o.fs(x, middle);
         let x = turn(o, x, m);
         words::<L>(o.fa(x, middle))
