@@ -7,6 +7,7 @@ use super::lift::Lifted;
 use super::progress::Progress;
 use super::toolchain::Toolchain;
 use super::{Error, Result};
+use aphelion_games::{ACIT, Game};
 use std::collections::{BTreeSet, VecDeque};
 use std::env;
 use std::fs;
@@ -141,15 +142,19 @@ fn project(source: &Path) -> PathBuf {
     }
 }
 
-/// Whether this computer's processor needs the build for x86-64 without AVX2, FMA and BMI2 (the
-/// engine's cpu_check.rs asks for the same three). `APH_CPU_COMPAT=1` makes that build anyway.
-fn needs_compat() -> bool {
+/// Whether this computer's processor needs the build for x86-64 without AVX2, FMA, BMI2 and what came with
+/// them (the engine's cpu_check.rs asks for the same). `APH_CPU_COMPAT=1` makes that build anyway.
+pub fn needs_compat() -> bool {
     #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
     {
         env::var_os("APH_CPU_COMPAT").is_some_and(|v| v == "1")
             || !(std::is_x86_feature_detected!("avx2")
                 && std::is_x86_feature_detected!("fma")
-                && std::is_x86_feature_detected!("bmi2"))
+                && std::is_x86_feature_detected!("bmi2")
+                && std::is_x86_feature_detected!("bmi1")
+                && std::is_x86_feature_detected!("lzcnt")
+                && std::is_x86_feature_detected!("movbe")
+                && std::is_x86_feature_detected!("f16c"))
     }
     #[cfg(not(all(target_arch = "x86_64", any(windows, target_os = "linux"))))]
     false
@@ -157,23 +162,13 @@ fn needs_compat() -> bool {
 
 /// The engine library to link and CMake's switch for it. The prebuilt engine checks the
 /// processor as the game starts, so the game's older-CPU build needs the engine built for it.
-fn engine_args(kit: &Kit, compat: bool) -> Result<Vec<String>> {
+fn engine_args(kit: &Kit, game: &Game, compat: bool) -> Result<Vec<String>> {
     let mut args = vec![format!(
         "-DAPH_CPU_COMPAT={}",
         if compat { "ON" } else { "OFF" }
     )];
     // A checkout has none: CMake builds the engine itself.
-    if let Some(standard) = &kit.engine_lib {
-        let lib = if compat {
-            kit.compat_lib.as_ref().ok_or_else(|| {
-                Error::msg(
-                    "this computer's processor has no AVX2, and this release has no engine for \
-                     such processors: use a newer release",
-                )
-            })?
-        } else {
-            standard
-        };
+    if let Some(lib) = kit.engine_for(game, compat)? {
         args.push(format!("-DAPH_ENGINE_LIB={}", lib.display()));
     }
     Ok(args)
@@ -249,9 +244,33 @@ impl Compiled {
     }
 }
 
+/// Empties the build folder when Aphelion's folder was moved or renamed since the last build:
+/// CMake refuses a cache made elsewhere, and its rules name the old place.
+fn forget_if_moved(build: &Path, project: &Path) -> Result<bool> {
+    let Ok(cache) = fs::read(build.join("CMakeCache.txt")) else {
+        return Ok(false);
+    };
+    let cache = String::from_utf8_lossy(&cache);
+    let same = |name: &str, now: &Path| {
+        let was = cache
+            .lines()
+            .find_map(|l| l.strip_prefix(name)?.strip_prefix(":INTERNAL="));
+        // Gone, or another folder: a copy, whose first one is still there.
+        was.is_none_or(|was| {
+            matches!((fs::canonicalize(was), fs::canonicalize(now)), (Ok(a), Ok(b)) if a == b)
+        })
+    };
+    if same("CMAKE_CACHEFILE_DIR", build) && same("CMAKE_HOME_DIRECTORY", project) {
+        return Ok(false);
+    }
+    fs::remove_dir_all(build).map_err(|e| Error::io(build, &e))?;
+    Ok(true)
+}
+
 /// Configures and builds; returns the game binary.
 pub fn run(
     kit: &Kit,
+    game: &Game,
     tools: &Toolchain,
     l: &Lifted,
     jobs: Option<usize>,
@@ -260,6 +279,10 @@ pub fn run(
     let source = kit.source();
     let build = l.out.join("build");
     let project = project(&source);
+    if forget_if_moved(&build, &project)? {
+        progress
+            .log("Aphelion's folder was moved since the last build: compiling everything again");
+    }
     let mut c = Command::new(&tools.cmake);
     c.arg("-S")
         .arg(&project)
@@ -281,11 +304,14 @@ pub fn run(
         .arg("-DAPH_PGO=")
         .arg(format!("-DAPH_PGO_DIR={}", l.out.join("pgo").display()))
         .arg(format!("-DAPH_LIFT_TOOLS={}", kit.tools.display()));
+    if game.id != ACIT.id {
+        c.arg(format!("-DAPH_GAME={}", game.id));
+    }
     let compat = needs_compat();
     if compat {
         progress.log("this processor has no AVX2: making the game's build for older processors");
     }
-    c.args(engine_args(kit, compat)?);
+    c.args(engine_args(kit, game, compat)?);
     if let Some(table) = &kit.hle_nids {
         c.arg(format!("-DAPH_HLE_NID_TABLE={}", table.display()));
     }
@@ -372,32 +398,46 @@ pub fn run(
             }
         }
     })?;
-    let names: &[&str] = if cfg!(windows) && compat {
-        &["game/ACIT_compat.exe"]
+    let exe = game.exe;
+    let names = if cfg!(windows) && compat {
+        vec![format!("game/{exe}_compat.exe")]
     } else if cfg!(windows) {
-        &["game/ACIT.exe"]
+        vec![format!("game/{exe}.exe")]
     } else {
-        // The game target's OUTPUT_NAME is ACIT; Linux file names are case sensitive.
-        &["game/ACIT", "ACIT", "game/acit", "acit"]
+        // The game target's OUTPUT_NAME is in capitals; Linux file names are case sensitive.
+        let small = exe.to_lowercase();
+        let game = |n: &str| [format!("game/{n}"), n.to_owned()];
+        [game(exe), game(&small)].concat()
     };
     let Some(binary) = names.iter().map(|n| build.join(n)).find(|b| b.is_file()) else {
         return Err(Error::msg(format!(
             "the compile finished without {}",
-            build.join(names[0]).display()
+            build.join(&names[0]).display()
         )));
     };
     progress.percent(100.0);
     Ok(binary)
 }
 
-/// The program as `acit` (`acit.exe`) in a folder of its own, with the DLLs the build put
+/// The name of the game's program in its bundle, without `.exe`: A Crack in Time's has always been
+/// `acit`.
+pub fn program(game: &Game) -> &'static str {
+    if game.id == ACIT.id { "acit" } else { game.exe }
+}
+
+/// The program as [`program`] names it in a folder of its own, with the DLLs the build put
 /// beside it (Windows: SDL2 and SDL3). Linux builds load SDL2 and Vulkan from the system.
-fn bundle_plain(binary: &Path, bundle: &Path, progress: &mut Progress) -> Result<PathBuf> {
+fn bundle_plain(
+    name: &str,
+    binary: &Path,
+    bundle: &Path,
+    progress: &mut Progress,
+) -> Result<PathBuf> {
     if bundle.exists() {
         fs::remove_dir_all(bundle).map_err(|e| Error::io(bundle, &e))?;
     }
     fs::create_dir_all(bundle).map_err(|e| Error::io(bundle, &e))?;
-    let exe = bundle.join(format!("acit{}", env::consts::EXE_SUFFIX));
+    let exe = bundle.join(format!("{name}{}", env::consts::EXE_SUFFIX));
     fs::copy(binary, &exe).map_err(|e| Error::io(&exe, &e))?;
     let mut n = 0;
     if let Some(dir) = binary.parent() {
@@ -478,16 +518,22 @@ fn install_name_tool(args: &[&str], file: &Path) -> Result<()> {
 /// load, and what it dlopen()s: the Vulkan loader, MoltenVK with its ICD file, SDL3 under
 /// sdl2-compat) in `bundle/lib`, each named `@rpath/<file>`. Ported from
 /// games/acit/mac/macos_dylibs.sh's bundle_dylibs.
-pub fn bundle(kit: &Kit, binary: &Path, bundle: &Path, progress: &mut Progress) -> Result<PathBuf> {
+pub fn bundle(
+    kit: &Kit,
+    name: &str,
+    binary: &Path,
+    bundle: &Path,
+    progress: &mut Progress,
+) -> Result<PathBuf> {
     if !cfg!(target_os = "macos") {
-        return bundle_plain(binary, bundle, progress);
+        return bundle_plain(name, binary, bundle, progress);
     }
     if bundle.exists() {
         fs::remove_dir_all(bundle).map_err(|e| Error::io(bundle, &e))?;
     }
     let lib = bundle.join("lib");
     fs::create_dir_all(&lib).map_err(|e| Error::io(&lib, &e))?;
-    let exe = bundle.join("acit");
+    let exe = bundle.join(name);
     fs::copy(binary, &exe).map_err(|e| Error::io(&exe, &e))?;
     // Where libraries are looked for: the kit's SDK, else Homebrew's.
     let prefixes: Vec<PathBuf> = kit
@@ -755,22 +801,52 @@ fn drain(pipe: Option<impl Read + Send + 'static>) -> std::thread::JoinHandle<St
 
 #[cfg(test)]
 mod tests {
+    /// A player who renamed Aphelion's folder could never build again.
+    #[test]
+    fn a_moved_folder_builds_from_the_start() {
+        use super::forget_if_moved;
+        let d = std::env::temp_dir().join(format!("aph-moved-été-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        let (old, new) = (d.join("1.0"), d.join("1.1"));
+        fs::create_dir_all(old.join("build")).unwrap();
+        fs::create_dir_all(old.join("source")).unwrap();
+        let moved = |at: &Path| forget_if_moved(&at.join("build"), &at.join("source")).unwrap();
+        assert!(!moved(&old), "nothing built yet");
+        let slashes = |p: PathBuf| p.display().to_string().replace('\\', "/");
+        let cache = format!(
+            "# made by CMake\nCMAKE_CACHEFILE_DIR:INTERNAL={}\nCMAKE_HOME_DIRECTORY:INTERNAL={}\n",
+            slashes(old.join("build")),
+            slashes(old.join("source"))
+        );
+        fs::write(old.join("build/CMakeCache.txt"), cache).unwrap();
+        assert!(!moved(&old), "where it was");
+        fs::rename(&old, &new).unwrap();
+        fs::create_dir_all(old.join("build")).unwrap();
+        fs::create_dir_all(old.join("source")).unwrap();
+        assert!(moved(&new), "a copy");
+        assert!(!new.join("build").exists() && new.join("source").is_dir());
+        fs::remove_dir_all(&d).unwrap();
+    }
+
     /// The older-CPU game linked with the standard engine refused the very processors it was
     /// built for.
     #[test]
     fn the_older_cpu_build_gets_its_own_engine() {
         use super::{Kit, engine_args};
         let mut kit = Kit::with_sdk("sdk".into());
-        assert_eq!(engine_args(&kit, true).unwrap(), ["-DAPH_CPU_COMPAT=ON"]);
+        assert_eq!(
+            engine_args(&kit, &ACIT, true).unwrap(),
+            ["-DAPH_CPU_COMPAT=ON"]
+        );
         kit.engine_lib = Some("lib/e.a".into());
         assert_eq!(
-            engine_args(&kit, false).unwrap(),
+            engine_args(&kit, &ACIT, false).unwrap(),
             ["-DAPH_CPU_COMPAT=OFF", "-DAPH_ENGINE_LIB=lib/e.a"]
         );
-        assert!(engine_args(&kit, true).is_err(), "an older release");
+        assert!(engine_args(&kit, &ACIT, true).is_err(), "an older release");
         kit.compat_lib = Some("lib/compat/e.a".into());
         assert_eq!(
-            engine_args(&kit, true).unwrap(),
+            engine_args(&kit, &ACIT, true).unwrap(),
             ["-DAPH_CPU_COMPAT=ON", "-DAPH_ENGINE_LIB=lib/compat/e.a"]
         );
     }
@@ -799,8 +875,6 @@ mod tests {
         assert_eq!(ninja_step("-- Configuring done"), None);
     }
 
-    /// More output than a pipe holds must not stall the check.
-    #[cfg(unix)]
     /// The link was the last hundredth, so a Mac's build sat at 99% for a minute and a half.
     #[test]
     fn the_link_has_its_own_part_of_the_bar() {
@@ -832,6 +906,8 @@ mod tests {
         assert!(c.quiet(at(9)).is_none());
     }
 
+    /// More output than a pipe holds must not stall the check.
+    #[cfg(unix)]
     #[test]
     fn a_talkative_program_still_starts() {
         use std::os::unix::fs::PermissionsExt;
@@ -921,6 +997,7 @@ mod tests {
         let kit = Kit::with_sdk(sdk.clone());
         let out = bundle(
             &kit,
+            "acit",
             Path::new(&exe),
             &app.join("bundle"),
             &mut Progress::new(true),

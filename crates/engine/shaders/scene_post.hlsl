@@ -278,6 +278,13 @@ bool objects_moved() {
     return rsx_velocity.Load(12u) != 0u;
 }
 
+// A recorded pixel's motion, in pixels of the scene target (rsx::velocity): in half pixels where the
+// buffer's word 3 is 1, else on a curve, finer than that up to 16 pixels and coarser from there on.
+float2 recorded_motion(uint m) {
+    float2 q = float2((m >> 8) & 255u, m & 255u) - 128.0;
+    return rsx_velocity.Load(12u) == 1u ? q * 0.5 : q * abs(q) / 256.0;
+}
+
 // The motion recorded at guest pixel g, in guest pixels; false where none was.
 bool object_velocity(PostView v, float2 g, out float2 vel) {
     vel = 0;
@@ -287,7 +294,7 @@ bool object_velocity(PostView v, float2 g, out float2 vel) {
     uint2 p = min(uint2(max(g, 0.0) / v.gsz * sz), uint2(vw - 1u, vh - 1u));
     uint m = rsx_velocity.Load(16u + (p.y * vw + p.x) * 4u);
     if (m == 0xFFFFFFFFu) return false;
-    vel = (float2((m >> 8) & 255u, m & 255u) - 128.0) * 0.5 * v.gsz / sz;
+    vel = recorded_motion(m) * v.gsz / sz;
     return true;
 }
 

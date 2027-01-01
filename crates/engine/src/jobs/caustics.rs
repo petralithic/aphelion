@@ -11,7 +11,7 @@
 use perihelion_runtime::spu::float::Fpu;
 use perihelion_runtime::spu::ls::{Ls, Mfc, cmd};
 
-use super::fields::{set_byte, set_half, to_int};
+use super::fields::{pieces, set_half, to_int};
 use super::lanes::{HALF, Lanes, ONE, SIGN, ld, run, st};
 use super::spu_ops::{Regs, W};
 
@@ -24,7 +24,6 @@ const LARGE: u32 = 0x4D80;
 const OUT: u32 = 0x1_4D80;
 const OUT_SIZE: u32 = 6 * 76 * 76;
 
-const DMA_MAX: u32 = 16384;
 const TWO: u32 = 0x4000_0000;
 const FOUR: u32 = 0x4080_0000;
 /// 64, the grid's size.
@@ -218,7 +217,8 @@ fn vertices(ls: &mut Ls, f: Fpu, row: u32) {
             let to = OUT + 456 * row + 6 * columns[i];
             set_half(ls, to, to_int(x[i], 6));
             set_half(ls, to + 2, to_int(y[i], 6));
-            set_byte(ls, to + 4, in_a_byte(lit[i]));
+            // The brightness, and a byte that is always 0.
+            set_half(ls, to + 4, in_a_byte(lit[i]) << 8);
         }
     }
 }
@@ -231,10 +231,17 @@ fn moved<L: Lanes>(o: &mut L, [x, y, lit]: [W; 3], x_by: W, y_by: u32) -> [W; 3]
     [x, y, lit].map(|v| L::w(L::flush(v)))
 }
 
-/// The job, from its main function's entry to its return.
+/// The job as its main function is called: with registers, and memory that was cleared.
 pub fn run(ls: &mut Ls, r: &mut Regs, mfc: &mut dyn Mfc, f: Fpu) {
-    mfc.dma(ls, CONTEXT, r[3][0], 128, 0, cmd::GET);
-    mfc.dma(ls, LARGE, r[4][0], 8192, 0, cmd::GET);
+    work(ls, mfc, f, [r[3][0], r[4][0]]);
+    // The size of the last PUT.
+    r[3] = [OUT_SIZE % 16384; 4];
+}
+
+/// The job with its context at `context`, on the slopes at `slopes`. It needs nothing in local store.
+pub fn work(ls: &mut Ls, mfc: &mut dyn Mfc, f: Fpu, [context, slopes]: [u32; 2]) {
+    mfc.dma(ls, CONTEXT, context, 128, 0, cmd::GET);
+    mfc.dma(ls, LARGE, slopes, 8192, 0, cmd::GET);
     mfc.wait_all(1);
     for i in 0..1024 {
         let a = LARGE + 8 * i;
@@ -288,18 +295,37 @@ pub fn run(ls: &mut Ls, r: &mut Regs, mfc: &mut dyn Mfc, f: Fpu) {
         vertices(ls, f, row);
     }
 
-    let mut size = 0;
-    for at in (0..OUT_SIZE).step_by(DMA_MAX as usize) {
-        size = (OUT_SIZE - at).min(DMA_MAX);
-        mfc.dma(ls, OUT + at, out.wrapping_add(at), size, 0, cmd::PUT);
-    }
+    pieces(ls, mfc, [OUT, out, OUT_SIZE], 0, cmd::PUT);
     mfc.wait_all(1);
-    r[3] = [size; 4];
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::jobs::test_mem::Mem;
+    use crate::replay::zeroed_ls;
+
+    /// What was in the store before makes no difference to what comes out.
+    #[test]
+    fn it_needs_nothing_in_the_store() {
+        let mut rng = crate::jobs::spu_ops::Rng(0x0CA5_71C5);
+        let mut mem = vec![0; 0x4000 + OUT_SIZE as usize];
+        for w in mem[128..128 + 8192].as_chunks_mut::<4>().0 {
+            *w = (rng.next() as f32 / u32::MAX as f32 - 0.5).to_be_bytes();
+        }
+        let [zeros, noise] = [0, 0xA5].map(|fill| {
+            let (mut store, mut m) = (zeroed_ls(), Mem(mem.clone()));
+            store.fill(fill);
+            // Where it goes, the depth, the full brightness and the refractive index.
+            m.set(0, &[0x4000]);
+            m.set_f(4, &[3.0, 0.5, 1.33]);
+            work(&mut Ls::new(&mut store), &mut m, Fpu::exact(), [0, 128]);
+            m.0.split_off(0x4000)
+        });
+        assert!(zeros == noise);
+        assert!(zeros.as_chunks::<6>().0.iter().all(|v| v[5] == 0));
+        assert!(zeros.as_chunks::<6>().0.iter().any(|v| v[4] != 0));
+    }
 
     #[test]
     fn brightness_saturates() {

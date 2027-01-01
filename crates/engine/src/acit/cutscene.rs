@@ -20,6 +20,11 @@ const MAY_SKIP: u32 = 0x5A1;
 /// What it plays: a scene in the level, a movie, a conversation.
 const MOVIE: u32 = 2;
 
+/// Whether the engine plays one now. Once a level is there.
+pub fn now() -> bool {
+    mem::r32(super::profile::addrs().version.addr(PLAYER)) >> 16 != 0
+}
+
 /// Each frame, on the main thread.
 pub fn frame() {
     static AT: OnceLock<u32> = OnceLock::new();

@@ -27,7 +27,7 @@ Code mods are Rust crates built into the game. The game never loads a library or
 
 To write one:
 
-1. Make a crate next to [`crates/mod-lua-errors`](../../../crates/mod-lua-errors), the complete example. It depends on [`aphelion-mod-api`](../../../crates/mod-api), which is the whole API.
+1. Make a crate next to [`crates/mod-level-gift`](../../../crates/mod-level-gift), the example to start from ([`crates/mod-lua-errors`](../../../crates/mod-lua-errors) shows a hook). It depends on [`aphelion-mod-api`](../../../crates/mod-api), which is the whole API.
 2. Export one `Mod`:
 
    ```rust
@@ -46,6 +46,17 @@ To write one:
 5. Ship a mod folder whose mod.json has `"code": "my_mod"`, plus any files and settings it needs.
 
 `init` runs once, on the main thread. At that point the game's code and data are in memory, but none of the game's code has run yet. The `Host` it gets is the mod's own for the whole run, so keep it in a static. [`examples/mods/lua_errors`](../examples/mods/lua_errors) is the mod folder for the example.
+
+### The player
+
+These name what they do, not where it is, so they work on every platform and with every version of the game. Use them before a hook.
+
+- `host.add_bolts(n)` and `host.heal()` do what the game's own scripts do. Call them from anywhere. They happen between two frames, or at the start of the next level if none is running.
+- `host.weapon_in_hand()` is the id of the weapon the player holds.
+- `host.weapon(id)` has the level, experience and ammo of one they own.
+- `host.on_weapon(cb)` calls `cb(old, new)` when they switch.
+
+[`crates/mod-level-gift`](../../../crates/mod-level-gift) uses most of these.
 
 ### Hooking a function
 

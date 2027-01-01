@@ -24,6 +24,8 @@ pub enum Kind {
 pub struct Polled {
     /// The [`crate::pad`] bits held.
     pub buttons: u16,
+    /// The bits the left stick holds while it is pushed ([`crate::Output::held`]).
+    pub held: u16,
     /// The left stick, while a finger holds it.
     pub left: Option<(u8, u8)>,
     /// The right stick, while a thumb holds it or, in the camera stick mode, a swipe turns it.
@@ -186,6 +188,7 @@ impl Screen {
         s.right_stick = out.right_stick_shown;
         Polled {
             buttons: out.buttons,
+            held: out.held,
             left: out.left_stick,
             right,
             finger: !touches.is_empty(),
@@ -205,7 +208,7 @@ impl Screen {
         (s.pressed, s.stick)
     }
 
-    /// The right stick while a thumb holds it, for Android's overlay.
+    /// The right stick while a thumb holds it, for the overlay.
     pub fn right_stick(&self) -> Option<StickShown> {
         self.state().right_stick
     }

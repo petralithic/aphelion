@@ -25,6 +25,8 @@
 //! state, and the caller feeds the result to the pad, the camera, the overlay
 //! and the vibrator.
 
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
 pub mod screen;
 pub mod sdl;
 #[cfg(any(test, all(feature = "sdl", target_os = "ios", target_abi = "sim")))]
@@ -138,6 +140,11 @@ pub const FIRE: usize = 17;
 /// The layout index of the right stick.
 pub const RIGHT_STICK: usize = 18;
 
+/// The layout indices of the buttons a finger presses, and among them the d-pad's.
+const BUTTONS: std::ops::Range<usize> = 0..LEFT_STICK;
+const DPAD_UP_DOWN: [usize; 2] = [4, 5];
+const DPAD_ACROSS: [usize; 2] = [6, 7];
+
 /// The parts a right thumb goes between: they move together, so the gaps stay.
 const RIGHT_THUMB: [usize; 6] = [0, 1, 2, 3, FIRE, RIGHT_STICK];
 
@@ -157,8 +164,15 @@ pub struct Cutout {
 /// The cutouts at the left and the right side.
 pub type Cutouts = [Cutout; 2];
 
+/// The left stick's zone: left of the first, a fraction of the width, and below the second, of the height.
+const STICK_ZONE: (f32, f32) = (0.40, 0.33);
+
 /// Thumb travel for full stick deflection, in frame heights.
 const STICK_RANGE: f32 = 0.12;
+
+/// How far a thumb drags off a part of the left side to hold the left stick after all, in frame
+/// heights: more than a tap wanders, and enough of [`STICK_RANGE`] to set off at once.
+const LATE_STICK: f32 = 0.08;
 
 /// How far a camera swipe turns, in mouse counts per frame height. Swipes go
 /// through the mouse camera path (0.003 rad a count at 100% speed), so a swipe
@@ -170,8 +184,10 @@ const LOOK_COUNTS: f32 = 700.0;
 pub const MAX_FINGERS: usize = 10;
 
 /// How far the left stick is pushed, of its full travel, for the hoverboots to boost, and how far
-/// it comes back before they stop: short of the first they cruise at the stick's own speed.
-const BOOST: (f32, f32) = (0.92, 0.78);
+/// it comes back before they stop: short of the first they cruise at the stick's own speed. The
+/// two are far apart because a thumb slips as the other one jumps, and the boots stop within a
+/// second of letting go: a boost lost at a ramp's edge misses the jump.
+const BOOST: (f32, f32) = (0.85, 0.4);
 
 /// Maximum duration of the first tap and gap to the second touch (in ms) for
 /// double-tap-and-hold sprint on the left stick.
@@ -447,6 +463,9 @@ pub struct StickShown {
 pub struct Output {
     /// Pad buttons held ([`pad`] bits).
     pub buttons: u16,
+    /// Buttons the left stick holds while it is pushed ([`pad::R2`], the boost): down for as long,
+    /// so a button set to toggle must not count them as presses.
+    pub held: u16,
     /// The left stick bytes (128 is centre) while a finger holds the stick.
     /// None leaves the stick to the other pad sources.
     pub left_stick: Option<(u8, u8)>,
@@ -475,9 +494,9 @@ enum Role {
     /// Landed on the right stick: anchored there, its offset is the right
     /// stick.
     RightStick,
-    /// Landed where nothing takes it (the stick zone while the stick has a
-    /// finger, or a second camera finger in stick mode): does nothing until
-    /// it lifts.
+    /// Landed where nothing takes it (the upper left, the stick zone while the
+    /// stick has a finger, or a second camera finger in stick mode): does
+    /// nothing until it lifts, or drags onto the free left stick.
     Idle,
 }
 
@@ -485,7 +504,7 @@ enum Role {
 struct Finger {
     id: i64,
     role: Role,
-    // the camera finger's last position
+    // the camera finger's last position, and where any other landed
     lx: f32,
     ly: f32,
 }
@@ -539,6 +558,50 @@ pub struct TouchControls {
     rstick_down_ms: Option<u64>,
     last_rstick_tap_ms: Option<u64>,
     rstick_clicking: bool,
+}
+
+/// The pull on the boosting stick, from the game's thread: the bearing's bits over the strength's,
+/// 0 with none.
+static PULL: AtomicU64 = AtomicU64::new(0);
+/// The left stick is held on the hoverboots, for the game's thread.
+static RIDES: AtomicBool = AtomicBool::new(false);
+
+/// Whether the touch stick steers the hoverboots now.
+pub fn rides() -> bool {
+    RIDES.load(Ordering::Relaxed)
+}
+
+/// How much of the way to a pad's bearing the stick leans at full strength, the most it leans,
+/// and how far off the pad the player pushes before it lets go (radians).
+const LEAN: f32 = 0.6;
+const LEAN_MOST: f32 = 0.35;
+const LEAN_OFF: f32 = 0.6;
+
+/// While Ratchet boosts at a ramp or a pad: which way it lies from the camera, in radians
+/// (positive to the right), and how strongly it draws, 0 to 1. None when none does.
+pub fn set_pull(pull: Option<(f32, f32)>) {
+    let bits = pull.map_or(0, |(b, s)| {
+        u64::from(b.to_bits()) << 32 | u64::from(s.to_bits())
+    });
+    PULL.store(bits, Ordering::Relaxed);
+}
+
+/// The direction (right, down) of the stick, leaned toward the pull.
+fn lean((dx, dy): (f32, f32), bits: u64) -> (f32, f32) {
+    use std::f32::consts::{PI, TAU};
+    let strength = f32::from_bits(bits as u32);
+    if strength <= 0.0 {
+        return (dx, dy);
+    }
+    let pushed = dx.atan2(-dy);
+    let off = (f32::from_bits((bits >> 32) as u32) - pushed + PI).rem_euclid(TAU) - PI;
+    if off.abs() > LEAN_OFF {
+        return (dx, dy);
+    }
+    let (sin, cos) = (off * LEAN * strength)
+        .clamp(-LEAN_MOST, LEAN_MOST)
+        .sin_cos();
+    (dx * cos - dy * sin, dx * sin + dy * cos)
 }
 
 fn axis(d: f32) -> u8 {
@@ -646,6 +709,7 @@ impl TouchControls {
         self.last_stick_tap_ms = None;
         self.stick_sprinting = false;
         self.boosting = false;
+        RIDES.store(false, Ordering::Relaxed);
         self.rstick_down_ms = None;
         self.last_rstick_tap_ms = None;
         self.rstick_clicking = false;
@@ -658,29 +722,55 @@ impl TouchControls {
         self.hoverboots = on;
     }
 
-    /// Whether the left stick, where it is, boosts the hoverboots.
-    fn boosts(&mut self, (x, y): (u8, u8)) -> bool {
+    /// The left stick the hoverboots get when it boosts them, None when it doesn't: pushed all the
+    /// way in its direction, leaned toward a pad he rides at, as the game drops the boost of a stick that isn't pushed far enough.
+    fn boost(&mut self, (x, y): (u8, u8)) -> Option<(u8, u8)> {
         let far = |v: u8| (f32::from(v) - 128.0) / 127.0;
+        let (dx, dy) = (far(x), far(y));
+        let push = dx.hypot(dy);
         let past = if self.boosting { BOOST.1 } else { BOOST.0 };
-        self.boosting = self.hoverboots && far(x).hypot(far(y)) >= past;
-        self.boosting
+        self.boosting = self.hoverboots && push >= past;
+        let full = STICK_RANGE / push.min(1.0);
+        self.boosting.then(|| {
+            let (dx, dy) = lean((dx, dy), PULL.load(Ordering::Relaxed));
+            (axis(dx * full), axis(dy * full))
+        })
     }
 
-    /// The buttons under a point (with a generous hit area): their pad bits
-    /// and layout indices, or None when it's on none.
+    /// How far a point is from part `i`, in its radii, within its generous hit area.
+    fn reach(&self, i: usize, x: f32, y: f32, aspect: f32) -> Option<f32> {
+        let k = &self.layout[i];
+        let far = ((x - k.x) * aspect).hypot(y - k.y);
+        (k.r > 0.0 && far <= k.r * 1.25).then_some(far / k.r)
+    }
+
+    /// The nearest of `parts` a point is on. Big buttons overlap, and one tap presses one.
+    fn nearest(
+        &self,
+        parts: impl IntoIterator<Item = usize>,
+        x: f32,
+        y: f32,
+        aspect: f32,
+    ) -> Option<usize> {
+        parts
+            .into_iter()
+            .filter_map(|i| Some((i, self.reach(i, x, y, aspect)?)))
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(i, _)| i)
+    }
+
+    /// The button under a point: its pad bit and layout index, or None when it's on none. Between
+    /// two sides of the d-pad it is both, a diagonal.
     fn hit(&self, x: f32, y: f32, aspect: f32) -> Option<(u16, u32)> {
-        let (mut bits, mut pressed) = (0u16, 0u32);
-        for (i, k) in self.layout.iter().enumerate() {
-            if matches!(k.shape, Shape::Stick | Shape::Fire | Shape::RightStick) || k.r <= 0.0 {
-                continue;
-            }
-            let (dx, dy, rr) = ((x - k.x) * aspect, y - k.y, k.r * 1.25);
-            if dx * dx + dy * dy <= rr * rr {
-                bits |= k.mask;
-                pressed |= 1 << i;
-            }
-        }
-        (pressed != 0).then_some((bits, pressed))
+        let first = self.nearest(BUTTONS, x, y, aspect)?;
+        let across = match self.layout[first].shape {
+            Shape::Up | Shape::Down => self.nearest(DPAD_ACROSS, x, y, aspect),
+            Shape::Left | Shape::Right => self.nearest(DPAD_UP_DOWN, x, y, aspect),
+            _ => None,
+        };
+        let on =
+            |(bits, pressed): (u16, u32), i: usize| (bits | self.layout[i].mask, pressed | 1 << i);
+        Some(across.into_iter().fold(on((0, 0), first), on))
     }
 
     fn role_taken(&self, role: Role) -> bool {
@@ -688,6 +778,24 @@ impl TouchControls {
         // so one held from earlier polls counts even when this poll lists it
         // after the new finger.
         self.fingers.iter().any(|f| f.role == role)
+    }
+
+    /// Whether finger `i`, now at (x, y), missed the left stick and moves as if it held it. The d-pad and
+    /// L3 lie inside the stick's zone, and a thumb that lands on one, or above the zone, should still
+    /// steer when it drags. A tap stays a tap, and a slide onto the next button presses that.
+    fn late_stick(&self, i: usize, x: f32, y: f32, aspect: f32) -> bool {
+        let f = self.fingers[i];
+        let missed = match f.role {
+            // Not L1 and L2, above the zone: a held one that slips doesn't walk.
+            Role::Button => f.ly > STICK_ZONE.1,
+            Role::Idle => true,
+            _ => false,
+        };
+        missed
+            && f.lx < STICK_ZONE.0
+            && ((x - f.lx) * aspect).hypot(y - f.ly) >= LATE_STICK
+            && !self.role_taken(Role::Stick)
+            && self.hit(x, y, aspect).is_none()
     }
 
     /// The left stick from the thumb's offset (frame heights). The dead zone
@@ -763,13 +871,14 @@ impl TouchControls {
                 Some(i) => i,
                 None if self.fingers.len() < MAX_FINGERS => {
                     let (px, py) = t.landed.unwrap_or((t.x, t.y));
-                    let on = |k: &Button| {
-                        let (dx, dy, rr) = ((px - k.x) * aspect, py - k.y, k.r * 1.25);
-                        k.r > 0.0 && dx * dx + dy * dy <= rr * rr
-                    };
-                    let role = if on(&self.layout[FIRE]) && !self.role_taken(Role::Fire) {
+                    let free = [(FIRE, Role::Fire), (RIGHT_STICK, Role::RightStick)]
+                        .into_iter()
+                        .filter(|&(_, role)| !self.role_taken(role))
+                        .map(|(i, _)| i);
+                    let on = self.nearest(BUTTONS.chain(free), px, py, aspect);
+                    let role = if on == Some(FIRE) {
                         Role::Fire
-                    } else if on(&self.layout[RIGHT_STICK]) && !self.role_taken(Role::RightStick) {
+                    } else if on == Some(RIGHT_STICK) {
                         self.right_anchor = (px, py);
                         self.rstick_down_ms = now_ms;
                         self.rstick_clicking = match (now_ms, self.last_rstick_tap_ms) {
@@ -783,9 +892,12 @@ impl TouchControls {
                             _ => false,
                         };
                         Role::RightStick
-                    } else if self.hit(px, py, aspect).is_some() {
+                    } else if on.is_some() {
                         Role::Button
-                    } else if px < 0.40 && py > 0.33 && !self.role_taken(Role::Stick) {
+                    } else if px < STICK_ZONE.0
+                        && py > STICK_ZONE.1
+                        && !self.role_taken(Role::Stick)
+                    {
                         self.anchor = (px, py);
                         self.stick_down_ms = now_ms;
                         self.stick_sprinting = match (now_ms, self.last_stick_tap_ms) {
@@ -799,7 +911,7 @@ impl TouchControls {
                             _ => false,
                         };
                         Role::Stick
-                    } else if px >= 0.40
+                    } else if px >= STICK_ZONE.0
                         && !(self.settings.camera == CameraMode::Stick
                             && self.role_taken(Role::Look))
                     {
@@ -818,6 +930,11 @@ impl TouchControls {
                 None => continue,
             };
             let (x, y) = (t.x, t.y);
+            if self.late_stick(i, x, y, aspect) {
+                let f = &mut self.fingers[i];
+                f.role = Role::Stick;
+                self.anchor = (f.lx, f.ly);
+            }
             match self.fingers[i].role {
                 Role::Button => {
                     if let Some((bits, pressed)) = self.hit(x, y, aspect) {
@@ -828,12 +945,14 @@ impl TouchControls {
                 Role::Stick => {
                     let (ax, ay) = self.anchor;
                     let (bytes, tuned) = self.stick((x - ax) * aspect, y - ay);
-                    out.left_stick = Some(bytes);
-                    if self.stick_sprinting {
+                    let boost = self.boost(bytes);
+                    out.left_stick = Some(boost.unwrap_or(bytes));
+                    // The boots have no sprint: L3 is for running.
+                    if self.stick_sprinting && !self.hoverboots {
                         out.buttons |= pad::L3;
                     }
-                    if self.boosts(bytes) {
-                        out.buttons |= pad::R2;
+                    if boost.is_some() {
+                        out.held |= pad::R2;
                     }
                     // A tuned knob shows the stick the game gets (within 0.85
                     // of the base's radius): still in the dead zone, at the
@@ -881,6 +1000,8 @@ impl TouchControls {
                 Role::Idle => {}
             }
         }
+        let stick = self.hoverboots && self.role_taken(Role::Stick);
+        RIDES.store(stick, Ordering::Relaxed);
         out.buzz = self.settings.haptics && (out.pressed & !self.held != 0 || sprint_engaged);
         self.held = out.pressed;
         if self.boosting {

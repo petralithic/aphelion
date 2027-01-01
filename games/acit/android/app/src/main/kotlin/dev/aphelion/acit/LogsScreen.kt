@@ -27,6 +27,8 @@ internal fun LauncherActivity.showLogs(back: () -> Unit = { showSettings() }) {
         showLogs(back)
     }.apply { value = if (on) "On" else "Off" })
     col.addView(button("Last game log", "See it, save it or send it") { showGameLog { showLogs(back) } })
+    onOff("Send logs to my devices", "Each game's log goes to your paired devices by itself, away from home too. It has this device's model, your settings and where the time went in it",
+        SaveSync.sendsLogs(store)) { SaveSync.sendLogs(store, it) }
     val pf = File(store.base, "profile.txt")
     if (pf.exists()) col.addView(button("Last measurements", "Where the game's time went") { showProfile { showLogs(back) } })
     heading(col, "From the next start of the game")
@@ -123,7 +125,7 @@ internal fun LauncherActivity.readRuns(): String? {
     val s = StringBuilder()
     s.append(deviceLines())
     s.append("\nRuns: ").append(min(3, fs.size)).append(", newest first\n")
-    val key = Regex("\\[perf\\]|\\[cellAudio\\]|\\[settings\\]|\\[thermal\\]|\\[cellSpurs\\] audio|rror|fail|FAIL|fatal|Fatal|abort|signal|lost|Out of memory|exiting|DIALOG")
+    val key = Regex("\\[(perf|about|heat|place|limit|sched|gpu-time)\\]|\\[cellAudio\\]|\\[settings\\]|\\[thermal\\]|\\[cellSpurs\\] audio|rror|fail|FAIL|fatal|Fatal|abort|signal|lost|Out of memory|exiting|DIALOG")
     var oldest: String? = null
     for (r in 0 until min(3, fs.size)) {
         val name = fs[r].name
@@ -140,7 +142,7 @@ internal fun LauncherActivity.readRuns(): String? {
         for (i in 0 until head) s.append(clip(lines[i])).append('\n')
         s.append("---- settings, performance, audio, errors ----\n")
         var n = 0
-        for (i in head until lines.size) { if (n >= 800) break; if (key.containsMatchIn(lines[i])) { s.append(clip(lines[i])).append('\n'); n++ } }
+        for (i in head until lines.size) { if (n >= 2500) break; if (key.containsMatchIn(lines[i])) { s.append(clip(lines[i])).append('\n'); n++ } }
         s.append("---- end ----\n")
         for (i in max(head, lines.size - 40) until lines.size) s.append(clip(lines[i])).append('\n')
     }
@@ -154,7 +156,7 @@ internal fun LauncherActivity.readRuns(): String? {
         }
         s.append("\n======== Android's crash buffer, these runs only ========\n").append(if (c.isNotEmpty()) c else "(no crash)\n")
     } catch (e: Exception) { s.append("\n(crash buffer: ").append(e.message).append(")\n") }
-    return if (s.length > 300000) s.substring(0, 300000) + "\n(cut at 300 KB)\n" else s.toString()
+    return if (s.length > 1500000) s.substring(0, 1500000) + "\n(cut at 1.5 MB)\n" else s.toString()
 }
 
 /** Device, screen and app version: the first lines of every report. */
@@ -257,4 +259,4 @@ internal fun LauncherActivity.summarizeLog(all: String): String {
     return s.toString()
 }
 
-internal fun clip(l: String) = if (l.length > 260) l.substring(0, 260) + "..." else l
+internal fun clip(l: String) = if (l.length > 600) l.substring(0, 600) + "..." else l

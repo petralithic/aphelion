@@ -157,7 +157,7 @@ fn the_unpackers_match_the_lifted_ones() {
 
 /// Runs each of `cases` both ways from what `fill` makes up.
 fn against(cases: &[Case], fill: fn(&mut Ls, &mut Rng, &mut Regs, &str)) {
-    let Some(image) = std::env::var_os("APH_LIFTED_SPU")
+    let Some(image) = crate::lifted_at()
         .and_then(|s| std::fs::read(Path::new(&s).with_file_name("spu_jobs/job_B68E80.bin")).ok())
     else {
         return;

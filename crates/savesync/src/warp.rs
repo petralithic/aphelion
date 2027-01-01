@@ -12,6 +12,7 @@ use crate::acit::{
     CURRENT_ITEM, INV_AMMO, INV_OWNED, INVENTORY, INVENTORY_STRIDE, SAVE_LEVEL, f32_at, put_u32,
     u32_at, validate,
 };
+use crate::testsave::{Place, TestSaves};
 
 /// The playable levels, by enum value (`LEVEL_NONE` is 0, `LEVEL_FRONTEND` 22).
 pub const LEVELS: [(&str, &str); 21] = [
@@ -67,6 +68,41 @@ pub fn warp(b: &mut [u8], level: u32) -> Result<(), String> {
     }
     put_u32(b, SAVE_LEVEL, level);
     Ok(())
+}
+
+/// A Crack in Time's test saves ([`crate::testsave`]): one per level, each at the checkpoint the
+/// base save has there. The base must be a late one, because only the level is changed.
+pub struct Acit;
+
+impl TestSaves for Acit {
+    fn name(&self) -> &'static str {
+        "acit"
+    }
+
+    fn check(&self, save: &[u8]) -> Result<(), String> {
+        validate(save).map_err(|e| e.to_string())
+    }
+
+    fn dump(&self, save: &[u8]) -> String {
+        crate::acit::dump(save)
+    }
+
+    fn places(&self) -> Vec<Place> {
+        (1..)
+            .zip(LEVELS)
+            .map(|(level, (level_slug, level_name))| Place {
+                level,
+                level_slug,
+                level_name,
+                area: "",
+            })
+            .collect()
+    }
+
+    fn make(&self, save: &mut [u8], place: &Place) -> Result<Vec<String>, String> {
+        warp(save, place.level)?;
+        Ok(vec![format!("save level {}", place.level)])
+    }
 }
 
 /// The weapons, by item id: 1 (Clank's time bomb) to 18 (Constructo Shotgun); 0 is the wrench
@@ -183,6 +219,19 @@ mod tests {
         assert_eq!(b.len(), LEN);
         let diff: Vec<_> = (0..LEN).filter(|&i| b[i] != before[i]).collect();
         assert_eq!(diff, vec![SAVE_LEVEL + 3], "one byte, 2 to 17");
+    }
+
+    #[test]
+    fn a_test_save_set_is_what_acit_warp_makes() {
+        let base = test_save(1234, 1962);
+        let made = crate::testsave::make_all(&Acit, &base, None).unwrap();
+        assert_eq!(made.len(), LEVELS.len());
+        assert_eq!(made[16].place.folder(), "warp-17-nefarious-station");
+        for (n, m) in (1..).zip(&made) {
+            let mut b = base.clone();
+            warp(&mut b, n).unwrap();
+            assert_eq!(m.bytes, b);
+        }
     }
 
     #[test]

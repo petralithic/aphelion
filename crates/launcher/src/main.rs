@@ -38,6 +38,8 @@ aphelion COMMAND
                                     .dkey if encrypted); staged and checked, the old game kept on failure
   update [--get [--from FILE]]      say whether update 1.20 and the PS3 system file are here; --get
                                     gets them (from Sony, and from your disc or FILE)
+  pair [TICKET] [--profile NAME]   pair the profile's saves with another device: shows a ticket to
+                                    enter there (10 minutes), or uses that device's TICKET; no game needed
   setup --game-data DIR             point Aphelion at the folder holding the game data (a plain
                                     folder with game/PS3_GAME is used where it is, not copied)
 Data home: ~/Library/Application Support/Aphelion on macOS, %APPDATA%\\Aphelion on Windows,
@@ -79,6 +81,26 @@ fn main() {
         "serve" if aphelion_settings::HIDE_UNFINISHED => Err(std::io::Error::other(WEB_LATER)),
         "serve" => serve::main(rest),
         "setup" => home::setup(rest),
+        // `aphelion pair [TICKET] [--profile NAME]`: `play --pair` / `--pair-with`, no game needed.
+        "pair" => {
+            let mut a: Vec<std::ffi::OsString> = Vec::new();
+            match rest
+                .first()
+                .and_then(|t| t.to_str())
+                .filter(|t| !t.starts_with('-'))
+            {
+                Some(t) => {
+                    a.push("--pair-with".into());
+                    a.push(t.into());
+                    a.extend_from_slice(&rest[1..]);
+                }
+                None => {
+                    a.push("--pair".into());
+                    a.extend_from_slice(rest);
+                }
+            }
+            play::main(&a)
+        }
         "help" | "--help" | "-h" => {
             println!("{}", usage());
             Ok(())

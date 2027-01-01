@@ -26,8 +26,13 @@ class GameProgramTest {
         ZipOutputStream(out).use { z -> for ((n, t) in parts) { z.putNextEntry(ZipEntry(n)); z.write(t.toByteArray()); z.closeEntry() } }
     }.toByteArray().inputStream()
     private fun list(fit: String = "f1", lib: String = "code", format: Int = 1) = "aphelion-game.txt" to "format=$format\nversion=1.0.2\nfit=$fit\nlibmain.so=${sha(lib)}\n"
-    private fun install(from: java.io.InputStream) = GameProgram.install(from, folder, "f1") { updates.add(File(it, "PARAM.SFO").readText() + File(it, "USRDIR/EBOOT.elf").readText()) }
+    private fun install(from: java.io.InputStream) = GameProgram.install(from, folder, "f1", GamesTable.GAMES.first()) { updates.add(File(it, "PARAM.SFO").readText() + File(it, "USRDIR/EBOOT.elf").readText()) }
     private fun refused(from: java.io.InputStream) = assertThrows(IOException::class.java) { install(from) }.message
+
+    @Test fun anotherGamesFileIsRefused() {
+        val e = assertThrows(IOException::class.java) { GameProgram.install(zip(list()), folder, "f1", GamesTable.GAMES[1]) {} }
+        assertEquals("This game file is for another game, not Into the Nexus.", e.message)
+    }
 
     @Test fun aGameFileIsPutInPlaceReadOnly() {
         assertEquals("", GameProgram.problem(folder, "f1"))

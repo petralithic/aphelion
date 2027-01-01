@@ -14,9 +14,19 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(lifted)]
+use std::time::Instant;
 
-use aphelion_engine::ppu_record::format::Record;
+/// The record file's layout: the engine's own file, so that a build without a lift doesn't link
+/// the engine, which needs the game's runtime.
+#[path = "../../engine/src/ppu_record/format.rs"]
+#[allow(dead_code)]
+mod format;
+use format::Record;
+
+mod mem;
+use mem::Access;
 
 /// One recorded call, read from its file.
 pub struct Call {
@@ -316,7 +326,7 @@ pub struct Replay {
 impl Drop for Replay {
     fn drop(&mut self) {
         // SAFETY: our own mapping.
-        unsafe { libc::munmap(self.arena as *mut libc::c_void, ARENA) };
+        unsafe { mem::release(self.arena, ARENA) };
     }
 }
 
@@ -332,21 +342,8 @@ impl Replay {
             } else {
                 0
             };
-            // SAFETY: a fresh private mapping, inaccessible until a call's pages are loaded.
-            let p = unsafe {
-                libc::mmap(
-                    at as *mut libc::c_void,
-                    ARENA,
-                    libc::PROT_NONE,
-                    libc::MAP_PRIVATE | libc::MAP_ANON | libc::MAP_NORESERVE,
-                    -1,
-                    0,
-                )
-            };
-            if p == libc::MAP_FAILED || (at != 0 && p as usize != at) {
-                return None;
-            }
-            let arena = p as *mut u8;
+            // Inaccessible until a call's pages are loaded.
+            let arena = mem::reserve(at, ARENA).ok()?;
             // SAFETY: the stub runtime keeps the arena's address; it outlives every call.
             let ctx_size = unsafe {
                 sys::lh_init(arena);
@@ -405,37 +402,18 @@ impl Replay {
         unsafe { std::slice::from_raw_parts_mut(self.arena.add(addr as usize), n) }
     }
 
-    /// Zeroes guest memory and makes all of it inaccessible again: a fresh mapping over the
-    /// arena drops every page the last call (and anything it touched) left behind.
+    /// Zeroes guest memory and makes all of it inaccessible again: every page the last call
+    /// (and anything it touched) left behind is dropped.
     fn reset(&mut self) -> Result<(), Fail> {
-        // SAFETY: replaces our own mapping in place; nothing holds references into it.
-        let p = unsafe {
-            libc::mmap(
-                self.arena as *mut libc::c_void,
-                ARENA,
-                libc::PROT_NONE,
-                libc::MAP_PRIVATE | libc::MAP_ANON | libc::MAP_NORESERVE | libc::MAP_FIXED,
-                -1,
-                0,
-            )
-        };
-        if p != self.arena as *mut libc::c_void {
-            return Err(Fail::Unsupported("remapping the arena failed".into()));
-        }
-        Ok(())
+        // SAFETY: our own mapping; nothing holds references into it.
+        unsafe { mem::reset(self.arena, ARENA) }
+            .map_err(|e| Fail::Unsupported(format!("remapping the arena failed: {e}")))
     }
 
-    fn protect(&mut self, addr: u32, n: usize, prot: libc::c_int) -> Result<(), Fail> {
+    fn open(&mut self, addr: u32, n: usize, access: Access) -> Result<(), Fail> {
         // SAFETY: a page-aligned range inside our own mapping.
-        let r =
-            unsafe { libc::mprotect(self.arena.add(addr as usize) as *mut libc::c_void, n, prot) };
-        if r != 0 {
-            return Err(Fail::Unsupported(format!(
-                "mprotect 0x{addr:08X}: {}",
-                std::io::Error::last_os_error()
-            )));
-        }
-        Ok(())
+        unsafe { mem::open(self.arena.add(addr as usize), n, access) }
+            .map_err(|e| Fail::Unsupported(format!("opening 0x{addr:08X}: {e}")))
     }
 
     /// Puts the call's entry state in place, in fresh memory: only the pages the call
@@ -449,26 +427,24 @@ impl Replay {
             )));
         }
         let ps = call.page_size;
-        // SAFETY: sysconf has no preconditions.
-        let host = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize;
+        let host = mem::page_size();
         if ps == 0 || !ps.is_multiple_of(host) {
             return Err(Fail::Unsupported(format!(
                 "recorded with {ps}-byte pages, the host's are {host}"
             )));
         }
         self.reset()?;
-        let rw = libc::PROT_READ | libc::PROT_WRITE;
         for &(a, off) in &call.read {
-            self.protect(a, ps, rw)?;
+            self.open(a, ps, Access::ReadWrite)?;
             self.guest(a, ps).copy_from_slice(call.page(off));
         }
         for &(a, _) in &call.read {
             if !call.written.iter().any(|w| w.0 == a) {
-                self.protect(a, ps, libc::PROT_READ)?;
+                self.open(a, ps, Access::Read)?;
             }
         }
         for &(a, _) in &call.written {
-            self.protect(a, ps, rw)?;
+            self.open(a, ps, Access::ReadWrite)?;
         }
         let e = call.entry_ctx;
         let entry = call.slice(e).to_vec();
@@ -579,16 +555,29 @@ impl Replay {
         Ok(d)
     }
 
-    /// Whether the engine has a Rust version of `func` (crates/engine ppu_native).
+    /// Whether the engine has a Rust version of `func` (crates/engine ppu_native). Without a
+    /// lift nothing runs, so there is none.
     pub fn has_native(func: u32) -> bool {
-        aphelion_engine::ppu_native::lookup(func).is_some()
+        #[cfg(lifted)]
+        return aphelion_engine::ppu_native::lookup(func).is_some();
+        #[cfg(not(lifted))]
+        {
+            let _ = func;
+            false
+        }
+    }
+
+    /// Without a lift there is nothing to run the Rust version against.
+    #[cfg(not(lifted))]
+    pub fn run_native(&mut self, _call: &Call) -> Result<Duration, Fail> {
+        Err(Fail::Missing)
     }
 
     /// Runs the call's Rust version on the state [`Replay::load`] put in place, with guest
     /// memory the arena as the stub runtime maps it; returns its time. [`Replay::check`]
     /// then holds it to the same recording as the lifted code.
+    #[cfg(lifted)]
     pub fn run_native(&mut self, call: &Call) -> Result<Duration, Fail> {
-        #[allow(unused_imports)]
         use aphelion_engine::ppu_native::{Ctx, Guest, lookup};
         let Some(n) = lookup(call.func) else {
             return Err(Fail::Missing);
@@ -600,31 +589,23 @@ impl Replay {
             span: 0xE000_0000 - 0x10000,
             coh: std::ptr::null(),
         };
-        #[cfg(lifted)]
-        {
-            // Through lh_call like the lifted code, so a slow-path access (the stub ends the
-            // call) or a stray one (a fault) fails the call instead of the process.
-            type Run = fn(&mut Ctx, &mut Guest);
-            thread_local! {
-                static NATIVE: std::cell::Cell<(Option<Run>, *mut Guest)> =
-                    const { std::cell::Cell::new((None, std::ptr::null_mut())) };
-            }
-            unsafe extern "C" fn tramp(ctx: *mut std::ffi::c_void) {
-                let (run, g) = NATIVE.get();
-                // SAFETY: run_native set both for this call; the context buffer is at least
-                // ctx_size (> size_of::<Ctx>()) bytes, 16-byte aligned, and only used here.
-                unsafe { run.unwrap()(&mut *(ctx as *mut Ctx), &mut *g) }
-            }
-            NATIVE.set((Some(n.run), &mut g));
-            let r = self.guarded(tramp);
-            NATIVE.set((None, std::ptr::null_mut()));
-            r
+        // Through lh_call like the lifted code, so a slow-path access (the stub ends the
+        // call) or a stray one (a fault) fails the call instead of the process.
+        type Run = fn(&mut Ctx, &mut Guest);
+        thread_local! {
+            static NATIVE: std::cell::Cell<(Option<Run>, *mut Guest)> =
+                const { std::cell::Cell::new((None, std::ptr::null_mut())) };
         }
-        #[cfg(not(lifted))]
-        {
-            let _ = (n, &mut g, Instant::now());
-            Err(Fail::Missing)
+        unsafe extern "C" fn tramp(ctx: *mut std::ffi::c_void) {
+            let (run, g) = NATIVE.get();
+            // SAFETY: run_native set both for this call; the context buffer is at least
+            // ctx_size (> size_of::<Ctx>()) bytes, 16-byte aligned, and only used here.
+            unsafe { run.unwrap()(&mut *(ctx as *mut Ctx), &mut *g) }
         }
+        NATIVE.set((Some(n.run), &mut g));
+        let r = self.guarded(tramp);
+        NATIVE.set((None, std::ptr::null_mut()));
+        r
     }
 
     /// Load, run the Rust version and check one call.
@@ -678,10 +659,12 @@ pub fn weights(dir: &Path, has: impl Fn(u32) -> bool) -> BTreeMap<u32, f64> {
 #[cfg(all(test, lifted))]
 mod tests {
     use super::{Fail, Replay, sys};
-    use std::ffi::c_void;
+    use std::ffi::{c_char, c_void};
 
     unsafe extern "C" {
-        fn vm_read32(ea: u64) -> u32;
+        /// How the lift's stub runtime ends a call. What the lift asks of it by the game's names, the
+        /// console runtime has too, and here a name means that one.
+        fn lh_unsupported(why: *const c_char) -> !;
     }
     unsafe extern "C" fn runs(ctx: *mut c_void) {
         // SAFETY: the context's r3.
@@ -689,7 +672,7 @@ mod tests {
     }
     unsafe extern "C" fn asks_the_runtime(_: *mut c_void) {
         // SAFETY: the stub ends the call.
-        unsafe { vm_read32(0xE000_0010) };
+        unsafe { lh_unsupported(c"not in a replay".as_ptr()) }
     }
     /// Writes through r3, a host address.
     unsafe extern "C" fn strays(ctx: *mut c_void) {
@@ -712,7 +695,7 @@ mod tests {
             let f: sys::Fn = asks_the_runtime;
             match r.guarded(f) {
                 Err(Fail::Unsupported(w)) => {
-                    assert_eq!(w, "vm_read32 outside plain memory (0xE0000010)");
+                    assert!(w.starts_with("not in a replay (0x"), "{w}");
                 }
                 _ => panic!("not unsupported"),
             }

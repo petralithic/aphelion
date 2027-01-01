@@ -144,13 +144,14 @@ fn length_where<L: Lanes>(o: &mut L, a: W, b: W) -> (W, L::V) {
 /// mostly) runs frsqest of 0 and overflows, but comes out 0 either way; and a host 0 is
 /// the SPU's, as a sum of squares with any op past the range is infinite or NaN on the host.
 fn ray_length(f: Fpu, a: W, b: W) -> W {
-    let fast = || {
-        let o = &mut Loose::new();
-        let (len, x) = length_where(o, a, b);
-        o.in_range_but(Loose::flat(x)).then_some(len)
-    };
-    let fast = simd::truncates().then(|| simd::wide(fast)).flatten();
-    fast.unwrap_or_else(|| length(&mut { f }, a, b))
+    let fast = simd::truncates().then(|| {
+        simd::wide!({
+            let o = &mut Loose::new();
+            let (len, x) = length_where(o, a, b);
+            o.in_range_but(Loose::flat(x)).then_some(len)
+        })
+    });
+    fast.flatten().unwrap_or_else(|| length(&mut { f }, a, b))
 }
 
 /// Word 0 of [`length`], from words 0 to 2 of the ends, one op at a time.
@@ -232,7 +233,7 @@ fn hit_fast(f: Fpu, len: W, v0: W, n: W, m: &[W; 4], sp: u32) -> Option<HitMath>
     if !simd::truncates() {
         return None;
     }
-    simd::wide(|| hit_block(f, len, v0, n, m, sp))
+    simd::wide!(hit_block(f, len, v0, n, m, sp))
 }
 
 /// [`hit_fast`] once the host truncates.

@@ -46,7 +46,7 @@ acit_luac_trace 43
 aph_menu_fscommand 1
 acit_mainmenu_fscommand 1
 acit_movie_update_hook 1
-acit_new60 23
+acit_every 23
 acit_skillpoint_blocked 1
 acit_skin_armor_rows 1
 acit_skin_armor_selected 1

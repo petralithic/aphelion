@@ -7,6 +7,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use aphelion_games::Game;
+
 use crate::disc_key::DiscKey;
 use crate::iso::{IsoImage, Source};
 use crate::level_check::{self, Recorded};
@@ -171,14 +173,15 @@ pub(crate) fn have(stage: &Path, path: &str, size: u64) -> bool {
     fs::symlink_metadata(stage.join(path)).is_ok_and(|m| m.is_file() && m.len() == size)
 }
 
-/// Checks the image is A Crack in Time ([`inspect`]), then [`stage_files`].
+/// Checks the image is `game` ([`inspect`]), then [`stage_files`].
 pub fn stage<S: Source>(
     image: &IsoImage<S>,
+    game: &Game,
     base: &Path,
     options: &StageOptions<'_>,
     progress: &mut dyn Progress,
 ) -> Result<(PathBuf, u64)> {
-    inspect(image)?;
+    inspect(image, game)?;
     stage_files(image, base, options, progress)
 }
 
@@ -318,15 +321,15 @@ pub fn commit(base: &Path, stage: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The image is BCUS98124 and its headers read as plain data (else it needs or has a wrong key).
-pub fn inspect<S: Source>(image: &IsoImage<S>) -> Result<()> {
+/// The image is `game` and its headers read as plain data (else it needs or has a wrong key).
+pub fn inspect<S: Source>(image: &IsoImage<S>, game: &Game) -> Result<()> {
     let paths: Vec<&str> = image.files().iter().map(|e| e.path.as_str()).collect();
     let mut head = |path: &str, n: usize| {
         image
             .find(path)
             .map_or_else(|| Ok(Vec::new()), |entry| image.read(entry, n))
     };
-    if check_game("ISO", &paths, &mut head)? {
+    if check_game("ISO", game, &paths, &mut head)? {
         Ok(())
     } else {
         Err(encrypted_or_invalid(image))
@@ -375,13 +378,14 @@ fn version_at<S: Source>(image: &IsoImage<S>, path: &str) -> Option<String> {
     sfo_field(&bytes, "APP_VER").ok().flatten()
 }
 
-/// The checks every import source shares: A Crack in Time USA (BCUS98124) in `PARAM.SFO`, an
+/// The checks every import source shares: one of `game`'s discs in `PARAM.SFO`, an
 /// EBOOT, the packed archives and built files, each header plain data. `paths` are the source's
 /// files relative to the disc root (`PS3_GAME/...`); `head(path, n)` reads up to `n` bytes of one.
 /// `Ok(false)`: a header did not read as plain data (encrypted or damaged); `kind` ("ISO",
 /// "zip") names the source in the messages.
 pub(crate) fn check_game(
     kind: &str,
+    game: &Game,
     paths: &[&str],
     head: &mut dyn FnMut(&str, usize) -> Result<Vec<u8>>,
 ) -> Result<bool> {
@@ -393,11 +397,19 @@ pub(crate) fn check_game(
         return Ok(false);
     }
     match title_id(&bytes)? {
-        Some(t) if t == "BCUS98124" => {}
+        Some(t) if game.discs.iter().any(|d| d.title_id == t) => {}
         other => {
+            let is = other.map_or_else(
+                || "missing a valid title ID".to_string(),
+                |t| match aphelion_games::by_title_id(&t) {
+                    Some(g) => format!("{} ({t})", g.name),
+                    None => t,
+                },
+            );
+            let (name, disc) = (game.name, game.discs[0]);
             return Err(invalid(format!(
-                "This {kind} is {}; this build requires A Crack in Time USA (BCUS98124).",
-                other.unwrap_or_else(|| "missing a valid title ID".into())
+                "This {kind} is {is}; this build requires {name} {} ({}).",
+                disc.region, disc.title_id
             )));
         }
     }
@@ -492,6 +504,7 @@ fn size(b: u64) -> String {
 mod tests {
     use super::*;
     use crate::iso::tests::build;
+    use aphelion_games::{ACIT, TOD};
 
     fn sfo(title: &str) -> Vec<u8> {
         let mut d = vec![0u8; 64];
@@ -574,14 +587,20 @@ mod tests {
                 b"PSAR".to_vec()
             })
         };
-        assert!(check_game("zip", &paths, &mut head).unwrap());
+        assert!(check_game("zip", &ACIT, &paths, &mut head).unwrap());
+        // The same files aren't another game's.
+        let e = check_game("zip", &TOD, &paths, &mut head).unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "This zip is A Crack in Time (BCUS98124); this build requires Tools of Destruction USA (BCUS98127)."
+        );
     }
 
     #[test]
     fn rejects_another_game_and_stages_nothing() {
         let img = build(&[("PARAM.SFO", &sfo("BCES00726"))], None);
         let iso = IsoImage::open(img).unwrap();
-        let e = inspect(&iso).unwrap_err().to_string();
+        let e = inspect(&iso, &ACIT).unwrap_err().to_string();
         assert!(e.contains("PARAM.SFO") || e.contains("BCES00726"), "{e}");
     }
 

@@ -1,5 +1,5 @@
 //! `ps-check [-D NAME]... [--glow | --placed | --maps | --replacements] [FILE.hlsl...]`: compiles pixel shaders for Metal in seconds
-//! and without a game build: glslang (HLSL to SPIR-V, the options Perihelion's rsx_shader_spirv.cpp uses),
+//! and without a game build: glslang (HLSL to SPIR-V, the options Perihelion's rsx/glslang.rs uses),
 //! spirv-cross (SPIR-V to MSL) and the Metal device's own compiler (macOS only; elsewhere the
 //! first two), with spirv-val on the SPIR-V. For the replacement shaders and the draw engine's dumps (`APH_PS_DUMP`). The
 //! command-line tools stand in for the libraries the game links, so the game build stays the
@@ -158,6 +158,12 @@ fn main() -> ExitCode {
             }
             files.push(p.to_string_lossy().into_owned());
         }
+        let p = tmp.join("motion.hlsl");
+        if let Err(e) = std::fs::write(&p, aphelion_engine::shaders::motion_program()) {
+            eprintln!("{}: {e}", p.display());
+            return ExitCode::from(2);
+        }
+        files.push(p.to_string_lossy().into_owned());
     }
     if files.is_empty() {
         eprintln!(

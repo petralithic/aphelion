@@ -10,6 +10,7 @@ description = "Gets the player's game ready to build: update 1.20 from Sony's se
 name = "game_prep"
 
 [dependencies]
+aphelion-games = { version = "0.1.0", path = "../games" }
 aphelion-game-files = { version = "0.1.0", path = "../game-files" }
 aes = { version = "0.9.4", features = ["zeroize"] }
 cbc = { version = "0.2.1", features = ["zeroize"] }

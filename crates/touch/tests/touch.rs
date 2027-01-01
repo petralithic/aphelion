@@ -641,35 +641,172 @@ fn the_left_stick_pushed_all_the_way_boosts_the_hoverboots() {
         c.apply(&[thumb], ASPECT)
     };
     push(&mut c, 0.0);
-    assert_eq!(
-        push(&mut c, 1.0).buttons & pad::R2,
-        0,
-        "on foot it only runs"
-    );
+    assert_eq!(push(&mut c, 1.0).held, 0, "on foot it only runs");
     c.set_hoverboots(true);
-    assert_eq!(
-        push(&mut c, 0.6).buttons & pad::R2,
-        0,
-        "part of the way cruises"
-    );
+    assert_eq!(push(&mut c, 0.6).held, 0, "part of the way cruises");
     let o = push(&mut c, 1.0);
-    assert_eq!(o.buttons & pad::R2, pad::R2);
+    assert_eq!((o.buttons, o.held), (0, pad::R2));
     assert!(!o.buzz && o.pressed != 0, "the button lights up, no buzz");
-    assert_eq!(
-        push(&mut c, 0.85).buttons & pad::R2,
-        pad::R2,
-        "a little slack"
-    );
-    assert_eq!(push(&mut c, 0.7).buttons & pad::R2, 0);
+    // The thumb slips as the other one jumps: still boosting, with the stick all the way.
+    let full = push(&mut c, 1.0).left_stick;
+    let slipped = push(&mut c, 0.5);
+    assert_eq!(slipped.held, pad::R2, "a slip keeps the boost");
+    assert_eq!(slipped.left_stick, full, "and the stick the game wants");
+    let back = push(&mut c, 0.3);
+    assert_eq!(back.held, 0, "pulled back, it stops");
+    assert_ne!(back.left_stick, full);
     push(&mut c, 1.0);
     c.set_hoverboots(false);
-    assert_eq!(
-        push(&mut c, 1.0).buttons & pad::R2,
-        0,
-        "off the boots it stops"
-    );
+    assert_eq!(push(&mut c, 1.0).held, 0, "off the boots it stops");
     c.set_hoverboots(true);
     push(&mut c, 1.0);
     let o = c.apply(&[], ASPECT);
-    assert_eq!((o.buttons, o.pressed), (0, 0), "and with the thumb up");
+    assert_eq!((o.held, o.pressed), (0, 0), "and with the thumb up");
+}
+
+/// A player's thumb landed on the d-pad, on L3 or above the stick's zone, and Ratchet stood still.
+#[test]
+fn a_drag_from_beside_the_stick_moves() {
+    let at = |x, y| {
+        [Touch {
+            id: 1,
+            x,
+            y,
+            landed: None,
+        }]
+    };
+    // The d-pad's down button, L3, and the upper left.
+    for ((x, y), taps) in [
+        ((0.33, 0.91), pad::DOWN),
+        ((0.06, 0.42), pad::L3),
+        ((0.2, 0.25), 0),
+    ] {
+        let mut c = TouchControls::new(Settings::default());
+        let out = c.apply(&at(x, y), 2.0);
+        assert_eq!((out.buttons, out.left_stick), (taps, None), "a tap there");
+        let out = c.apply(&at(x + 0.01, y), 2.0);
+        assert_eq!(
+            (out.buttons, out.left_stick),
+            (taps, None),
+            "a tap that wanders"
+        );
+        let out = c.apply(&at(x - 0.045, y), 2.0);
+        assert_eq!(out.buttons, 0);
+        let steered = out.left_stick.expect("it steers");
+        assert!(steered.0 < 60 && steered.1 == 128, "{steered:?}");
+        let out = c.apply(&at(x, y), 2.0);
+        assert_eq!(
+            (out.buttons, out.left_stick),
+            (0, Some((128, 128))),
+            "and keeps the stick"
+        );
+    }
+}
+
+#[test]
+fn a_slipping_trigger_or_a_second_thumb_does_not_steer() {
+    let t = |id, x, y| Touch {
+        id,
+        x,
+        y,
+        landed: None,
+    };
+    let mut c = TouchControls::new(Settings::default());
+    c.apply(&[t(1, 0.06, 0.26)], 2.0);
+    assert_eq!(
+        c.apply(&[t(1, 0.13, 0.31)], 2.0).left_stick,
+        None,
+        "off a trigger"
+    );
+    let mut c = TouchControls::new(Settings::default());
+    c.apply(&[t(1, 0.13, 0.7), t(2, 0.33, 0.91)], 2.0);
+    let out = c.apply(&[t(1, 0.13, 0.7), t(2, 0.375, 0.62)], 2.0);
+    assert_eq!(
+        out.left_stick,
+        Some((128, 128)),
+        "the first thumb has the stick"
+    );
+}
+
+#[test]
+fn a_boosting_stick_leans_toward_a_pad_he_rides_at() {
+    let mut c = TouchControls::new(Settings::default());
+    let mut push = |pull, x: f32| {
+        aphelion_touch::set_pull(pull);
+        c.set_hoverboots(true);
+        c.reset();
+        c.apply(&[t(1, 0.2, 0.7)], ASPECT);
+        c.apply(&[t(1, 0.2 + x / ASPECT, 0.7 - 0.12)], ASPECT)
+            .left_stick
+            .unwrap()
+    };
+    let ahead = push(None, 0.0);
+    assert_eq!(ahead.0, 128);
+    let right = push(Some((0.4, 1.0)), 0.0);
+    assert!(right.0 > 150, "toward a pad to the right: {right:?}");
+    assert!(push(Some((0.4, 0.3)), 0.0).0 < right.0, "a weak pull less");
+    assert!(push(Some((-0.4, 1.0)), 0.0).0 < 106);
+    assert_eq!(
+        push(Some((1.5, 1.0)), 0.0),
+        ahead,
+        "never one off to the side"
+    );
+    let away = push(None, -0.12);
+    assert_eq!(
+        push(Some((0.4, 1.0)), -0.12),
+        away,
+        "pushed away, it lets go"
+    );
+    aphelion_touch::set_pull(None);
+}
+
+/// A quick second push on the boots is a boost like any other, not a sprint.
+#[test]
+fn a_quick_second_push_on_the_hoverboots_boosts_without_sprinting() {
+    let push = |boots: bool| {
+        let mut c = TouchControls::new(Settings::default());
+        c.set_hoverboots(boots);
+        c.apply_at(&[t(1, 0.15, 0.72)], ASPECT, Some(1000));
+        c.apply_at(&[], ASPECT, Some(1100));
+        c.apply_at(&[t(2, 0.15, 0.72)], ASPECT, Some(1200));
+        let o = c.apply_at(&[t(2, 0.15, 0.60)], ASPECT, Some(1250));
+        (o.buttons, o.held)
+    };
+    assert_eq!(push(false), (pad::L3, 0), "on foot it sprints");
+    assert_eq!(push(true), (0, pad::R2));
+}
+
+/// Big buttons overlap: a tap presses the one it is nearest to, alone. Only the d-pad gives two,
+/// one each way, as a diagonal.
+#[test]
+fn one_tap_presses_one_button_at_every_size_and_screen() {
+    const DPAD: u16 = pad::UP | pad::DOWN | pad::LEFT | pad::RIGHT;
+    for size in [0.6, 0.85, 1.0, 1.15, 1.3, 1.45, 1.6] {
+        for aspect in [4.0 / 3.0, 1.6, ASPECT, 2.0, 20.0 / 9.0, 21.0 / 9.0] {
+            let c = TouchControls::new(Settings {
+                size,
+                ..Settings::default()
+            });
+            let tap = |x: f32, y: f32| c.clone().apply(&[t(1, x, y)], aspect).buttons;
+            for yi in 0..=120 {
+                for xi in 0..=200 {
+                    let (x, y) = (xi as f32 / 200.0, yi as f32 / 120.0);
+                    let b = tap(x, y);
+                    let one = b.count_ones() <= 1;
+                    let diagonal = b & !DPAD == 0
+                        && (b & (pad::UP | pad::DOWN)).count_ones() == 1
+                        && (b & (pad::LEFT | pad::RIGHT)).count_ones() == 1;
+                    assert!(one || diagonal, "{b:#06x} at {x} {y}, {size}, {aspect}");
+                }
+            }
+            // On its centre each part is itself.
+            for k in c.layout().iter().filter(|k| k.mask != 0 && k.r > 0.0) {
+                assert_eq!(tap(k.x, k.y), k.mask, "{:?} {size} {aspect}", k.shape);
+            }
+        }
+    }
+    // The middle of up and right is still both.
+    let mut c = TouchControls::new(Settings::default());
+    let o = c.apply(&[t(1, 0.3525, 0.775)], 1.5);
+    assert_eq!(o.buttons, pad::UP | pad::RIGHT);
 }

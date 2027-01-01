@@ -15,7 +15,8 @@ use std::ffi::{c_int, c_long, c_void};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicI32, AtomicPtr, Ordering};
 
-use perihelion_runtime::spu::ls::LS_SIZE;
+use perihelion_runtime::spu::ls::{LS_SIZE, View};
+use perihelion_runtime::spu::mfc::direct;
 
 use crate::ppu_native::Ctx;
 
@@ -137,14 +138,14 @@ unsafe extern "C" {
     fn spu_coh_notify_write_except(ea: u32, own: *const c_void);
     fn spu_lockline_lock();
     fn spu_lockline_unlock();
-    /// spu_coherency.c: a soft line is entered before a PPU copy into it.
+    /// Perihelion `spu::coherency`: a soft line is entered before a PPU copy into it.
     fn spu_coh_soft_enter_impl(ea: u32, n: u32);
     /// Read with acquire and written with release by both sides.
     static g_spu_put_hook: AtomicPtr<c_void>;
     static g_spu_xfer_hook: AtomicPtr<c_void>;
     static g_spu_chan_hook: AtomicPtr<c_void>;
 
-    /// ppu_loader.cpp: the cross-fragment transfers a lifted call left in ctx->tramp.
+    /// Perihelion ppu/dispatch.rs: the cross-fragment transfers a lifted call left in ctx->tramp.
     fn ppu_tramp_drain(ctx: *mut c_void);
     static ppu_inl_cfg: InlCfg;
     static g_spu_coh_bits: *const u8;
@@ -168,6 +169,22 @@ fn chhist_wr() -> bool {
     unsafe { g_spu_chhist_wr.load(Ordering::Relaxed) != 0 }
 }
 
+/// Whether native jobs use the game's memory directly: their transfers skip the SPU's channels, and
+/// a job reads in place what it can. `APH_NATIVE_JOB_MEMORY=0` has them go the SPU's way.
+pub fn native_job_memory() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("APH_NATIVE_JOB_MEMORY").as_deref() != Ok("0"))
+}
+
+/// Main memory for a native job to read in place of a GET, when it can.
+///
+/// # Safety
+/// As [`aph_spu_dma`].
+pub unsafe fn aph_spu_view(c: *mut c_void, ea: u32, size: u32) -> Option<View> {
+    // SAFETY: the caller's own context, on its own thread.
+    native_job_memory().then(|| unsafe { direct::view(c.cast(), ea, size) })?
+}
+
 /// A DMA command as the lifted code issues it: the MFC registers, then the command.
 ///
 /// # Safety
@@ -175,6 +192,9 @@ fn chhist_wr() -> bool {
 pub unsafe fn aph_spu_dma(c: *mut c_void, lsa: u32, eal: u32, size: u32, tag: u32, cmd: u32) {
     // SAFETY: the caller's own context, on its own thread.
     unsafe {
+        if native_job_memory() && direct::transfer(c.cast(), lsa, eal, size, tag, cmd) {
+            return;
+        }
         if chhist_wr() {
             spu_wrch(c, ch::LSA, U128::word(lsa));
             spu_wrch(c, ch::EAL, U128::word(eal));
@@ -216,6 +236,9 @@ pub unsafe fn aph_spu_wrch(c: *mut c_void, channel: u32, v: u32) {
 pub unsafe fn aph_spu_wait_all(c: *mut c_void, mask: u32) {
     // SAFETY: as above.
     unsafe {
+        if native_job_memory() && direct::wait_all(c.cast(), mask) {
+            return;
+        }
         if chhist_wr() {
             spu_wrch(c, ch::WR_TAG_MASK, U128::word(mask));
         } else {
@@ -296,30 +319,34 @@ pub unsafe fn aph_ppu_put(ea: u32, src: *const u8, n: u32) {
     }
 }
 
-/// The hook check mode chained in front of, kept so ours can forward to it.
-static PREV_PUT: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+/// What the runtime calls after a transfer.
+pub type XferHook = extern "C" fn(*const c_void, u32, u32, u32, u32);
 
-/// Check mode records the lifted run's PUTs through the runtime's PUT hook, chained in front
-/// of whatever hook is there (the GCM layer's pushbuffer finder). The previous hook is saved
-/// before ours goes in, so no PUT reaches ours with nothing to forward to.
+/// The transfer hook check mode chained in front of.
+static PREV_XFER: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+
+/// Check mode records the lifted run's transfers through the runtime's hook for them (the context,
+/// the command, and where in local store and main memory), chained in front of whatever hook is
+/// there. The previous hook is saved before ours goes in, so nothing reaches ours with nothing to
+/// forward to.
 /// # Safety
 /// Called before the hook can be needed (check mode sets it up front).
-pub unsafe fn aph_put_hook_chain(hook: extern "C" fn(u32, u32)) {
+pub unsafe fn aph_xfer_hook_chain(hook: XferHook) {
     // SAFETY: runtime globals, read with acquire and written with release on both sides.
     unsafe {
-        PREV_PUT.store(g_spu_put_hook.load(Ordering::Acquire), Ordering::Release);
-        g_spu_put_hook.store(hook as *mut c_void, Ordering::Release);
+        PREV_XFER.store(g_spu_xfer_hook.load(Ordering::Acquire), Ordering::Release);
+        g_spu_xfer_hook.store(hook as *mut c_void, Ordering::Release);
     }
 }
 
-/// Forwards a PUT to the hook [`aph_put_hook_chain`] found there.
+/// Forwards a transfer to the hook [`aph_xfer_hook_chain`] found there.
 /// # Safety
-/// The PUT it forwards is one the runtime reported.
-pub unsafe fn aph_put_hook_prev(ea: u32, size: u32) {
-    let p = PREV_PUT.load(Ordering::Acquire);
+/// The transfer it forwards is one the runtime reported.
+pub unsafe fn aph_xfer_hook_prev(ctx: *const c_void, cmd: u32, lsa: u32, ea: u32, size: u32) {
+    let p = PREV_XFER.load(Ordering::Acquire);
     if !p.is_null() {
-        // SAFETY: only PUT hooks are stored there.
-        unsafe { std::mem::transmute::<*mut c_void, PutHook>(p)(ea, size) }
+        // SAFETY: only transfer hooks are stored there.
+        unsafe { std::mem::transmute::<*mut c_void, XferHook>(p)(ctx, cmd, lsa, ea, size) }
     }
 }
 

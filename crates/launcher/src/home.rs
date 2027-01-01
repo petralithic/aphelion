@@ -233,7 +233,40 @@ pub fn setup(args: &[OsString]) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::value;
+    use super::{Home, value};
+    use std::fs;
+
+    /// A Crack in Time keeps the folders it had before there were more games.
+    #[test]
+    fn a_players_profile_and_builds_stay_where_they_are() {
+        let root = std::env::temp_dir().join(format!("aph-home-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let exe = crate::os::game_exe();
+        let files = [
+            "profiles/default/settings.txt".to_string(),
+            "profiles/default/hdd0/home/00000001/savedata/BCUS98124_SAVE_0/GAME.SAV".into(),
+            format!("builds/latest/{exe}"),
+            format!("builds/previous/{exe}"),
+        ];
+        for f in &files {
+            let p = root.join(f);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, f).unwrap();
+        }
+        let home = Home {
+            game_data: root.join("game-data"),
+            root: root.clone(),
+        };
+        home.flatten_versions().unwrap();
+        assert_eq!(home.profile("default"), root.join("profiles/default"));
+        for slot in ["latest", "previous"] {
+            assert_eq!(home.build(slot), root.join("builds").join(slot).join(&exe));
+        }
+        for f in &files {
+            assert_eq!(&fs::read_to_string(root.join(f)).unwrap(), f);
+        }
+        fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn reads_quoted_values() {

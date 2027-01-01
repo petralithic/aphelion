@@ -120,7 +120,7 @@ else()
     # The Android build's pin (acit-lift android-build PINS).
     FetchContent_Declare(glslang
         GIT_REPOSITORY https://github.com/KhronosGroup/glslang.git
-        GIT_TAG        2fbed5e1fb43a1c480fe020e3bb686a31010989a)
+        GIT_TAG        e1b562a8bed273a02f30b59b66a5d499793cede5)
     FetchContent_MakeAvailable(glslang)
 endif()
 foreach(t glslang SPIRV glslang-default-resource-limits)

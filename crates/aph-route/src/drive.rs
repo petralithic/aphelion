@@ -265,6 +265,9 @@ pub fn drive(r: &Route, emit: &mut dyn FnMut(&str)) -> bool {
     // The timed window is watched from a background thread (contention.rs).
     let mut sampler: Option<Sampler> = None;
     let mut window: Option<Vec<contention::Sample>> = None;
+    // Package power through the timed window (power.rs); a dropped meter is reaped.
+    let mut meter: Option<crate::power::Meter> = None;
+    let mut power: Option<Result<(f64, usize), String>> = None;
     let mut result_line = String::new();
     // Metrics beyond FPS: boot to the main menu, Cross to Zolar Forest ready, and the game's
     // peak memory footprint and CPU time, sampled every 2 s (the last sample before it exits).
@@ -290,6 +293,11 @@ pub fn drive(r: &Route, emit: &mut dyn FnMut(&str)) -> bool {
             && let Some(s) = sampler.take()
         {
             window = Some(s.finish());
+        }
+        if stage != 4
+            && let Some(m) = meter.take()
+        {
+            power = Some(m.finish());
         }
         update_log(&mut log, &run, &mut notes);
         while let Ok((line, from_stdout)) = rx.try_recv() {
@@ -431,6 +439,10 @@ pub fn drive(r: &Route, emit: &mut dyn FnMut(&str)) -> bool {
                     stage = 4;
                     window_at = Some(Instant::now());
                     sampler = Some(Sampler::start(contention::game_pid(&run)));
+                    match crate::power::Meter::start() {
+                        Ok(m) => meter = Some(m),
+                        Err(note) => power = Some(Err(note)),
+                    }
                 }
                 _ => {}
             }
@@ -444,6 +456,16 @@ pub fn drive(r: &Route, emit: &mut dyn FnMut(&str)) -> bool {
     };
     if let Some(s) = sampler.take() {
         window = Some(s.finish());
+    }
+    if let Some(m) = meter.take() {
+        power = Some(m.finish());
+    }
+    match &power {
+        Some(Ok((mw, n))) => emit(&format!(
+            "power: {mw:.0} mW package mean over {n} sample(s)"
+        )),
+        Some(Err(note)) => emit(note),
+        None => {}
     }
     for reader in readers {
         let _ = reader.join();
@@ -553,6 +575,10 @@ pub fn drive(r: &Route, emit: &mut dyn FnMut(&str)) -> bool {
         && let Ok(mut v) = serde_json::from_str::<serde_json::Value>(&text)
     {
         v["peak_footprint_bytes"] = usage.peak_footprint.into();
+        if let Some(Ok((mw, n))) = &power {
+            v["package_power_mw"] = (*mw).into();
+            v["power_samples"] = (*n).into();
+        }
         if let Some(g) = growth {
             v["memory_growth_mib_per_min"] = g.mib_per_min.into();
             v["memory_growth_late_mib_per_min"] = g.late_mib_per_min.into();

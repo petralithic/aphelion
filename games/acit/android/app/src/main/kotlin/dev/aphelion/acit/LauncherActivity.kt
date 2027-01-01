@@ -2,6 +2,7 @@ package dev.aphelion.acit
 
 import android.app.Activity
 import android.app.ActivityManager
+import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import android.hardware.display.DisplayManager
@@ -127,7 +128,7 @@ class LauncherActivity : Activity() {
         store = Store(this)
         sync = gate(this)
         levels = levelCheck(this)
-        sync.onState = { ui.post { if (!gone() && atHome && modal == null && starting == null) facts?.let { drawHome(it) } } }
+        sync.onState = { ui.post { syncSaid(it) } }
         Thread { store.repairFolderModes() }.start()   /* a save import once left savedata private */
         root = FrameLayout(this)
         val dm = resources.displayMetrics
@@ -144,8 +145,6 @@ class LauncherActivity : Activity() {
             val a = Art.keyArt(store, side)
             ui.post { if (!isDestroyed) backdrop.art = a }
         }, "launcher-art").start()
-        // A new install starts on what suits the device.
-        if (!store.settingsFile().exists()) applyPreset(PRESETS[recommendedPreset()])
         showHome()
         if (!busy) Thread({ Importer.cleanupInterruptedCopy(store.base) { busy } }, "launcher-import-cleanup").start()
         now = this
@@ -220,19 +219,23 @@ class LauncherActivity : Activity() {
     internal fun play(anyway: Boolean = false) {
         if (busy || starting != null) return   /* a second press of the same Play */
         if (flow != null) {   /* pressed again after Back, before the first try has wound down: start once it has */
-            showStarting("A Crack in Time", "Checking your game"); again = true
+            showStarting(store.game.name, "Checking your game"); again = true
             return
         }
         LaunchTrace.begin("tap")
         levels.stop()
         if (gameRunning()) { openGame(Intent(this, RecompActivity::class.java)); return }
         afterGame()
-        val view = showStarting("A Crack in Time", "Checking your game")
+        val view = showStarting(store.game.name, "Checking your game")
         val f = PlayFlow(object : PlayFlow.Steps {
             override fun oldGameGone() = waitForOldGame { ui.post { view.say("The last game is still saving") } }
             override fun status() = playStatus()
             override fun check() = GameCheck.cached(this@LauncherActivity, store.gameRoot(), store.eboot(), store.update())
-            override fun settleSync() = sync.settle(SYNC_WAIT_MS)
+            override fun settleSync(): SyncGate.State {
+                /* Looking for a new device is nothing to wait for. */
+                val said = sync.settle(if (SaveSync.enabled(store)) SYNC_WAIT_MS else 0)
+                return if (said == SyncGate.State.STUCK || SaveSync.enabled(store)) said else SyncGate.State.OFF
+            }
             override fun backUp() = store.backUpForPlay()
             override fun bringIn() = SaveSync.applyFetched(store)
             override fun writeEnv() {
@@ -324,7 +327,7 @@ class LauncherActivity : Activity() {
     private fun comeBack() {
         if (flow != null) return   /* Play is preparing and holds the sync; played() lets it go */
         val running = backFromGame()
-        if (!running && SaveSync.enabled(store)) sync.ahead()
+        if (!running) lookForDevices()
         if (running && looks++ < 15) ui.postDelayed(lookAgain, 1000)
         else if (!running && looks > 0) { looks = 0; if (atHome && !busy) showHome() }
     }
@@ -475,6 +478,7 @@ class LauncherActivity : Activity() {
                 try { contentResolver.openOutputStream(u)!!.use { store.exportSaves(it) }; "Saves exported." }
                 catch (e: Exception) { "Export failed: " + e.message }
             }
+            REQ_CLOUD, REQ_CLOUD_NEW -> changeCloudCopy(u)
             REQ_SAVE_IN -> withDocument("Saves", { showSaves() }) {
                 try { contentResolver.openInputStream(u)!!.use { store.importSaves(it) }; "Saves imported. Your previous saves were backed up first." }
                 catch (e: Exception) { "Import failed: " + e.message }
@@ -599,6 +603,7 @@ class LauncherActivity : Activity() {
         ui.removeCallbacks(updateLater)
         levels.stop()
         ui.removeCallbacks(lookAgain)
+        if (flow == null && !SaveSync.enabled(store)) sync.rest()
         val im = getSystemService(INPUT_SERVICE) as InputManager?
         padListener?.let { im?.unregisterInputDeviceListener(it) }
         padListener = null
@@ -636,12 +641,15 @@ class LauncherActivity : Activity() {
         /** Restart Game: the game process's pid; the game starts again once it has exited. */
         const val EXTRA_RELAUNCH_AFTER_PID = "relaunchAfterPid"
 
+        /** Another game was chosen: the next launcher makes these for it. */
+        internal fun forgetGame() { levelCheck = null; gate = null }
+
         /* One each for the process: a recreated launcher must not sync, or read the levels, beside the one before it. */
         private var levelCheck: LevelCheck? = null
         private fun levelCheck(c: Activity) = levelCheck ?: c.applicationContext.let { LevelCheck.of(it, Store(it)) }.also { levelCheck = it }
         private var gate: SyncGate? = null
-        private fun gate(c: Activity): SyncGate = gate ?: Store(c.applicationContext).let { s ->
-            SyncGate({ SaveSync.fetchNow(s) }, { SaveSync.hurryUp(it) }, { android.os.SystemClock.elapsedRealtime() }).also { gate = it }
+        @Synchronized internal fun gate(c: Context): SyncGate = gate ?: Store(c.applicationContext).let { s ->
+            SyncGate({ fetchAndSend(s) }, { SaveSync.hurryUp(it) }, { android.os.SystemClock.elapsedRealtime() }).also { gate = it }
         }
     }
 }
@@ -655,6 +663,7 @@ internal const val REQ_EBOOT = 7; internal const val REQ_ISO = 8; internal const
 internal const val REQ_MIGRATION = 10; internal const val REQ_GAME_UPDATE = 13
 internal const val REQ_NEW_GAME = 14; internal const val REQ_NEW_UPDATE = 15; internal const val REQ_GAME_FILE = 16
 private const val REQ_NOTIFY = 17
+internal const val REQ_CLOUD = 18; internal const val REQ_CLOUD_NEW = 19
 
 /* A copy into the app is running (static: it outlives a recreated launcher in
  * this process). Its screen has no way out but Stop: Start, Back and a

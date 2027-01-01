@@ -20,24 +20,28 @@
 //! guest space itself.
 
 use super::sys::{self, elog};
+#[cfg(feature = "game-acit")]
 use crate::hero_health::Guest;
 use std::fmt::Write;
 
 /// One version's addresses (from versions/BCUS98124-1.20-host-bindings.tsv for 1.20).
 // TODO(guest-addr): keep only the USA 1.00 set and resolve it once through crates/guest-addr
-// (versions/<TITLE>/retarget.toml) when that crate is on integration/round6; V120 and the
+// (versions/<TITLE>/retarget.toml) when that crate is on main; V120 and the
 // layout match below then go.
+#[cfg(feature = "game-acit")]
 struct Addrs {
     igpm: u32,
     moby: u32,
     jobmgr: [u32; 3],
 }
 
+#[cfg(feature = "game-acit")]
 const V100: Addrs = Addrs {
     igpm: 0x00D2_FAA4,
     moby: 0x00D2_F988,
     jobmgr: [0x00F3_CE00, 0x00F3_CE80, 0x00F3_CF00],
 };
+#[cfg(feature = "game-acit")]
 const V120: Addrs = Addrs {
     igpm: 0x00D2_F884,
     moby: 0x00D2_F770,
@@ -62,6 +66,7 @@ impl Mem {
     }
 }
 
+#[cfg(feature = "game-acit")]
 impl Guest for Mem {
     fn r32(&self, ea: u32) -> u32 {
         if !self.ok(ea, 4) {
@@ -71,6 +76,7 @@ impl Guest for Mem {
     }
 }
 
+#[cfg(feature = "game-acit")]
 fn line(out: &mut String, what: &str, m: &Mem, ea: u32) {
     let ea = ea & !127;
     if !m.ok(ea, 128) {
@@ -84,6 +90,7 @@ fn line(out: &mut String, what: &str, m: &Mem, ea: u32) {
 }
 
 /// The job queues' state as text (empty for an unknown game or before it is in memory).
+#[cfg(feature = "game-acit")]
 pub fn jobs_dump(m: &Mem) -> String {
     let mut out = String::new();
     let a = match guest_addr::Version::detect(|ea| m.r32(ea)) {
@@ -232,18 +239,13 @@ fn dump(flips: u32) {
     elog!("[stall] no guest flip for 5 s at flip {flips}: guest thread stacks follow");
     // SAFETY: the runtime walks its own thread table; the main context is the lift's.
     unsafe {
-        sys::ppu_threads_dump_stacks(
-            crate::acit::waits::g_acit_main_ctx
-                .load(std::sync::atomic::Ordering::Acquire)
-                .cast(),
-        );
+        sys::ppu_threads_dump_stacks(super::game::main_context().cast());
     }
     let m = Mem(super::guest_vm::base());
     if let Ok(list) = std::env::var("APH_STALL_PEEK") {
         sys::err(&peek_dump(&m, &list));
     }
-    sys::err(&jobs_dump(&m));
-    crate::collrec::acit_collrec_stats();
+    super::game::stalled(&m);
     // SAFETY: a log call with no arguments.
     unsafe { sys::aph_ring_dump() };
     sys::flush_all();
@@ -279,7 +281,7 @@ mod tests {
         assert_eq!(out.lines().count(), 8);
     }
 
-    #[cfg(all(unix, target_pointer_width = "64"))]
+    #[cfg(all(feature = "game-acit", unix, target_pointer_width = "64"))]
     #[test]
     fn guest_words_near_4gb_do_not_overflow() {
         // USA 1.00 by its signature ("hero_get_health"), an igPm block pointer of 0xFFFFFFF0
@@ -321,6 +323,7 @@ mod tests {
         assert!(out.contains("moby_prerender"), "{out}");
     }
 
+    #[cfg(feature = "game-acit")]
     #[test]
     fn unknown_game_dumps_nothing() {
         let (v, base) = mem(&[]);

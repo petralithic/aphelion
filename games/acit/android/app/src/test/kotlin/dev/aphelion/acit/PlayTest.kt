@@ -119,6 +119,15 @@ class PlayTest {
         g.release()
     }
 
+    @Test fun theCloudCopyAnswersForADeviceThatIsOff() {
+        val n = Net("cloud 1"); val g = gate(n)
+        assertEquals(SyncGate.State.CLOUD, g.settle(1000)); g.release()
+        assertEquals(null, PlayFlow.note(SyncGate.State.CLOUD, ""))
+        clock += 30_000; n.answer = "missed 0"
+        assertEquals(SyncGate.State.NO_CLOUD, g.settle(1000)); g.release()
+        assertTrue(PlayFlow.note(SyncGate.State.NO_CLOUD, "")!!.contains("cloud copy"))
+    }
+
     @Test fun anAnswerThatWasCutShortIsAskedForAgain() {
         val n = Net().apply { off = true }; val g = gate(n)
         assertEquals(SyncGate.State.SKIPPED, g.settle(50))
@@ -136,6 +145,27 @@ class PlayTest {
         g.alone { n.answer = "ok"; "paired" }
         assertEquals(SyncGate.State.SYNCED, g.settle(1000))
         g.release()
+    }
+
+    @Test fun withNothingPairedItLooksOnUntilTheLauncherIsLeft() {
+        val n = Net("off"); val g = gate(n)
+        g.ahead(); wait("answered") { g.state == SyncGate.State.OFF }
+        n.off = true
+        wait("looks again") { g.ahead(); n.asked.get() == 2 }
+        g.rest()
+        wait("let go") { !n.hurried }
+        assertEquals("x", g.alone { "x" })
+    }
+
+    @Test fun aDeviceWithSavesIsAskedAboutAndHoldsNothingUp() {
+        val n = Net("ask\tab12\tPC"); val g = gate(n)
+        assertEquals(SyncGate.State.ASKS, g.settle(1000))
+        assertEquals(Pair("ab12", "PC"), g.asks)
+        assertEquals(null, PlayFlow.note(SyncGate.State.ASKS, ""))
+        g.release()
+        n.answer = "ok"
+        g.anew(); wait("asked again") { g.state == SyncGate.State.SYNCED }
+        assertEquals(null, g.asks)
     }
 
     @Test fun aRunningPushEndsBeforeTheGameOpens() {

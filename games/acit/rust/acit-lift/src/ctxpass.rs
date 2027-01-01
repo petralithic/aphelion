@@ -16,7 +16,7 @@
 //! only (they define `PPU_LIFTED_TU`): in C++ clang treats `noescape` as part of the
 //! parameter's type, so every declaration of a function in one translation unit must agree,
 //! and the runtime and game files that define these functions include the same header
-//! (ppu_loader.cpp defines lv2_syscall). It doesn't change the mangled name. Game headers the
+//! (the Rust runtime defines lv2_syscall). It doesn't change the mangled name. Game headers the
 //! lift declares spell it out already (acit-lift MENU_KEYCAPS_DECL).
 //!
 //! **Unchecked loads.** With fastmem (the guest view at a fixed address, everything outside

@@ -35,6 +35,7 @@ use std::process::{Command, ExitCode};
 
 use acit_lift::Result;
 use acit_lift::package::{output, run, walk};
+use acit_lift::release::{PARTS, VERSION_FILES, wrong_version};
 use regex::Regex;
 
 const USAGE: &str = "usage: publish-release APHELION_COMMIT PERIHELION_COMMIT [--snapshot SCRIPT] \
@@ -481,17 +482,6 @@ fn release_body(notes: &str, repo: &str, tag: &str) -> Result<String> {
         .into_owned())
 }
 
-/// What a release has to have beside its checksums: every platform comes out together, with one
-/// version. (iPhone apps are made on the player's own Mac.)
-const PARTS: &[&str] = &[
-    "macos.zip",
-    "windows.zip",
-    "linux.tar.gz",
-    "android-generic.apk",
-    "android-snapdragon.apk",
-    "android-mali-armv9.apk",
-];
-
 /// The parts of version `v` that `files` doesn't have.
 fn missing(files: &[String], v: &str) -> Vec<String> {
     PARTS
@@ -504,20 +494,10 @@ fn missing(files: &[String], v: &str) -> Vec<String> {
 /// Where the source at `dir` names another version than `v`: the launchers and the Android app.
 fn other_versions(dir: &Path, v: &str) -> Result<Vec<String>> {
     let mut bad = Vec::new();
-    for (file, key) in [
-        ("crates/launcher/Cargo.toml", "version = "),
-        ("crates/launcher-gui/Cargo.toml", "version = "),
-        (
-            "games/acit/android/app/build.gradle.kts",
-            "val appVersionName = ",
-        ),
-    ] {
+    for (file, key) in VERSION_FILES {
         let p = dir.join(file);
         let text = fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()))?;
-        let has = text.lines().find_map(|l| l.strip_prefix(key));
-        if has != Some(format!("\"{v}\"").as_str()) {
-            bad.push(format!("{file} has {}", has.unwrap_or("no version")));
-        }
+        bad.extend(wrong_version(file, key, &text, v));
     }
     Ok(bad)
 }
@@ -714,11 +694,8 @@ mod tests {
             .collect();
         assert!(missing(&files, "1.0.4").is_empty());
         assert_eq!(missing(&files, "1.0.5").len(), PARTS.len());
-        files.retain(|f| !f.contains("generic"));
-        assert_eq!(
-            missing(&files, "1.0.4"),
-            ["Aphelion-1.0.4-android-generic.apk"]
-        );
+        files.retain(|f| !f.ends_with(".apk"));
+        assert_eq!(missing(&files, "1.0.4"), ["Aphelion-1.0.4-android.apk"]);
 
         // This tree's own three versions agree.
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");

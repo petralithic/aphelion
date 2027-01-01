@@ -10,8 +10,8 @@ plugins { id("com.android.application") }
 
 // android-build reads these three lines; keep each on one line.
 val defaultAppId = "dev.aphelion"
-val appVersionCode = 13004
-val appVersionName = "1.0.4"
+val appVersionCode = 22000
+val appVersionName = "1.1.0"
 
 android {
     namespace = "dev.aphelion.acit"
@@ -61,7 +61,8 @@ android {
 
     buildFeatures { resValues = true }
 
-    testOptions { unitTests { isIncludeAndroidResources = true } }
+    // Two test processes: most of the suite is Robolectric drawing screens, one class after another.
+    testOptions { unitTests { isIncludeAndroidResources = true; all { it.maxParallelForks = 2 } } }
 
     lint { abortOnError = false; checkReleaseBuilds = false }
 }

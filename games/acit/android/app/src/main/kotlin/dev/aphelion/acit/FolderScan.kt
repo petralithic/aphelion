@@ -107,8 +107,8 @@ internal object FolderScan {
         )
     }
 
-    /** What version the game copy is (PARAM.SFO's APP_VER), and whether that still needs the update. */
-    fun versionLine(appVer: String?, updateInstalled: Boolean): String? = when (appVer) {
+    /** What version the game copy is (PARAM.SFO's APP_VER), and whether that still needs the update. Null for a [game] without one. */
+    fun versionLine(appVer: String?, updateInstalled: Boolean, game: GamesTable.Game = GamesTable.GAMES.first()): String? = if (game.update == null) null else when (appVer) {
         null -> null
         "01.20" -> "Your game copy already has update 1.20 in it, so it doesn't need the update separately."
         "01.00" -> if (updateInstalled) "Your game copy is the disc's version 1.00, and update 1.20 is added, so that part is covered."
@@ -123,6 +123,9 @@ internal object FolderScan {
     /** What is left before the game plays, for a [playStatus]. */
     fun stillNeeded(status: String, way: Way): String = when {
         status == "ok" -> "Ready to play."
+        /* No update to get: the program is the disc's, added by hand. */
+        status == Store.EBOOT_MISSING_DISC -> "Still needed: EBOOT.elf, the disc's decrypted program. Put it in the folder and import it again."
+        status == Store.EBOOT_NOT_THE_DISCS -> "Still needed: the disc's decrypted EBOOT.elf. $status"
         Store.nextStep(status) == Store.NextStep.ADD_FILE -> "Still needed: your game file. $status"
         Store.nextStep(status) != Store.NextStep.NONE && way != Way.BY_HAND ->
             if (way == Way.COMING) "Update 1.20 is on its way."

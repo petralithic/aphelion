@@ -20,7 +20,7 @@
 
 use std::ffi::{CStr, c_char, c_int};
 use std::io::Write as _;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex, MutexGuard};
 
 /// Motion older than this when a camera asks for it is dropped: it was made before a pause
@@ -91,6 +91,24 @@ static TAKES: AtomicU64 = AtomicU64::new(0);
 #[must_use]
 pub fn camera_takes() -> u64 {
     TAKES.load(Ordering::Relaxed)
+}
+
+/// The game's own turn for the next camera update, in radians, positive to the right: f32 bits.
+static NUDGE: AtomicU32 = AtomicU32::new(0);
+/// When the player last turned a camera with the mouse or a finger, on the hooks' clock.
+static TURNED: AtomicU64 = AtomicU64::new(0);
+
+/// Turns the running camera by `yaw` radians (positive to the right) at its next update. The next
+/// call replaces a turn no camera took, so nothing builds up through a pause.
+pub fn nudge(yaw: f32) {
+    NUDGE.store(yaw.to_bits(), Ordering::Relaxed);
+}
+
+/// Whether the mouse or a finger turned a camera within `ns` of its last update.
+#[must_use]
+pub fn turned_within(ns: u64) -> bool {
+    let t = TURNED.load(Ordering::Relaxed);
+    t != 0 && TAKE_TIME.load(Ordering::SeqCst).saturating_sub(t) < ns
 }
 
 fn motion() -> MutexGuard<'static, Motion> {
@@ -253,15 +271,20 @@ pub unsafe extern "C" fn acit_camera_take(angles: *mut f64, now: u64) -> c_int {
         m.drop_stale(now);
         TAKE_TIME.store(now, Ordering::SeqCst);
         TAKES.fetch_add(1, Ordering::Relaxed);
-        if !m.captured {
-            return 0;
-        }
-        let xy = (m.camera_x, m.camera_y);
+        let xy = if m.captured {
+            (m.camera_x, m.camera_y)
+        } else {
+            (0, 0)
+        };
         m.camera_x = 0;
         m.camera_y = 0;
         xy
     };
-    *angles = [x as f64 / NANO, y as f64 / NANO];
+    if x != 0 || y != 0 {
+        TURNED.store(now, Ordering::Relaxed);
+    }
+    let own = f32::from_bits(NUDGE.swap(0, Ordering::Relaxed));
+    *angles = [x as f64 / NANO + f64::from(own), y as f64 / NANO];
     (angles[0] != 0.0 || angles[1] != 0.0) as c_int
 }
 
@@ -372,6 +395,19 @@ pub extern "C" fn acit_camera_follow_active(now: u64) -> c_int {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_nudge_turns_one_camera_update() {
+        let mut a = [9.0f64; 2];
+        nudge(0.5);
+        nudge(0.25);
+        // SAFETY: two doubles.
+        assert_eq!(unsafe { acit_camera_take(a.as_mut_ptr(), 1) }, 1);
+        assert_eq!(a, [0.25, 0.0], "the last one, with no mouse");
+        assert!(!turned_within(u64::MAX), "that wasn't the player");
+        // SAFETY: as above.
+        assert_eq!(unsafe { acit_camera_take(a.as_mut_ptr(), 2) }, 0);
+    }
 
     #[test]
     fn push_speed_curve() {

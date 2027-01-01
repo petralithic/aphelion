@@ -8,6 +8,7 @@
 //! particles' four sizes twice (r6, r7), and where the eight places (r8) and eight ways to face
 //! (r9) go. It only writes those and the random numbers' state.
 
+use crate::jobs::simd::map;
 use perihelion_runtime::spu::float::Fpu;
 use perihelion_runtime::spu::ls::Ls;
 
@@ -297,7 +298,7 @@ fn started(ls: &mut Ls, f: Fpu, g: &Given, shape: Shape, face: Face) -> Placed {
 /// `a` by `b`, twice four at a time.
 #[inline(always)]
 fn scaled<L: Lanes>(o: &mut L, a: [W; 2], b: [W; 2]) -> [L::V; 2] {
-    [0, 1].map(|n| o.fm(L::v(a[n]), L::v(b[n])))
+    map!([0, 1], |n| o.fm(L::v(a[n]), L::v(b[n])))
 }
 
 fn ball(ls: &mut Ls, f: Fpu, g: &Given, shape: Shape, face: Face) -> Placed {
@@ -330,7 +331,7 @@ fn ball_places<L: Lanes>(
     part: bool,
     face: Face,
 ) -> Eight {
-    let far = [0, 1].map(|n| {
+    let far = map!([0, 1], |n| {
         let (size, u) = (L::v(sizes[n]), L::v(u[n]));
         let size = if part { o.fm(size, u) } else { size };
         match face {
@@ -342,7 +343,7 @@ fn ball_places<L: Lanes>(
     // The skin's particles that face in have a size for each axis: the game takes the four
     // sizes for a vector there.
     let by_axis = !part && matches!(face, Face::In | Face::Either);
-    EIGHT.map(|i| {
+    map!(EIGHT, |i| {
         let far = if by_axis {
             far[i / 4]
         } else {
@@ -367,7 +368,7 @@ fn ball_across<L: Lanes>(o: &mut L, d: &Eight) -> Eight {
 /// The eight angles from the emitter's settings, in every lane, each `u` of the way round.
 #[inline(always)]
 fn angles<L: Lanes>(o: &mut L, first: L::V, round: L::V, u: [W; 2]) -> [L::V; 8] {
-    EIGHT.map(|i| {
+    map!(EIGHT, |i| {
         let angle = o.fma(round, loose_nth::<L>(L::v(u[0]), L::v(u[1]), i), first);
         o.fm(angle, L::dup(DEGREE))
     })
@@ -495,7 +496,7 @@ fn cube_places<L: Lanes>(o: &mut L, g: &Given, u: &Eight, shape: Shape, face: Fa
     let less = L::v([MINUS, MINUS, deep(MINUS), SIGN]);
     let x = L::v(X_AXIS);
     let up = unit(o, L::v(g.rows[2]), x);
-    let sizes = g.sizes.map(|s| {
+    let sizes = map!(g.sizes, |s| {
         let s = L::v(s);
         if face == Face::In {
             o.fm(s, L::dup(MINUS))
@@ -548,8 +549,10 @@ fn line_places<L: Lanes>(o: &mut L, g: &Given, u: [W; 2]) -> Placed {
     let far = scaled(o, g.sizes, u);
     let ways = u.map(|u| way::<L>(L::v(u)));
     (
-        EIGHT.map(|i| words::<L>(o.fm(up, nth::<L>(far[0], far[1], i)))),
-        EIGHT.map(|i| words::<L>(o.fm(up, nth::<L>(ways[0], ways[1], i)))),
+        map!(EIGHT, |i| words::<L>(o.fm(up, nth::<L>(far[0], far[1], i)))),
+        map!(EIGHT, |i| words::<L>(
+            o.fm(up, nth::<L>(ways[0], ways[1], i))
+        )),
     )
 }
 
@@ -596,13 +599,13 @@ fn cone_places<L: Lanes>(
     let x = L::v(X_AXIS);
     let along = unit(o, L::v(g.rows[0]), x);
     // The angles about the first two axes, four at a time.
-    let tilts = [0, 1].map(|n| {
+    let tilts = map!([0, 1], |n| {
         let round = o.fm(L::v(t.round[n]), L::dup(QUARTER));
         let (s, c) = sin_cos(o, round);
         let sign = L::v(t.bits.map(|b| b << [3, 11][n] & SIGN));
         let far = o.fma(L::v(t.tilt[n]), L::v(g.round), L::v(g.first));
         let far = o.fm(far, L::dup(DEGREE));
-        [s, c].map(|v| words::<L>(o.fm(far, L::xor(sign, v))))
+        map!([s, c], |v| words::<L>(o.fm(far, L::xor(sign, v))))
     });
     let sizes = part.map_or_else(|| g.sizes.map(L::v), |p| scaled(o, g.sizes, p));
     let bytes: [[u8; 4]; 4] = t.bits.map(u32::to_be_bytes);

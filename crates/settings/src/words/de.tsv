@@ -54,14 +54,19 @@ Small	Klein
 Detailed	Detailliert
 Graphics	Grafik
 Graphics preset	Grafikvorgabe
-Sets resolution, texture quality and distant textures together. Original looks as it did on the PS3.	Stellt Auflösung, Texturqualität und ferne Texturen zusammen ein. Original sieht aus wie auf der PS3.
+Sets resolution, textures, glow and distant detail. Minimum is for older phones. Original looks as it did on the PS3.	Stellt Auflösung, Texturen, Leuchten und ferne Details zusammen ein. Minimum ist für ältere Handys. Original sieht aus wie auf der PS3.
+Minimum	Minimum
 Low	Niedrig
 Medium	Mittel
 High	Hoch
 Ultra	Ultra
 Original	Original
-Battery saver	Akku-Sparmodus
-A steady 60 for less power and heat. It decides some of the settings below while it's on.	Konstante 60 bei weniger Verbrauch und Wärme. Bestimmt einige der Einstellungen unten, solange er an ist.
+Heat and battery	Wärme und Akku
+Stops at 60 (less when hot), 40 or 30. The last two also draw a simpler picture, from the next start.	Hält bei 60 (heiß weniger), 40 oder 30. Die letzten zwei zeichnen ab dem nächsten Start auch einfacher.
+Full speed	Volles Tempo
+Cool (60)	Kühl (60)
+Cooler (40)	Kühler (40)
+Coolest (30)	Am kühlsten (30)
 Resolution	Auflösung
 How sharp the game is drawn. 100% is the PS3's picture; more needs a faster graphics chip.	Wie scharf das Spiel gezeichnet wird. 100% ist das Bild der PS3; mehr braucht einen schnelleren Grafikchip.
 Upscaling	Hochskalierung
@@ -90,6 +95,11 @@ Finer (3x)	Feiner (3x)
 Finest (4x)	Am feinsten (4x)
 Glow around lights	Leuchten um Lichter
 The soft glow around bright things. Off is a little faster.	Der sanfte Schein um helle Dinge. Aus ist etwas schneller.
+Distant detail	Ferne Details
+Less skips far things too small to see and simplifies scenery there. Faster in big places.	Weniger lässt in der Ferne weg, was zu klein zum Auffallen ist, und zeichnet die Umgebung dort einfacher. An großen Orten viel leichter.
+Full	Alle
+Less	Weniger
+Least	Am wenigsten
 Sound	Ton
 Sound effect volume	Effektlautstärke
 Weapons, footsteps, the world around you and the menus.	Waffen, Schritte, die Welt um dich herum und die Menüs.
@@ -185,8 +195,7 @@ Boosts and drops on hoverboots too.	Auf den Hoverboots auch Schub und Fallen.
 Look around	Umsehen
 Choose a weapon	Waffe wählen
 Hold it for the weapon ring.	Halten für den Waffenring.
-Sprint	Sprinten
-Hold it to run faster.	Halten, um schneller zu laufen.
+Left stick click	Linker Stick: Klick
 Right stick click	Rechter Stick: Klick
 What the game does with R3.	Was das Spiel mit R3 macht.
 Circle button	Kreis-Taste
@@ -214,7 +223,7 @@ Weapon ring: one back	Waffenring: eins zurück
 Weapon ring: one on	Waffenring: eins weiter
 Weapon ring: page before	Waffenring: Seite zurück
 Weapon ring: next page	Waffenring: Seite vor
-Clicking the left stick.	Klick auf den linken Stick.
+What the game does with L3.	Was das Spiel mit L3 macht.
 Touch controls	Touch-Steuerung
 Automatic hides them while a controller is connected.	Automatisch blendet sie aus, solange ein Controller verbunden ist.
 Always	Immer
@@ -240,7 +249,9 @@ Hold it to fire, and slide the same thumb to aim.	Halte sie zum Feuern und ziele
 Hidden	Ausgeblendet
 Shown	Eingeblendet
 Left stick	Linker Stick
-Double-tap and hold it to sprint. On the hoverboots, push it all the way to boost.	Doppelt tippen und halten, um zu sprinten. Auf den Hoverboots gibt volles Drücken Schub.
+On the hoverboots, push it all the way to boost.	Auf den Hoverboots gibt volles Drücken Schub.
+Hoverboot steering help	Hoverboot-Lenkhilfe
+Boosting at a ramp or a pad, Ratchet leans toward it. Steer away and it lets go.	Mit Schub auf eine Rampe oder ein Feld zu lenkt Ratchet darauf ein. Lenk weg, und es lässt los.
 Right stick	Rechter Stick
 Hidden, dragging anywhere on the right still turns the camera.	Bei Ausgeblendet dreht Wischen auf der rechten Seite weiterhin die Kamera.
 D-pad	Steuerkreuz
@@ -275,17 +286,17 @@ Field of view	Sichtfeld
 How wide the camera sees. Wider shows more around Ratchet.	Wie weit die Kamera sieht. Weiter zeigt mehr rund um Ratchet.
 Camera distance	Kameraabstand
 How far behind Ratchet the camera stays.	Wie weit die Kamera hinter Ratchet bleibt.
-How much faster Ratchet runs while you hold the left stick in, or Left Shift.	Wie viel schneller Ratchet läuft, solange du den linken Stick oder die linke Umschalttaste gedrückt hältst.
-25% faster	25% schneller
-50% faster	50% schneller
-75% faster	75% schneller
-Twice as fast	Doppelt so schnell
 Long-range shots	Weitschüsse
 Bullets reach far enemies. Damage stays the same. Off is the game's own range.	Schüsse erreichen ferne Gegner. Der Schaden bleibt gleich. Aus ist die Reichweite des Spiels.
 Skip movies	Filme überspringen
 START pauses a movie. On, the pause also offers to skip it.	START pausiert einen Film. Bei Ein kannst du ihn in der Pause auch überspringen.
 Easier hoverboot trial	Leichtere Hoverboot-Prüfung
 On Molonoth: no time limit, and 10 flares to find instead of 23.	Auf Molonoth: kein Zeitlimit und 10 statt 23 Leuchtfackeln zu finden.
+Hoverboot camera turns by itself	Hoverboot-Kamera dreht von selbst
+On hoverboots, the camera swings round behind Ratchet. Turn it yourself and it waits a second.	Auf den Hoverboots schwenkt die Kamera hinter Ratchet. Drehst du sie selbst, wartet sie eine Sekunde.
+Hoverboots steer by the camera	Hoverboots lenken nach der Kamera
+Ratchet rides where you push the stick, also toward the camera. Off, a boost that way goes sideways.	Ratchet fährt dorthin, wohin du den Stick drückst, auch auf die Kamera zu. Aus: Ein Schub dorthin geht zur Seite.
+On touch screens	Auf Touchscreens
 With touch	Bei Touch
 Skip any cutscene	Alle Szenen überspringbar
 Also the ones the game doesn't let you skip.	Auch die, die du im Spiel nicht überspringen kannst.
@@ -328,16 +339,14 @@ Light	Schwach
 Strong	Stark
 Very strong	Sehr stark
 Aim	Zielen
-Hold the button to aim, or press it once to start and again to stop.	Taste zum Zielen halten oder einmal drücken zum Starten und erneut zum Beenden.
+Hold: aims while you hold the button. Toggle: press once to start and again to stop.	Halten: zielt, solange du die Taste hältst. Umschalten: einmal drücken startet, erneut drücken beendet.
 Hold	Halten
-Press	Drücken
+Toggle	Umschalten
 Look	Umsehen
-Hold the button to look around, or press it once to start and again to stop.	Taste zum Umsehen halten oder einmal drücken zum Starten und erneut zum Beenden.
-Hold the button to keep firing, or press it once to start and again to stop.	Taste für Dauerfeuer halten oder einmal drücken zum Starten und erneut zum Beenden.
+Hold: looks around while you hold the button. Toggle: press once to start and again to stop.	Halten: umsehen, solange du die Taste hältst. Umschalten: einmal drücken startet, erneut drücken beendet.
+Hold: fires while you hold the button. Toggle: press once to start and again to stop.	Halten: feuert, solange du die Taste hältst. Umschalten: einmal drücken startet, erneut drücken beendet.
 Wrench	Schraubenschlüssel
-Hold the button, or press it once to start and again to stop.	Taste halten oder einmal drücken zum Starten und erneut zum Beenden.
-Sprinting	Sprinten
-Hold the button to sprint, or press it once to start and again to stop.	Taste zum Sprinten halten oder einmal drücken zum Starten und erneut zum Beenden.
+Hold: works while you hold the button. Toggle: press once to start and again to stop.	Halten: wirkt, solange du die Taste hältst. Umschalten: einmal drücken startet, erneut drücken beendet.
 Saves	Spielstände
 Back up and sync	Sichern und abgleichen
 Keep your saves on your other devices too.	Nutze deine Spielstände auch auf deinen anderen Geräten.
@@ -440,7 +449,7 @@ Paddle 1	Paddle 1
 Paddle 2	Paddle 2
 Paddle 3	Paddle 3
 Paddle 4	Paddle 4
-Battery saver decides this while it's on.	Der Akku-Sparmodus bestimmt das, solange er an ist.
+Cooler or Coolest, under Heat and battery, decides this.	Kühler oder Am kühlsten, unter Wärme und Akku, bestimmt das.
 Reset page	Seite zurücksetzen
 Restart. {}	Neu starten. {}
 Start	Start
@@ -481,3 +490,9 @@ in the system display settings	in den Anzeigeeinstellungen des Systems
 Frame rate uneven?	Ungleichmäßige Bildrate?
 Even frame pacing, in Settings under Advanced, can even it out.	Gleichmäßige Bildfolge (Einstellungen > Erweitert) hilft.
 It can lower the frame rate when the GPU is busy.	Bei ausgelasteter GPU kann die Bildrate dadurch sinken.
+Auto save while you play	Beim Spielen automatisch speichern
+Besides the saves at checkpoints. Loading still starts at the last checkpoint.	Zusätzlich zum Speichern an Kontrollpunkten. Geladen wird weiter am letzten Kontrollpunkt.
+Only at checkpoints	Nur an Kontrollpunkten
+Every 3 minutes	Alle 3 Minuten
+Every 5 minutes	Alle 5 Minuten
+Every 10 minutes	Alle 10 Minuten

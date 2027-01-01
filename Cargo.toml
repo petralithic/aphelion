@@ -5,3 +5,16 @@ members = ["crates/*"]
 [workspace.package]
 license = "GPL-3.0-or-later"
 repository = "https://github.com/petralithic/aphelion"
+
+# Backtraces keep files and lines. All of the debug data made the engine's tests 4.0 GiB on disk instead of 2.9.
+[profile.dev]
+debug = "line-tables-only"
+
+# One piece, not 16: a job's small helpers, closures above all, stay calls when the compiler puts
+# them in another piece than the loop that uses them. The sea took 1.6 times as long that way.
+[profile.release.package.aphelion-engine]
+codegen-units = 1
+
+# The same for the runtime. Its own workspace says so too, but that counts only in builds of its own.
+[profile.release.package.perihelion-runtime]
+codegen-units = 1

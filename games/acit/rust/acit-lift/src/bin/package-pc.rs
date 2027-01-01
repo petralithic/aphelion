@@ -104,6 +104,35 @@ fn cargo(
     ))
 }
 
+/// `RUSTFLAGS` for an engine with these cargo arguments, as game/CMakeLists.txt sets them: the flags
+/// there are (a release's hide its paths) and the x86-64 level the engine's start-up check asks for.
+fn engine_flags(args: &[&str]) -> String {
+    let older = args.iter().any(|a| a.split(',').any(|f| f == "cpu-compat"));
+    let level = if older { "x86-64-v2" } else { "x86-64-v3" };
+    let flags = env::var("RUSTFLAGS").unwrap_or_default();
+    format!("{flags} -Ctarget-cpu={level}").trim().to_string()
+}
+
+/// The engine for Linux. Its target is named so the flags don't go to build scripts.
+fn linux_engine(repo: &Path, target_dir: &Path, features: &[&str]) -> Result<PathBuf> {
+    const T: &str = "x86_64-unknown-linux-gnu";
+    run(cargo_cmd(repo)
+        .args([
+            "build",
+            "--release",
+            "--locked",
+            "--quiet",
+            "--manifest-path",
+        ])
+        .arg(repo.join("Cargo.toml"))
+        .arg("--target-dir")
+        .arg(target_dir)
+        .args(["-p", "aphelion-engine", "--lib", "--target", T])
+        .args(features)
+        .env("RUSTFLAGS", engine_flags(features)))?;
+    Ok(target_dir.join(T).join("release/libaphelion_engine.a"))
+}
+
 /// The engine for Windows: Rust's x86_64-pc-windows-gnullvm, with zig's clang for the crates
 /// with C inside and the windows/ toolchain's linker shim, as game/CMakeLists.txt sets them.
 fn windows_engine(
@@ -111,7 +140,7 @@ fn windows_engine(
     repo: &Path,
     target_dir: &Path,
     scratch: &Path,
-    features: &str,
+    features: &[&str],
 ) -> Result<PathBuf> {
     const T: &str = "x86_64-pc-windows-gnullvm";
     // zig-windows.cmake as a script writes its wrappers into the current directory.
@@ -133,18 +162,12 @@ fn windows_engine(
         .arg(repo.join("Cargo.toml"))
         .arg("--target-dir")
         .arg(target_dir)
-        .args([
-            "-p",
-            "aphelion-engine",
-            "--lib",
-            "--features",
-            features,
-            "--target",
-            T,
-        ])
+        .args(["-p", "aphelion-engine", "--lib", "--target", T])
+        .args(features)
         .env(format!("CC_{env_t}"), w("zig-cc"))
         .env(format!("CXX_{env_t}"), w("zig-c++"))
         .env(format!("AR_{env_t}"), w("zig-ar"))
+        .env("RUSTFLAGS", engine_flags(features))
         .env("CRATE_CC_NO_DEFAULTS", "1")
         .env(format!("CFLAGS_{env_t}"), "-O2")
         .env(format!("CXXFLAGS_{env_t}"), "-O2")
@@ -333,30 +356,49 @@ fn package(
     }
     // The engine checks the processor before the game starts, so the build for older ones needs
     // an engine of its own (`aphelion build` picks by the computer's processor).
-    for (to, windows, linux) in [
-        ("lib", "game-entry,avx2", "touch-sdl,game-entry"),
+    // Each has a second one, without A Crack in Time's own part, for every other game.
+    for (to, windows, linux, acit) in [
+        (
+            "lib",
+            "game-entry,avx2,glslang",
+            "touch-sdl,game-entry,avx2,glslang",
+            true,
+        ),
+        (
+            "lib/games",
+            "game-entry,avx2,glslang",
+            "touch-sdl,game-entry,avx2,glslang",
+            false,
+        ),
         (
             "lib/compat",
-            "game-entry,cpu-compat",
-            "touch-sdl,game-entry,cpu-compat",
+            "game-entry,cpu-compat,glslang",
+            "touch-sdl,game-entry,cpu-compat,glslang",
+            true,
+        ),
+        (
+            "lib/compat/games",
+            "game-entry,cpu-compat,glslang",
+            "touch-sdl,game-entry,cpu-compat,glslang",
+            false,
         ),
     ] {
+        let mut args = vec![
+            "--features",
+            if pc == Pc::Windows { windows } else { linux },
+        ];
+        if !acit {
+            args.push("--no-default-features");
+        }
         let engine = match pc {
             Pc::Windows => windows_engine(
                 root,
                 &repo,
                 &target_dir,
                 &target_dir.join("zig-wrappers"),
-                windows,
+                &args,
             )?,
-            Pc::Linux => cargo(
-                pc,
-                &repo,
-                &repo.join("Cargo.toml"),
-                &target_dir,
-                &["-p", "aphelion-engine", "--lib", "--features", linux],
-            )?
-            .join("libaphelion_engine.a"),
+            Pc::Linux => linux_engine(&repo, &target_dir, &args)?,
         };
         copy(&engine, &kit.join(to).join("libaphelion_engine.a"))?;
     }

@@ -584,8 +584,42 @@ fn main() -> Result<(), String> {
     for f in ["events.bin", "frames.txt", "meta.txt"] {
         let link = to.join(f);
         if !link.exists() {
-            std::os::unix::fs::symlink(from.join(f), link).map_err(|e| format!("{f}: {e}"))?;
+            link_file(&from.join(f), &link).map_err(|e| format!("{f}: {e}"))?;
         }
     }
     Ok(())
+}
+
+/// `link` leads to the file `to`.
+#[cfg(unix)]
+fn link_file(to: &Path, link: &Path) -> std::io::Result<()> {
+    std::os::unix::fs::symlink(to, link)
+}
+
+/// `link` leads to the file `to`. Windows lets only developer mode or an administrator make a
+/// symbolic link; anyone can make a hard link on the same drive, and between drives it is a copy.
+#[cfg(windows)]
+fn link_file(to: &Path, link: &Path) -> std::io::Result<()> {
+    std::os::windows::fs::symlink_file(to, link)
+        .or_else(|_| std::fs::hard_link(to, link))
+        .or_else(|_| std::fs::copy(to, link).map(|_| ()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_linked_file_reads_as_the_one_it_leads_to() {
+        let d = std::env::temp_dir().join(format!("aph-light-bake-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("out")).unwrap();
+        std::fs::write(d.join("events.bin"), b"events").unwrap();
+        // As the tool names it: whole, which on Windows starts with \\?\.
+        let from = std::fs::canonicalize(&d).unwrap();
+        let link = d.join("out/events.bin");
+        link_file(&from.join("events.bin"), &link).unwrap();
+        assert_eq!(std::fs::read(&link).unwrap(), b"events");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
 }

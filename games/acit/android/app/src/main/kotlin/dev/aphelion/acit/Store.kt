@@ -23,8 +23,9 @@ import java.util.zip.ZipOutputStream
 import kotlin.math.max
 
 /**
- * Everything the launcher keeps, under the app's external files folder
- * (Android/data/<application-id>/files -- reachable over USB):
+ * Everything the launcher keeps for [game], under the app's external files folder
+ * (Android/data/<application-id>/files -- reachable over USB): A Crack in Time's in that folder
+ * itself, where players already have it, and any other game's in its GamesTable folder there:
  *
  *   PS3_GAME/              the imported game (your own copy; never bundled)
  *   settings/settings.txt  settings, NAME=value lines as on Windows; edit freely
@@ -37,11 +38,13 @@ import kotlin.math.max
  *   launch.env             written before each launch (enabled mods, game folder)
  *   debug/                 present = write log.txt
  */
-internal class Store(c: Context) {
-    val base: File = c.getExternalFilesDir(null) ?: c.filesDir
+internal class Store(c: Context, val game: GamesTable.Game = Games.chosen(c)) {
+    val base: File = under(c.getExternalFilesDir(null) ?: c.filesDir)
     /** App-internal storage: symbolic links work here (the update VFS), not in [base]. */
-    private val internal: File = c.filesDir
+    private val internal: File = under(c.filesDir)
     init { EbootFile.kept = File(c.filesDir, "eboot-check") }
+    private fun under(root: File) = if (game.folder.isEmpty()) root else File(root, game.folder)
+    private val titleId get() = game.titleIds.first()
 
     fun gameRoot(): File { val g = settings()["GAME"]; return if (!g.isNullOrEmpty()) File(g) else base }
     fun settingsFile() = File(base, "settings/settings.txt")
@@ -52,13 +55,14 @@ internal class Store(c: Context) {
     fun glyphs() = File(base, "assets/glyphs")
     fun privateEboot() = File(base, "program/EBOOT.elf")
     /** Update 1.20 as the PS3 installs it: PARAM.SFO and USRDIR. */
-    fun update() = File(hdd(), "game/BCUS98124")
+    fun update() = File(hdd(), "game/" + (game.update?.titleId ?: titleId))
     /** The game's VFS: the disc linked, PARAM.SFO from the update (GameFiles.updateVfs). */
     fun vfs() = File(internal, "vfs")
     /** Update 1.20's decrypted program: the one added with Add EBOOT.elf, else one kept in the
-     *  update's USRDIR. The disc's own EBOOT (1.00) is never used. */
+     *  update's USRDIR. The disc's own EBOOT (1.00) is never used. A game without an update has
+     *  only the one added. */
     fun eboot(): File {
-        if (privateEboot().isFile) return privateEboot()
+        if (game.update == null || privateEboot().isFile) return privateEboot()
         val u = File(update(), "USRDIR/EBOOT.elf")
         return if (u.exists()) u else File(update(), "USRDIR/EBOOT.ELF")
     }
@@ -79,7 +83,8 @@ internal class Store(c: Context) {
     @Throws(IOException::class)
     @Synchronized fun adoptMergedUpdate(): Boolean {
         val sfo = File(gameRoot(), "PS3_GAME/PARAM.SFO")
-        if (sfoField(sfo, "APP_VER") != "01.20" || titleId(sfo) != "BCUS98124") return false
+        val wanted = game.update ?: return false
+        if (sfoField(sfo, "APP_VER") != wanted.appVer || titleId(sfo) != wanted.titleId) return false
         val dest = update()
         val incoming = Importer.updateIncoming(dest)
         deleteTree(incoming)
@@ -99,7 +104,7 @@ internal class Store(c: Context) {
         val sfo = File(root, "PS3_GAME/PARAM.SFO")
         if (!sfo.exists()) return NO_GAME
         val id = titleId(sfo)
-        if (id != null && id != "BCUS98124") return "This is another disc ($id). Aphelion 1.0 plays the USA disc (BCUS98124)."
+        if (id != null && id !in game.titleIds) return "This is another disc ($id). Aphelion 1.0 plays the ${game.region} disc ($titleId)."
         if (!File(root, "PS3_GAME/USRDIR/packed").isDirectory) return "PS3_GAME/USRDIR/packed is missing."
         return "ok"
     }
@@ -107,15 +112,15 @@ internal class Store(c: Context) {
     fun gameStatus(): String {
         val data = gameDataStatus()
         if (data != "ok") return data
-        try { GameFiles.updateValidate(update().path) }
+        if (game.update != null) try { GameFiles.updateValidate(update().path) }
         catch (problem: IOException) {
             val adopted = try { adoptMergedUpdate() } catch (_: IOException) { false }
             if (!adopted) return updateMissing(problem.message)
         }
         val e = eboot()
-        if (!e.exists()) return EBOOT_MISSING
+        if (!e.exists()) return if (game.update == null) EBOOT_MISSING_DISC else EBOOT_MISSING
         try { EbootFile.validate(e) } catch (problem: IOException) { return ebootInvalid(problem.message) }
-        if (!EbootFile.isKnown(e)) return EBOOT_NOT_120
+        if (!EbootFile.isKnown(e, game)) return if (game.update == null) EBOOT_NOT_THE_DISCS else EBOOT_NOT_120
         return "ok"
     }
 
@@ -312,7 +317,7 @@ internal class Store(c: Context) {
     /* ---- saves -------------------------------------------------------------- */
 
     fun saveSlots(): List<File> =
-        saves().listFiles()?.sorted()?.filter { it.isDirectory && it.name.startsWith("BCUS98124") } ?: emptyList()
+        saves().listFiles()?.sorted()?.filter { it.isDirectory && it.name.startsWith(titleId) } ?: emptyList()
 
     /** Zips the whole savedata folder. */
     @Throws(IOException::class)
@@ -332,9 +337,9 @@ internal class Store(c: Context) {
             unzip(input, tmp, 512L shl 20, 10000)
             val src = File(tmp, "savedata").takeIf { it.isDirectory } ?: tmp
             val slots = src.listFiles().orEmpty().filter {
-                it.isDirectory && it.name.matches(Regex("BCUS98124[A-Za-z0-9_-]*")) && File(it, "GAME.SAV").isFile
+                it.isDirectory && it.name.matches(Regex(titleId + "[A-Za-z0-9_-]*")) && File(it, "GAME.SAV").isFile
             }
-            if (slots.isEmpty()) throw IOException("no valid A Crack in Time save (BCUS98124.../GAME.SAV) in that zip; nothing was changed")
+            if (slots.isEmpty()) throw IOException("no valid ${game.name} save ($titleId.../GAME.SAV) in that zip; nothing was changed")
             // A save copied off a PS3 is locked, and the game couldn't open it. Its own begin with IGSD.
             for (f in slots) {
                 val magic = ByteArray(4)
@@ -354,6 +359,7 @@ internal class Store(c: Context) {
                 throw IOException("could not install imported saves; original saves were kept")
             }
             shareWithGroup(saves())
+            SaveSync.cameBack(this, slots.map { it.name })
             deleteTree(old)
         } finally { deleteTree(tmp); deleteTree(stage) }
     }
@@ -486,10 +492,11 @@ internal class Store(c: Context) {
         val s = StringBuilder("# Written by the launcher before each launch; edits here are replaced.\n")
         // Android reads launch.env after user settings. First enabled mod wins, matching Windows; user settings are preserved.
         for ((key, value) in settings) s.append(key).append('=').append(value).append('\n')
-        // Battery saver's power preset wins over the player's own values (launch.env is read last).
-        if (userSettings["APH_BATTERY_SAVER"]?.trim() == "1")
-            for ((key, value) in SettingsTable.BATTERY_SAVER) s.append(key).append('=').append(value).append('\n')
+        // Battery saver's preset is the game's own (engine boot/start.rs): it holds after any kind of start.
         s.append("APH_MODS=").append(mods).append('\n')
+        // A log that is sent to be read says what the frame waited for: each thread's time on a core, and the GPU's.
+        if (SaveSync.sendsLogs(this)) for (k in listOf("APH_SCHED_STATS", "RSX_GPU_TIME"))
+            if (k !in userSettings) s.append(k).append("=1\n")
         s.append("APH_EBOOT=").append(eboot().absolutePath).append('\n')
         GameFiles.updateVfs(gameRoot().absolutePath, hdd().absolutePath, vfs().absolutePath)
         s.append("PS3_VFS_ROOT=").append(vfs().absolutePath).append('\n')
@@ -517,6 +524,9 @@ internal class Store(c: Context) {
         const val EBOOT_MISSING = "EBOOT.elf, the update's program, is missing."
         fun ebootInvalid(why: String?) = "EBOOT.elf: $why"
         const val EBOOT_NOT_120 = "This EBOOT.elf isn't update 1.20's program, the only one Aphelion plays."
+        /* The same two for a game without an update. */
+        const val EBOOT_MISSING_DISC = "EBOOT.elf, the disc's program, is missing."
+        const val EBOOT_NOT_THE_DISCS = "This EBOOT.elf isn't the disc's program, the only one Aphelion plays."
 
         /** The missing piece a [gameStatus] names: game data problems need a new import, so NONE. */
         fun nextStep(status: String): NextStep = when {

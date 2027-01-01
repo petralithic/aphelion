@@ -60,6 +60,22 @@ name = "package-pc"
 path = "src/bin/package-pc.rs"
 
 [[bin]]
+name = "release"
+path = "src/bin/release.rs"
+
+[[bin]]
+name = "play-release"
+path = "src/bin/play-release.rs"
+
+[[bin]]
+name = "publish-release"
+path = "src/bin/publish-release.rs"
+
+[[bin]]
+name = "release-artifacts"
+path = "src/bin/release-artifacts.rs"
+
+[[bin]]
 name = "pin-perihelion"
 path = "src/bin/pin-perihelion.rs"
 
@@ -71,13 +87,18 @@ lto = "thin"
 [dependencies]
 memchr = "2.8.3"
 object = { version = "0.41.1", default-features = false, features = ["read"] }
-perihelion-compiler = { git = "https://github.com/petralithic/perihelion", rev = "a44d6423ad2873ed9ede6daf8c86e96a0de2f3c9" }
+perihelion-compiler = { git = "https://github.com/petralithic/perihelion", rev = "5c779f2246e74d3f3c5655ee6e79ac636192f7bf" }
 regex = "1.13.2"
 serde_json = "1.0.154"
 # The Android game file (android-build --game-file).
 zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 sha1 = "0.11.0"
 sha2 = "0.11.1"
+serde = { version = "1.0.230", features = ["derive"] }
+toml = "1.2.3"
+
+[dev-dependencies]
+aphelion-games = { version = "0.1.0", path = "../../../../crates/games" }
 
 [[bin]]
 name = "lift-libsre"
@@ -98,6 +119,10 @@ path = "src/bin/name-pass.rs"
 [[bin]]
 name = "hot-funcs"
 path = "src/bin/hot-funcs.rs"
+
+[[bin]]
+name = "check-wide"
+path = "src/bin/check-wide.rs"
 
 [[bin]]
 name = "find-submodules"

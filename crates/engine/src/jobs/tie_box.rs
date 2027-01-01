@@ -13,13 +13,14 @@
 //! reads only r3 and the callee-saved registers after it, which it never touches. So the
 //! kernel leaves r3 as the lifted function does and the volatile registers as they were (the
 //! replay compares r0, r1, r3 and r80 to r127 at the end of every run, with local store and
-//! every PUT). The float ops run on one NEON block per box under the SPU float mode, again
+//! every PUT). The float ops run on one vector block per box under the SPU float mode, again
 //! op by op (each exact) when a result leaves the block's range, as the lifted fx blocks do;
 //! the statements are the lifted ones in order (only the register file is gone).
 
 #![allow(clippy::many_single_char_names, clippy::similar_names)]
 
-use super::spu_ops::{Regs, W, fcgt, gb, rotqbyi, selb, shlqbi, shlqbybi, shufb, splat};
+use super::simd;
+use super::spu_ops::{Regs, W, fcgt, gb, rotqbyi, selb, splat};
 #[cfg(target_arch = "aarch64")]
 use perihelion_runtime::spu::float;
 use perihelion_runtime::spu::float::Fpu;
@@ -150,6 +151,64 @@ impl Ops for Neon {
     }
 }
 
+/// Host ops on one [`Loose`] block: the SPU's results while it is in range, but for the sign of
+/// a zero, which nothing here sees (every compare in a box is between such results, or with 0).
+#[cfg(target_arch = "x86_64")]
+struct Host(super::spu_ops::Loose);
+
+#[cfg(target_arch = "x86_64")]
+impl Ops for Host {
+    type T = simd::V;
+    #[inline(always)]
+    fn load(&self, w: W) -> Self::T {
+        simd::v(w)
+    }
+    #[inline(always)]
+    fn store(&self, t: Self::T) -> W {
+        simd::w(t)
+    }
+    #[inline(always)]
+    fn zero(&self) -> Self::T {
+        simd::dup(0)
+    }
+    #[inline(always)]
+    fn fa(&mut self, a: Self::T, b: Self::T) -> Self::T {
+        self.0.fa(a, b)
+    }
+    #[inline(always)]
+    fn fs(&mut self, a: Self::T, b: Self::T) -> Self::T {
+        self.0.fs(a, b)
+    }
+    #[inline(always)]
+    fn fm(&mut self, a: Self::T, b: Self::T) -> Self::T {
+        self.0.fm(a, b)
+    }
+    #[inline(always)]
+    fn fma(&mut self, a: Self::T, b: Self::T, c: Self::T) -> Self::T {
+        self.0.fma(a, b, c)
+    }
+    #[inline(always)]
+    fn fcgt(&self, a: Self::T, b: Self::T) -> Self::T {
+        simd::fgt(a, b)
+    }
+    #[inline(always)]
+    fn selb(&self, a: Self::T, b: Self::T, c: Self::T) -> Self::T {
+        simd::sel(c, b, a)
+    }
+    #[inline(always)]
+    fn splat(&self, a: Self::T) -> Self::T {
+        simd::splat(a)
+    }
+    #[inline(always)]
+    fn rot4(&self, a: Self::T) -> Self::T {
+        simd::turn::<1>(a)
+    }
+    #[inline(always)]
+    fn rot8(&self, a: Self::T) -> Self::T {
+        simd::turn::<2>(a)
+    }
+}
+
 /// The group's two blocks of four planes (x, y, z and w rows, at r3 and r3 + 0x40) and the
 /// instance's matrix (three rows and the translation, at r4).
 struct Frame {
@@ -227,7 +286,7 @@ fn farthest<O: Ops>(o: &mut O, k: &[[O::T; 3]; 8], planes: &[[W; 4]; 2]) -> [O::
     acc
 }
 
-/// A box on one NEON block under the SPU float mode (`fast`), or op by op.
+/// A box on one vector block under the SPU float mode (`fast`), or op by op.
 #[inline(always)]
 fn exact(f: Fpu, fast: bool, c: &Frame, centre: W, ext: W) -> W {
     #[cfg(target_arch = "aarch64")]
@@ -238,7 +297,22 @@ fn exact(f: Fpu, fast: bool, c: &Frame, centre: W, ext: W) -> W {
             return x;
         }
     }
+    #[cfg(target_arch = "x86_64")]
+    if fast {
+        let mut h = Host(super::spu_ops::Loose::new());
+        let x = boxed(&mut h, c, centre, ext);
+        if h.0.in_range() {
+            return x;
+        }
+    }
     let _ = fast;
+    each_op(f, c, centre, ext)
+}
+
+/// A box op by op.
+#[cold]
+#[inline(never)]
+fn each_op(f: Fpu, c: &Frame, centre: W, ext: W) -> W {
     boxed(&mut { f }, c, centre, ext)
 }
 
@@ -249,8 +323,8 @@ fn pass(f: Fpu, fast: bool, c: &Frame, centre: W, ext: W) -> bool {
     gb(exact(f, fast, c, centre, ext))[0] == 15
 }
 
-/// Sub-parts beyond this run lifted (bits past 64 + 63 fall off the quadword anyway).
-pub(super) const MAX_PARTS: u32 = 256;
+/// With more sub-parts, which have no bits left, it runs lifted.
+pub(super) const MAX_PARTS: u32 = 64;
 
 /// The box test from its entry: r3 as the lifted function returns it, the rest of the
 /// registers untouched. False: not taken (too many sub-parts); the lifted function runs.
@@ -265,17 +339,20 @@ pub fn test(ls: &Ls, r: &mut Regs, f: Fpu) -> bool {
 
 /// The box test: the planes at `p3`, the matrix at `p4`, the whole instance's box (its centre and
 /// half extents, or none at 0) and the `n` sub-parts' at `list`. What the function leaves in r3.
-pub fn parts(ls: &Ls, f: Fpu, p3: u32, p4: u32, [p5, p6]: [u32; 2], list: u32, n: u32) -> W {
+pub fn parts(ls: &Ls, f: Fpu, p3: u32, p4: u32, whole: [u32; 2], list: u32, n: u32) -> W {
+    simd::wide!(tests(ls, f, p3, p4, whole, list, n))
+}
+
+/// [`parts`], for [`simd::wide!`].
+#[inline(always)]
+fn tests(ls: &Ls, f: Fpu, p3: u32, p4: u32, [p5, p6]: [u32; 2], list: u32, n: u32) -> W {
     let q = |a: u32| ls.q(a).0;
     let rows = |a: u32| std::array::from_fn(|i| q(a.wrapping_add(0x10 * i as u32)));
     let c = Frame {
         planes: [rows(p3), rows(p3.wrapping_add(0x40))],
         m: rows(p4),
     };
-    #[cfg(target_arch = "aarch64")]
-    let fast = float::host_truncates();
-    #[cfg(not(target_arch = "aarch64"))]
-    let fast = false;
+    let fast = simd::truncates();
     if p5 != 0 {
         if !pass(f, fast, &c, q(p5), q(p6)) {
             return [0; 4];
@@ -285,25 +362,14 @@ pub fn parts(ls: &Ls, f: Fpu, p3: u32, p4: u32, [p5, p6]: [u32; 2], list: u32, n
             return [0, 1, 0, 0];
         }
     }
-    // 0x548: the sub-parts, a bit each. What a part ors in at bit 64 + i depends only on
-    // whether it passed and the constant at 0x3690: rotqmbyi -4 and xswd of its mask, then the
-    // 64-bit 0 - r61 (bg against 0, shufb, sfx) and rotqbyi 8.
-    let r47 = q(0x3690);
-    let bit = |r61: W| {
-        let r62 = r61.map(|x| u32::from(x == 0));
-        let t = shufb(r62, r62, r47);
-        rotqbyi(std::array::from_fn(|k| (!r61[k]).wrapping_add(t[k] & 1)), 8)
-    };
-    let bits = [bit([0; 4]), bit([!0, !0, 0, 0])];
-    let mut r38 = [0u32; 4];
-    for i in 0..n {
+    // 0x548: the parts, a bit each in the first two words. The SPU code makes the bit from the test
+    // with a shuffle of its image's (0x3690).
+    let mut shown = 0u64;
+    for i in 0..n.min(64) {
         let at = list.wrapping_add(32 * i);
-        let r59 = bits[usize::from(pass(f, fast, &c, q(at.wrapping_add(0x10)), q(at)))];
-        let r58 = [i.wrapping_add(64); 4];
-        let r56 = shlqbi(shlqbybi(r59, r58), r58);
-        r38 = std::array::from_fn(|k| r38[k] | r56[k]);
+        shown |= u64::from(pass(f, fast, &c, q(at.wrapping_add(0x10)), q(at))) << i;
     }
-    r38
+    [(shown >> 32) as u32, shown as u32, 0, 0]
 }
 
 /// [`test`] with the calling thread's float mode, for the FFI layer.
@@ -311,15 +377,15 @@ pub fn run(ls: &mut Ls, r: &mut Regs) -> i32 {
     i32::from(test(ls, r, Fpu::current()))
 }
 
-#[cfg(all(test, target_arch = "aarch64"))]
+#[cfg(all(test, any(target_arch = "aarch64", target_arch = "x86_64")))]
 mod tests {
     use super::*;
     use crate::jobs::spu_ops::Rng;
 
-    /// A box on one NEON block, whenever the block stays in range, against every op exact.
+    /// A box on one vector block, whenever the block stays in range, against every op exact.
     #[test]
-    fn the_neon_boxes_are_the_exact_ones() {
-        crate::jobs::spu_ops::in_spu_float_mode(|| {
+    fn the_vector_boxes_are_the_exact_ones() {
+        simd::in_spu_mode(|| {
             let mut g = Rng(0x2545_F491_4F6C_DD1D);
             let (mut fast, mut pass) = (0, 0);
             for case in 0..40_000 {
@@ -333,8 +399,11 @@ mod tests {
                 };
                 let (a, b) = (g.q(10.0), g.q(5.0));
                 let want = boxed(&mut Fpu::exact(), &c, a, b);
+                #[cfg(target_arch = "aarch64")]
                 let mut n = Neon(float::neon::Block::new());
-                let got = boxed(&mut n, &c, a, b);
+                #[cfg(target_arch = "x86_64")]
+                let mut n = Host(crate::jobs::spu_ops::Loose::new());
+                let got = simd::wide!(boxed(&mut n, &c, a, b));
                 if n.0.in_range() {
                     fast += 1;
                     pass += usize::from(gb(got)[0] == 15);

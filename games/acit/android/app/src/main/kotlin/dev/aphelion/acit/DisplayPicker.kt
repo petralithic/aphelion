@@ -201,6 +201,22 @@ internal object DisplayPicker {
         return if (best.modeId == current.modeId) null else best
     }
 
+    /** The rate to fit the screen to for frame rate [cap] (the engine's numbers: -3 is Automatic); 0 for any. */
+    private fun rateToFit(cap: Int): Int = when (cap) { -3 -> 60; in 1..60 -> cap; else -> 0 }
+
+    /**
+     * The mode at [current]'s size that shows frame rate [cap] evenly: the fastest whose rate is a multiple of it
+     * (40 on a 165 Hz phone: 120 Hz). The fastest of all for a rate above 60, or when none fits.
+     */
+    fun pickFitting(modes: List<ModeInfo>, current: ModeInfo, cap: Int): ModeInfo {
+        val same = (modes + current).filter { it.width == current.width && it.height == current.height }
+        val fastest = same.maxBy { it.refreshRate }
+        val rate = rateToFit(cap)
+        /* Automatic also shows 45 evenly at 90 or 180 Hz */
+        if (rate == 0 || (cap == -3 && Math.round(fastest.refreshRate) % 45 == 0)) return fastest
+        return same.filter { Math.round(it.refreshRate) % rate == 0 }.maxByOrNull { it.refreshRate } ?: fastest
+    }
+
     /** Connected external (HDMI / USB-C presentation and non-private secondary) displays. */
     fun externalDisplays(dm: DisplayManager?): List<ExternalDisplay> {
         if (dm == null) return emptyList()

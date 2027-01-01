@@ -24,6 +24,7 @@ use perihelion_runtime::spu::float;
 use perihelion_runtime::spu::float::Fpu;
 use perihelion_runtime::spu::ls::{Ls, Mfc, cmd};
 
+use super::fields::{pieces, save};
 use super::{GUARD, stop, window_clear};
 
 /// Local store layout of the job image.
@@ -283,40 +284,50 @@ fn compute(
 }
 
 pub fn run(ls: &mut Ls, gpr: &mut [[u32; 4]; 128], mfc: &mut (impl Mfc + ?Sized), f: Fpu) {
-    let _run = crate::frame_trace::lane_run(2);
     let sp = gpr[1][0];
-    for k in 80..=100u32 {
-        ls.set_q(sp.wrapping_sub((k - 79) * 16), Q(gpr[k as usize]));
-    }
-    ls.set_q(sp.wrapping_add(0x10), Q(gpr[0]));
+    save(ls, gpr, 100);
     ls.set_q(sp.wrapping_sub(FRAME), Q(gpr[1]));
     let r1 = gpr[1].map(|w| w.wrapping_sub(FRAME));
     let fp = r1[0];
-    // Both gather lists, in a 128-aligned spot of the frame.
-    let lists = fp.wrapping_add(159) & !127;
-    let descs_ea = gpr[3][0];
-    let n_desc = gpr[4][0];
-
-    // The descriptors (the helper at 0xA58, with its own frame), rounded up to 128 bytes,
-    // in 16 KiB pieces after one guard check over the whole transfer (0xA28).
-    let size = (n_desc << 5).wrapping_add(127) & !127;
+    // The frame of the helper at 0xA58.
     ls.set_q(fp.wrapping_sub(0x10), Q(gpr[80]));
     ls.set_q(fp.wrapping_sub(0x20), Q::ZERO);
     ls.set_q(fp.wrapping_sub(0x40), Q(gpr[83]));
     ls.set_q(fp.wrapping_sub(0x30), Q::splat(DESCS));
     ls.set_q(fp.wrapping_add(0x10), Q([0x218, 0, 0, 0]));
     ls.set_q(fp.wrapping_sub(0x60), Q(r1));
+    let r3 = work(ls, mfc, f, sp, [gpr[3][0], gpr[4][0]]);
+
+    gpr[0] = ls.q(fp.wrapping_add(0x2C0)).0;
+    gpr[1] = r1.map(|w| w.wrapping_add(FRAME));
+    for k in 80..=100u32 {
+        gpr[k as usize] = ls.q(sp.wrapping_sub((k - 79) * 16)).0;
+    }
+    // The last tag-status read (the mask it waited on, since the wait is "all").
+    gpr[2] = [15, 0, 0, 0];
+    gpr[3] = r3;
+}
+
+/// The job on the `n_desc` descriptors at `descs_ea`. It needs nothing in local store, and works
+/// below `sp`. What it returns is what its last PUT leaves in r3.
+pub fn work(
+    ls: &mut Ls,
+    mfc: &mut (impl Mfc + ?Sized),
+    f: Fpu,
+    sp: u32,
+    [descs_ea, n_desc]: [u32; 2],
+) -> [u32; 4] {
+    let _run = crate::frame_trace::lane_run(2);
+    let fp = sp.wrapping_sub(FRAME);
+    // Both gather lists, in a 128-aligned spot of the frame.
+    let lists = fp.wrapping_add(159) & !127;
+    // The descriptors, rounded up to 128 bytes, in 16 KiB pieces after one guard check over the
+    // whole transfer (0xA28).
+    let size = (n_desc << 5).wrapping_add(127) & !127;
     if !window_clear(ls, GUARD, descs_ea, size) {
         stop();
     }
-    let (mut left, mut lsa, mut ea) = (size, DESCS, descs_ea);
-    while left != 0 {
-        let piece = left.min(PIECE);
-        mfc.dma(ls, lsa, ea, piece, 0, cmd::GET);
-        left -= piece;
-        lsa = lsa.wrapping_add(piece);
-        ea = ea.wrapping_add(piece);
-    }
+    pieces(ls, mfc, [DESCS, descs_ea, size], 0, cmd::GET);
     // The tag table: input buffers on tags 0 and 1, output buffers on 2 and 3.
     let t = ls.q(fp.wrapping_add(0x100)).0;
     ls.set_q(fp.wrapping_add(0x100), Q([0, 1, t[2], t[3]]));
@@ -346,66 +357,14 @@ pub fn run(ls: &mut Ls, gpr: &mut [[u32; 4]; 128], mfc: &mut (impl Mfc + ?Sized)
         }
     }
     mfc.wait_all(15);
-
-    gpr[0] = ls.q(fp.wrapping_add(0x2C0)).0;
-    gpr[1] = r1.map(|w| w.wrapping_add(FRAME));
-    for k in 80..=100u32 {
-        gpr[k as usize] = ls.q(sp.wrapping_sub((k - 79) * 16)).0;
-    }
-    // The last tag-status read (the mask it waited on, since the wait is "all").
-    gpr[2] = [15, 0, 0, 0];
-    gpr[3] = r3;
+    r3
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use perihelion_runtime::spu::ls::LS_SIZE;
-
-    /// Main memory, with the runtime's list rule (each element on a new quadword).
-    struct Mem(Vec<u8>);
-
-    impl Mfc for Mem {
-        fn dma(&mut self, ls: &Ls, lsa: u32, eal: u32, size: u32, _tag: u32, c: u32) {
-            let p = ls.as_ptr() as *mut u8;
-            let xfer = |m: &mut Mem, lsa: u32, ea: u32, n: u32, put: bool| {
-                for i in 0..n {
-                    let at = ((lsa + i) as usize) & (LS_SIZE - 1);
-                    // SAFETY: inside the test's local store.
-                    unsafe {
-                        if put {
-                            m.0[(ea + i) as usize] = *p.add(at);
-                        } else {
-                            *p.add(at) = m.0[(ea + i) as usize];
-                        }
-                    }
-                }
-            };
-            let put = c & 0x40 == 0;
-            if c & 4 == 0 {
-                xfer(self, lsa, eal, size, put);
-                return;
-            }
-            let mut to = lsa;
-            for e in (0..size).step_by(8) {
-                let n = ls.w(eal + e) & 0x7FFF;
-                let ea = ls.w(eal + e + 4);
-                if n != 0 {
-                    xfer(self, (to & !15) | (ea & 15), ea, n, put);
-                    to = (to & !15) + ((n + 15) & !15);
-                }
-            }
-        }
-        fn wait_all(&mut self, _mask: u32) {}
-    }
-
-    fn put_w(m: &mut [u8], a: usize, v: u32) {
-        m[a..a + 4].copy_from_slice(&v.to_be_bytes());
-    }
-
-    fn get_f(m: &[u8], a: usize) -> f32 {
-        f32::from_be_bytes(m[a..a + 4].try_into().unwrap())
-    }
+    use crate::jobs::test_mem::Mem;
+    use crate::replay::zeroed_ls;
 
     /// Small integers, so every product and sum is exact and plain f32 is the reference.
     fn val(k: usize) -> f32 {
@@ -445,13 +404,10 @@ mod tests {
                 0,
                 0,
             ];
-            for (w, v) in words.iter().enumerate() {
-                put_w(&mut mem.0, descs + 32 * d + 4 * w, *v);
-            }
+            mem.set((descs + 32 * d) as u32, &words);
             plan.push((m, a, b, out, n, s));
         }
-        let mut store: Box<[u8; LS_SIZE]> =
-            vec![0u8; LS_SIZE].into_boxed_slice().try_into().unwrap();
+        let mut store = zeroed_ls();
         let mut ls = Ls::new(&mut store);
         let mut gpr = [[0u32; 4]; 128];
         gpr[1] = [0x3_F000; 4];
@@ -461,10 +417,22 @@ mod tests {
             *r = [k as u32; 4];
         }
         let before = gpr;
+        let mut found = Mem(mem.0.clone());
         run(&mut ls, &mut gpr, &mut mem, Fpu::exact());
+        // The same in a store full of something else, which it doesn't read.
+        let mut store = zeroed_ls();
+        store.fill(0xA5);
+        let mut noise = Ls::new(&mut store);
+        for i in 0..2 {
+            noise.set_w(GUARD + 8 * i, 0x7FFF_FFFF);
+            noise.set_w(GUARD + 8 * i + 4, 0);
+        }
+        let args = [descs as u32, 3];
+        work(&mut noise, &mut found, Fpu::exact(), 0x3_F000, args);
+        assert!(found.0 == mem.0);
 
         for &(m, a, b, out, n, s) in &plan {
-            let f = |base: usize, k: usize| get_f(&mem.0, base + 4 * k);
+            let f = |base: usize, k: usize| mem.f((base + 4 * k) as u32);
             for j in 0..n {
                 let (a, b) = (a + 64 * j, b + 64 * j);
                 for i in 0..4 {
@@ -473,7 +441,7 @@ mod tests {
                         .collect();
                     for r in 0..3 {
                         let want: f32 = (0..3).map(|k| c[k] * s * f(m, 4 * k + r)).sum();
-                        let got = get_f(&mem.0, out + 48 * j + 16 * r + 4 * i);
+                        let got = f(out + 48 * j, 4 * r + i);
                         assert_eq!(got, want, "matrix {j} row {r} lane {i}");
                     }
                 }
@@ -489,9 +457,8 @@ mod tests {
     #[test]
     fn an_oversized_gather_stops_the_spu() {
         let mut mem = Mem(vec![0; 0x1_0000]);
-        put_w(&mut mem.0, 0x1000 + 20, 450); // n = 450: 48 + 2 x 28,800 bytes > 0xE100
-        let mut store: Box<[u8; LS_SIZE]> =
-            vec![0u8; LS_SIZE].into_boxed_slice().try_into().unwrap();
+        mem.set(0x1000 + 20, &[450]); // n = 450: 48 + 2 x 28,800 bytes > 0xE100
+        let mut store = zeroed_ls();
         let mut ls = Ls::new(&mut store);
         let mut gpr = [[0u32; 4]; 128];
         gpr[1] = [0x3_F000; 4];
@@ -534,8 +501,7 @@ mod tests {
             };
             sign | (exp << 23) | if (r >> 60) == 0 { 0 } else { frac }
         };
-        let mut store: Box<[u8; LS_SIZE]> =
-            vec![0u8; LS_SIZE].into_boxed_slice().try_into().unwrap();
+        let mut store = zeroed_ls();
         let mut ls = Ls::new(&mut store);
         let (mut fast, mut total) = (0, 0);
         for round in 0..20_000 {
@@ -581,8 +547,7 @@ mod tests {
         unsafe {
             core::arch::asm!("msr fpcr, {}", in(reg) perihelion_runtime::spu::float::FPCR_RZ_FZ)
         };
-        let mut store: Box<[u8; LS_SIZE]> =
-            vec![0u8; LS_SIZE].into_boxed_slice().try_into().unwrap();
+        let mut store = zeroed_ls();
         let mut ls = Ls::new(&mut store);
         for k in 0..(0xE100 / 4) {
             let v = (val(k as usize) * 0.37 + 0.01).to_bits();

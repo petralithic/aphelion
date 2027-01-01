@@ -15,6 +15,8 @@
 use perihelion_runtime::spu::Q;
 use perihelion_runtime::spu::ls::{LS_SIZE, Ls, Mfc, cmd};
 
+use super::fields::{pieces, save};
+
 const DESCS: u32 = 0xD80;
 const INDEX: u32 = 0x1_8E00;
 const LIST_A: u32 = 0x1_9600;
@@ -74,36 +76,33 @@ fn copy48(ls: &mut Ls, from: u32, to: u32) {
 }
 
 pub fn run(ls: &mut Ls, gpr: &mut [[u32; 4]; 128], mfc: &mut (impl Mfc + ?Sized)) {
-    let _run = crate::frame_trace::lane_run(3);
+    save(ls, gpr, 97);
     let r1 = gpr[1][0];
-    for k in 80..=97u32 {
-        ls.set_q(r1.wrapping_sub((k - 79) * 16), Q(gpr[k as usize]));
-    }
-    ls.set_q(r1.wrapping_add(0x10), Q(gpr[0]));
     ls.set_q(r1.wrapping_sub(0x140), Q(gpr[1]));
     let frame = r1.wrapping_sub(0x140);
     let frame_q = Q(gpr[1].map(|w| w.wrapping_sub(0x140)));
 
-    let descs_ea = gpr[3][0];
-    let n_desc = gpr[4][0];
-
-    // The descriptors, in 16 KiB pieces (the helper at 0xB10, with its own frame).
+    // The frame of the helper at 0xB10.
     ls.set_q(frame.wrapping_sub(0x10), Q(gpr[80]));
     ls.set_q(frame.wrapping_sub(0x20), Q(gpr[81]));
     ls.set_q(frame.wrapping_sub(0x40), Q::splat(1));
     ls.set_q(frame.wrapping_sub(0x30), Q::splat(2));
     ls.set_q(frame.wrapping_add(0x10), Q([0x218, 0, 0, 0]));
     ls.set_q(frame.wrapping_sub(0x60), frame_q);
-    let (mut left, mut lsa, mut ea) = (n_desc.wrapping_shl(4), DESCS, descs_ea);
-    while left != 0 {
-        let piece = left.min(16384);
-        mfc.dma(ls, lsa, ea, piece, 0, cmd::GET);
-        left -= piece;
-        lsa = lsa.wrapping_add(piece);
-        ea = ea.wrapping_add(piece);
-    }
+    work(ls, mfc, [gpr[3][0], gpr[4][0]]);
+    // The lifted code leaves the last two tag-status reads in r3 and r2 (the
+    // masks it waited on, since both waits are "all"), so the caller sees them.
+    gpr[3] = [12, 0, 0, 0];
+    gpr[2] = [14, 0, 0, 0];
+}
+
+/// The job on the `n_desc` descriptors at `descs_ea`. It needs nothing in local store.
+pub fn work(ls: &mut Ls, mfc: &mut (impl Mfc + ?Sized), [descs_ea, n_desc]: [u32; 2]) {
+    let _run = crate::frame_trace::lane_run(3);
+    let size = n_desc.wrapping_shl(4);
+    pieces(ls, mfc, [DESCS, descs_ea, size], 0, cmd::GET);
     mfc.wait_all(1);
-    let end = DESCS.wrapping_add(n_desc.wrapping_shl(4));
+    let end = DESCS.wrapping_add(size);
     ls.set_q(end.wrapping_add(0x10), Q::ZERO);
     ls.set_q(end.wrapping_add(0x20), Q::ZERO);
     ls.set_q(end, Q::ZERO);
@@ -209,49 +208,13 @@ pub fn run(ls: &mut Ls, gpr: &mut [[u32; 4]; 128], mfc: &mut (impl Mfc + ?Sized)
         }
     }
     mfc.wait_all(14);
-    // The lifted code leaves the last two tag-status reads in r3 and r2 (the
-    // masks it waited on, since both waits are "all"), so the caller sees them.
-    gpr[3] = [12, 0, 0, 0];
-    gpr[2] = [14, 0, 0, 0];
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use perihelion_runtime::spu::ls::LS_SIZE;
-
-    struct Mem(Vec<u8>);
-
-    impl Mfc for Mem {
-        fn dma(&mut self, ls: &Ls, lsa: u32, eal: u32, size: u32, _tag: u32, c: u32) {
-            let p = ls.as_ptr() as *mut u8;
-            let copy_in = |m: &Mem, lsa: u32, ea: u32, n: u32| {
-                for i in 0..n {
-                    // SAFETY: inside the test's local store.
-                    unsafe {
-                        *p.add(((lsa + i) as usize) & (LS_SIZE - 1)) = m.0[(ea + i) as usize]
-                    };
-                }
-            };
-            match c {
-                cmd::GET => copy_in(self, lsa, eal, size),
-                cmd::GETL => {
-                    let mut to = lsa;
-                    for e in (0..size).step_by(8) {
-                        let n = ls.w(eal + e) & 0x7FFF;
-                        copy_in(self, to, ls.w(eal + e + 4), n);
-                        to += n;
-                    }
-                }
-                cmd::PUT => {
-                    let b = ls.bytes_at(lsa, size as usize);
-                    self.0[eal as usize..(eal + size) as usize].copy_from_slice(&b);
-                }
-                _ => panic!("command {c:X}"),
-            }
-        }
-        fn wait_all(&mut self, _mask: u32) {}
-    }
+    use crate::jobs::test_mem::Mem;
+    use crate::replay::zeroed_ls;
 
     #[test]
     fn blocks_for_three_descriptors() {
@@ -268,19 +231,10 @@ mod tests {
             for (k, &v) in l.iter().enumerate() {
                 mem.0[il + 2 * k..il + 2 * k + 2].copy_from_slice(&v.to_be_bytes());
             }
-            let words = [
-                l.len() as u32,
-                il as u32,
-                recs as u32,
-                (out + 0x1000 * d) as u32,
-            ];
-            for (w, v) in words.iter().enumerate() {
-                let a = descs + 16 * d + 4 * w;
-                mem.0[a..a + 4].copy_from_slice(&v.to_be_bytes());
-            }
+            let words = [l.len(), il, recs, out + 0x1000 * d].map(|w| w as u32);
+            mem.set((descs + 16 * d) as u32, &words);
         }
-        let mut store: Box<[u8; LS_SIZE]> =
-            vec![0u8; LS_SIZE].into_boxed_slice().try_into().unwrap();
+        let mut store = zeroed_ls();
         let mut ls = Ls::new(&mut store);
         let mut gpr = [[0u32; 4]; 128];
         gpr[1] = [0x3_F000; 4];
@@ -288,13 +242,12 @@ mod tests {
         gpr[4] = [3; 4];
         run(&mut ls, &mut gpr, &mut mem);
 
-        let w = |a: usize| u32::from_be_bytes(mem.0[a..a + 4].try_into().unwrap());
         for (d, l) in lists.iter().enumerate() {
             let o = out + 0x1000 * d;
             for (j, &r) in l.iter().enumerate() {
                 let b = o + 56 * j;
-                assert_eq!(w(b), HEADER, "descriptor {d} record {j}");
-                assert_eq!(w(b + 4), 32 + 3 * j as u32);
+                assert_eq!(mem.w(b as u32), HEADER, "descriptor {d} record {j}");
+                assert_eq!(mem.w(b as u32 + 4), 32 + 3 * j as u32);
                 let want: Vec<u8> = (0..48).map(|x| (r as usize * 48 + x) as u8).collect();
                 assert_eq!(&mem.0[b + 8..b + 56], &want[..]);
             }

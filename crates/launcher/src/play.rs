@@ -416,6 +416,10 @@ pub fn main(args: &[OsString]) -> io::Result<()> {
         return Ok(());
     };
     let home = Home::load()?;
+    // Pairing needs only the profile's sync home, never the game or its data.
+    if let Some(ticket) = &o.pair {
+        return pair(&home.profile(&o.profile), ticket.as_deref());
+    }
     let g = &home.game_data;
     let binary = match o.build {
         Build::Release if !cfg!(target_os = "macos") => {
@@ -463,9 +467,6 @@ pub fn main(args: &[OsString]) -> io::Result<()> {
     }
     let root = home.profile(&o.profile);
     let savedata = root.join("hdd0/home/00000001/savedata");
-    if let Some(ticket) = &o.pair {
-        return pair(&root, ticket.as_deref());
-    }
     let build_name = describe(&home, &o, &binary);
     println!(
         "Aphelion: A Crack in Time, profile {}, {build_name}",
@@ -641,7 +642,6 @@ pub fn main(args: &[OsString]) -> io::Result<()> {
         .env("APH_SKIP_PRESS_START", "1")
         .env("APH_STALL_PROBE", "0")
         .env("PS3RECOMP_VK_WINDOW", "1")
-        .env("PS3RECOMP_VK_GUEST_PROGRAMS", "1")
         // The profile's texture pack (crates/engine texpack.rs), used in the Remastered look,
         // else the data home's shared one (`packs/texture-pack`).
         .env(
@@ -674,6 +674,7 @@ pub fn main(args: &[OsString]) -> io::Result<()> {
         cmd.env("APH_SAVESYNC_SAVEDATA", &savedata)
             .env("APH_SAVESYNC_BACKUPS", root.join("save-backups"));
         for key in [
+            "APH_SAVESYNC_AUTO",
             "APH_SAVESYNC_HOME",
             "APH_SAVESYNC_DEVICE",
             "APH_SAVESYNC_RELAYS",
@@ -699,10 +700,7 @@ pub fn main(args: &[OsString]) -> io::Result<()> {
     if let Some(mode) = o.compile_shaders {
         cmd.env("APH_COMPILE_SHADERS", mode);
     }
-    // Battery saver's power preset over the player's own values (crates/settings).
-    if aphelion_settings::battery_saver_on(setting(&saved, "APH_BATTERY_SAVER").as_deref()) {
-        cmd.envs(aphelion_settings::BATTERY_SAVER.iter().copied());
-    }
+
     // Desktop pointer response for a trackpad; --raw-mouse for unaccelerated mouse input.
     cmd.env(
         "SDL_MOUSE_RELATIVE_SYSTEM_SCALE",

@@ -148,7 +148,14 @@ pub fn main(args: &[OsString]) -> io::Result<()> {
                     "this zip holds update 1.20; on the desktop the update goes in the game data's update/ folder with its decrypted EBOOT.ELF",
                 ));
             }
-            zip::stage(&mut archive, &base, &options, &mut progress).map_err(error)
+            zip::stage(
+                &mut archive,
+                &aphelion_games::ACIT,
+                &base,
+                &options,
+                &mut progress,
+            )
+            .map_err(error)
         } else {
             let mut image = IsoImage::open(File::open(&source)?).map_err(error)?;
             if let Some(key) = &dkey {
@@ -156,7 +163,14 @@ pub fn main(args: &[OsString]) -> io::Result<()> {
                     .set_disc_key(&fs::read_to_string(key)?)
                     .map_err(error)?;
             }
-            game_import::stage(&image, &base, &options, &mut progress).map_err(error)
+            game_import::stage(
+                &image,
+                &aphelion_games::ACIT,
+                &base,
+                &options,
+                &mut progress,
+            )
+            .map_err(error)
         }
     })();
     // SAFETY: restores the dispositions saved above.

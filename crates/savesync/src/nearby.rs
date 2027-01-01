@@ -156,10 +156,8 @@ impl Shared {
 
     /// Keeps `id` as a paired device. No addresses: this endpoint's ports go when it closes, and
     /// a sync finds the device by its id.
-    fn keep(&self, id: [u8; 32]) -> io::Result<()> {
-        let mut peers = self.home.peers();
-        peers.entry(id).or_default();
-        self.home.save_peers(&peers)
+    fn keep(&self, id: [u8; 32], name: &str) -> io::Result<()> {
+        crate::around::keep(&self.home, id, name)
     }
 }
 
@@ -168,6 +166,8 @@ pub struct Nearby {
     rt: Option<tokio::runtime::Runtime>,
     endpoint: Endpoint,
     shared: Arc<Shared>,
+    /// No other program opens the sync home meanwhile.
+    _turn: crate::peers::Turn,
 }
 
 impl Nearby {
@@ -185,6 +185,7 @@ impl Nearby {
 
     /// The endpoint alone, without announcing it. It says `name` as it is.
     fn open(dir: &Path, name: &str) -> io::Result<Self> {
+        let turn = crate::peers::Turn::take(dir)?;
         let home = Home::new(dir);
         let key = SecretKey::from_bytes(&home.key()?);
         let rt = tokio::runtime::Builder::new_multi_thread()
@@ -219,6 +220,7 @@ impl Nearby {
             rt: Some(rt),
             endpoint,
             shared,
+            _turn: turn,
         })
     }
 
@@ -367,7 +369,7 @@ const fn unseen(c: char) -> bool {
 }
 
 /// Another device's name as it may be shown: never empty.
-fn shown_name(name: &str) -> String {
+pub(crate) fn shown_name(name: &str) -> String {
     let name = clean(name);
     if name.is_empty() {
         "A device with no name".to_owned()
@@ -378,7 +380,7 @@ fn shown_name(name: &str) -> String {
 
 /// A name as it may be shown: one line of a sensible length, with nothing that breaks the line or
 /// turns the text around.
-fn clean(name: &str) -> String {
+pub(crate) fn clean(name: &str) -> String {
     name.chars()
         .filter(|&c| !c.is_control() && !unseen(c))
         .take(MAX_NAME)
@@ -434,23 +436,35 @@ struct Reveal {
     nonce: [u8; 32],
 }
 
-async fn send<M: Serialize + Sync>(tx: &mut SendStream, m: &M) -> io::Result<()> {
+pub(crate) async fn send<M: Serialize + Sync>(tx: &mut SendStream, m: &M) -> io::Result<()> {
     let bytes = postcard::to_allocvec(m).map_err(other)?;
     let len = u16::try_from(bytes.len()).map_err(other)?;
     tx.write_all(&len.to_be_bytes()).await.map_err(other)?;
     tx.write_all(&bytes).await.map_err(other)
 }
 
-async fn recv<M: DeserializeOwned>(rx: &mut RecvStream) -> io::Result<M> {
+pub(crate) async fn recv<M: DeserializeOwned>(rx: &mut RecvStream) -> io::Result<M> {
+    recv_or_empty(rx)
+        .await?
+        .ok_or_else(|| other("an empty message"))
+}
+
+/// [`recv`], or None for a frame with nothing in it.
+pub(crate) async fn recv_or_empty<M: DeserializeOwned>(
+    rx: &mut RecvStream,
+) -> io::Result<Option<M>> {
     let mut len = [0; 2];
     rx.read_exact(&mut len).await.map_err(other)?;
     let len = usize::from(u16::from_be_bytes(len));
     if len > MAX_FRAME {
         return Err(other("a pairing message is too long"));
     }
+    if len == 0 {
+        return Ok(None);
+    }
     let mut bytes = vec![0; len];
     rx.read_exact(&mut bytes).await.map_err(other)?;
-    postcard::from_bytes(&bytes).map_err(other)
+    postcard::from_bytes(&bytes).map(Some).map_err(other)
 }
 
 fn commitment(nonce: &[u8; 32]) -> [u8; 32] {
@@ -549,7 +563,7 @@ async fn pair(
     tokio::time::timeout(ANSWER, agreed)
         .await
         .map_err(|_| other("Nobody answered in time."))??;
-    shared.keep(them)?;
+    shared.keep(them, &name)?;
     // Our yes has to arrive before the connection goes: the listener hangs up once it has.
     goodbye(&mut tx).await;
     if dialer {

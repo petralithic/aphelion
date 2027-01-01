@@ -11,7 +11,8 @@
 //! address other than 0x100, and merges the (module EA, LS base, parent GUID) rows into
 //! scripts/spu_submodules.txt, which `lift-spu-jobs --sub` lifts as content-matched overlays at
 //! those bases. Run the game again afterwards: a parent that loads several modules only dumps
-//! at its first miss, so repeat until `SPU_INTERP_REPORT=1` is quiet.
+//! at its first miss, so repeat until `SPU_INTERP_STATS=10` counts no more
+//! interpreted instructions.
 //!
 //! A module is recognised by its code, not its header: once a module is in place its first
 //! 0x30 bytes are rewritten (the GUID reads DEADDEAD... or zero).

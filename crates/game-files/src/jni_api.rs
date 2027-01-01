@@ -59,6 +59,12 @@ fn stage_options(free_bytes: jlong) -> game_import::StageOptions<'static> {
     }
 }
 
+/// The game an app's call names (`GamesTable`'s `id`).
+fn game_by_id(id: &str) -> crate::Result<&'static aphelion_games::Game> {
+    aphelion_games::by_id(id)
+        .ok_or_else(|| Error::Invalid(format!("This app doesn't know the game \"{id}\".")))
+}
+
 fn jerr(e: &jni::errors::Error) -> Error {
     Error::Invalid(format!("JNI: {e}"))
 }
@@ -170,18 +176,20 @@ pub extern "system" fn Java_dev_aphelion_acit_GameFiles_isoStage<'c>(
     mut unowned: EnvUnowned<'c>,
     _class: JClass<'c>,
     handle: jlong,
+    game: JString<'c>,
     base: JString<'c>,
     free_bytes: jlong,
     progress: JObject<'c>,
 ) -> JString<'c> {
     unowned
         .with_env(|env| -> Jni<JString<'c>> {
-            let base = base.to_string();
+            let (game, base) = (game.to_string(), base.to_string());
             run(env, |env| {
+                let game = game_by_id(&game)?;
                 // SAFETY: module docs.
                 let image = unsafe { iso(handle) }?;
                 let (stage, _) = with_progress(env, &progress, |p| {
-                    game_import::stage(image, Path::new(&base), &stage_options(free_bytes), p)
+                    game_import::stage(image, game, Path::new(&base), &stage_options(free_bytes), p)
                 })?;
                 env.new_string(stage.to_string_lossy())
                     .map_err(|e| jerr(&e))
@@ -190,7 +198,7 @@ pub extern "system" fn Java_dev_aphelion_acit_GameFiles_isoStage<'c>(
         .resolve::<jni::errors::ThrowRuntimeExAndDefault>()
 }
 
-/// The image's game version (APP_VER), readable before its disc key is set; "" when unknown.
+/// The image's game version (`APP_VER`), readable before its disc key is set; "" when unknown.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_aphelion_acit_GameFiles_isoAppVersion<'c>(
     mut unowned: EnvUnowned<'c>,
@@ -275,18 +283,26 @@ pub extern "system" fn Java_dev_aphelion_acit_GameFiles_zipStage<'c>(
     mut unowned: EnvUnowned<'c>,
     _class: JClass<'c>,
     handle: jlong,
+    game: JString<'c>,
     base: JString<'c>,
     free_bytes: jlong,
     progress: JObject<'c>,
 ) -> JString<'c> {
     unowned
         .with_env(|env| -> Jni<JString<'c>> {
-            let base = base.to_string();
+            let (game, base) = (game.to_string(), base.to_string());
             run(env, |env| {
+                let game = game_by_id(&game)?;
                 // SAFETY: module docs.
                 let archive = unsafe { zip(handle) }?;
                 let (stage, _) = with_progress(env, &progress, |p| {
-                    crate::zip::stage(archive, Path::new(&base), &stage_options(free_bytes), p)
+                    crate::zip::stage(
+                        archive,
+                        game,
+                        Path::new(&base),
+                        &stage_options(free_bytes),
+                        p,
+                    )
                 })?;
                 env.new_string(stage.to_string_lossy())
                     .map_err(|e| jerr(&e))
@@ -430,6 +446,24 @@ pub extern "system" fn Java_dev_aphelion_acit_GameFiles_levelsVerify<'c>(
                     )
                 })?;
                 env.new_string(odd.join("\n")).map_err(|e| jerr(&e))
+            })
+        })
+        .resolve::<jni::errors::ThrowRuntimeExAndDefault>()
+}
+
+/// The SHA-256 (lowercase hex) of the program the game's builds are made from.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_aphelion_acit_GameFiles_programSha256<'c>(
+    mut unowned: EnvUnowned<'c>,
+    _class: JClass<'c>,
+    game: JString<'c>,
+) -> JString<'c> {
+    unowned
+        .with_env(|env| -> Jni<JString<'c>> {
+            let game = game.to_string();
+            run(env, |env| {
+                env.new_string(game_by_id(&game)?.program_sha256)
+                    .map_err(|e| jerr(&e))
             })
         })
         .resolve::<jni::errors::ThrowRuntimeExAndDefault>()

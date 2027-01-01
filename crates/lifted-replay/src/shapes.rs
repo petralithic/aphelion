@@ -7,7 +7,7 @@ use aphelion_engine::jobs::narrow_shape::Query;
 use aphelion_engine::jobs::simd::in_spu_mode;
 use aphelion_engine::jobs::spu_ops::W;
 use aphelion_engine::jobs::{narrow_near, narrow_shape};
-use aphelion_engine::replay::{Job, Regs, ReplayMfc, default_dir, load_job};
+use aphelion_engine::replay::{Job, Regs, ReplayMfc};
 use perihelion_runtime::spu::Q;
 use perihelion_runtime::spu::ls::{LS_SIZE, Ls};
 
@@ -119,8 +119,7 @@ enum Test {
 /// the job's lifted code to run on.
 #[test]
 fn a_shape_is_touched_as_the_lifted_code_does() {
-    let (Some(rec), Some(mut lifted)) = (load_job(&default_dir(), Job::NpCmd), Lifted::new())
-    else {
+    let (Some(rec), Some(mut lifted)) = (crate::recorded(Job::NpCmd), Lifted::new()) else {
         eprintln!("no np-cmd recording or lifted code: skipped");
         return;
     };

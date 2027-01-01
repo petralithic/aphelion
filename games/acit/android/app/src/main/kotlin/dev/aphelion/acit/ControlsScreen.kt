@@ -146,7 +146,7 @@ internal fun LauncherActivity.showControls() {
     addControlRows(col, "APH_AIM_MODE", "APH_L1_MODE", "APH_R1_MODE", "APH_R2_MODE")
     heading(col, "Touch controls")
     addControlRows(col, "APH_TOUCH", "APH_TOUCH_SIZE", "APH_TOUCH_OPACITY", "APH_TOUCH_CAM_SENS",
-        "APH_TOUCH_FIRE", "APH_TOUCH_LSTICK", "APH_TOUCH_RSTICK", "APH_TOUCH_INSET", "APH_TOUCH_RAISE", "APH_TOUCH_DPAD", "APH_TOUCH_SHOULDERS", "APH_TOUCH_TRIGGERS_TOP", "APH_TOUCH_CLICKS", "APH_TOUCH_MENU")
+        "APH_TOUCH_FIRE", "APH_TOUCH_LSTICK", "APH_TOUCH_BOOTS_PULL", "APH_TOUCH_RSTICK", "APH_TOUCH_INSET", "APH_TOUCH_RAISE", "APH_TOUCH_DPAD", "APH_TOUCH_SHOULDERS", "APH_TOUCH_TRIGGERS_TOP", "APH_TOUCH_CLICKS", "APH_TOUCH_MENU")
     val pv = TouchPreview(this)
     pv.tag = "preview"
     pv.isFocusable = false
@@ -190,7 +190,7 @@ internal fun LauncherActivity.showControls() {
 /** The given Controls settings as rows; the fire layout redraws the map, the touch ones the preview. */
 internal fun LauncherActivity.addControlRows(col: LinearLayout, vararg keys: String) {
     for (k in keys) {
-        val d = def(k) ?: continue
+        val d = def(k)?.takeIf { reads(store.game, k) } ?: continue
         if (plusOnlyOff(k)) continue
         col.addView(object : SettingRow(this, d) {
             override fun changed() {
@@ -305,7 +305,7 @@ internal val PAD_ROWS = intArrayOf(GlyphCore.CROSS, GlyphCore.CIRCLE, GlyphCore.
 internal val PAD_TEXT = arrayOf(
     arrayOf("Cross", "A (bottom)"), arrayOf("Circle", "B (right)"), arrayOf("Square", "X (left)"), arrayOf("Triangle", "Y (top), hold for quick select"),
     arrayOf("L1", "Left bumper"), arrayOf("R1", "Right bumper"), arrayOf("L2", "Left trigger"), arrayOf("R2", "Right trigger"),
-    arrayOf("L3", "Press the left stick, hold to sprint"), arrayOf("R3", "Press the right stick"), arrayOf("Select", "View / Back / Select, the map"),
+    arrayOf("L3", "Press the left stick"), arrayOf("R3", "Press the right stick"), arrayOf("Select", "View / Back / Select, the map"),
     arrayOf("Start", "Menu / Start, pause or skip a scene"))
 @Suppress("DEPRECATION")
 internal fun hasRumble(d: InputDevice) = try { d.vibrator.hasVibrator() } catch (_: Throwable) { false }

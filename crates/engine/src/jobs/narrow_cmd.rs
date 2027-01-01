@@ -136,7 +136,7 @@ const fn supported(selector: u16) -> bool {
 fn take(ls: &mut Ls, lane: &mut impl Lane) -> Option<u32> {
     loop {
         lane.dma(ls, MIRROR, ls.w(LINE), 128, 0, GETLLAR);
-        lane.atomic_status();
+        lane.atomic_stat();
         let at = ls.w(CONTROL);
         let (control, read, written) = (ls.w(at), ls.w(at + 4), ls.w(at + 8));
         if control & HELD == 0 {
@@ -144,7 +144,7 @@ fn take(ls: &mut Ls, lane: &mut impl Lane) -> Option<u32> {
                 ls.set_w(at + 4, read.wrapping_add(16));
                 fence(Ordering::SeqCst);
                 lane.dma(ls, MIRROR, ls.w(LINE), 128, 0, PUTLLC);
-                if lane.atomic_status() == 0 {
+                if lane.atomic_stat() == 0 {
                     return Some(read);
                 }
             } else if control & SEARCHING == 0 {
@@ -292,12 +292,12 @@ pub fn run_up_to(ls: &mut Ls, lane: &mut impl Lane, r1: u32, item: u32, most: u3
     lane.wait_all(1 << TAG);
     loop {
         lane.dma(ls, MIRROR, ls.w(LINE), 128, 0, GETLLAR);
-        lane.atomic_status();
+        lane.atomic_stat();
         let at = ls.w(CONTROL);
         ls.set_w(at, ls.w(at) & !BUSY);
         fence(Ordering::SeqCst);
         lane.dma(ls, MIRROR, ls.w(LINE), 128, 0, PUTLLC);
-        if lane.atomic_status() == 0 {
+        if lane.atomic_stat() == 0 {
             return Ran::Done;
         }
         lane.wait_for_line();

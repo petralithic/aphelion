@@ -4,7 +4,7 @@
 //! announce host threads name them on the way ([`super::threads::named`]). Every run also writes
 //! `runs/run-<date>-<time>.txt`, so the log the launcher sends says how the game ran without a
 //! cable or a guess: the first 800 lines whole (device, driver, settings, boot), then the lines a
-//! diagnosis reads, each with the seconds since start; the 3 newest runs are kept.
+//! diagnosis reads and the thread stacks after a stall, each with the seconds since start; the 3 newest runs are kept.
 
 use super::plan;
 use std::ffi::{CString, c_char, c_int};
@@ -17,13 +17,40 @@ use std::thread::JoinHandle;
 use std::time::Instant;
 
 const RUN_HEAD_LINES: u32 = 800;
+/// The lines after a stall kept whole: every thread's stack.
+const STALL_LINES: u32 = 400;
+/// A run log past this is cut to its start and its newest lines.
 const RUN_MAX_BYTES: u64 = 8 << 20;
+const RUN_KEEPS: [usize; 2] = [512 << 10, 4 << 20];
 
 struct RunLog {
     file: File,
     lines: u32,
+    /// Up to this line everything is kept.
+    whole: u32,
     bytes: u64,
     t0: Instant,
+}
+
+impl RunLog {
+    /// Cuts the file; when that fails, the next try comes after as many bytes again.
+    fn trim(&mut self) {
+        self.bytes = 0;
+        let Some(path) = run_log() else { return };
+        let Ok(all) = std::fs::read(&path) else {
+            return;
+        };
+        let keep = plan::trimmed(&all, RUN_KEEPS[0], RUN_KEEPS[1]);
+        // Beside it, then over it: the old file stays whole if this one ends early.
+        let new = path.with_extension("new");
+        if std::fs::write(&new, &keep).is_ok()
+            && std::fs::rename(&new, &path).is_ok()
+            && let Ok(file) = File::options().append(true).open(&path)
+        {
+            self.file = file;
+            self.bytes = keep.len() as u64;
+        }
+    }
 }
 
 struct Sinks {
@@ -97,6 +124,7 @@ pub fn open_run_log(base: &Path) {
         sinks().run = Some(RunLog {
             file,
             lines: 0,
+            whole: RUN_HEAD_LINES,
             bytes: 0,
             t0: Instant::now(),
         });
@@ -107,11 +135,15 @@ pub fn open_run_log(base: &Path) {
 /// the pipe it drains, which a write to stderr could fill and block on.
 pub fn direct(line: &str) {
     let mut s = sinks();
-    if let Some(r) = s.run.as_mut()
-        && r.bytes <= RUN_MAX_BYTES
-    {
+    if let Some(r) = s.run.as_mut() {
+        if r.bytes > RUN_MAX_BYTES {
+            r.trim();
+        }
         r.lines += 1;
-        if r.lines <= RUN_HEAD_LINES || plan::run_log_wants(line) {
+        if line.contains("[stall]") {
+            r.whole = r.whole.max(r.lines + STALL_LINES);
+        }
+        if r.lines <= r.whole || plan::run_log_wants(line) {
             let text = format!("{:7.1} {line}\n", r.t0.elapsed().as_secs_f64());
             if r.file.write_all(text.as_bytes()).is_ok() {
                 r.bytes += text.len() as u64;

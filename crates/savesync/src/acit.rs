@@ -6,12 +6,15 @@
 //! `IGSD`, then the format version `0x20090225` twice; 1.00 `0x002E8038`). Every offset here is
 //! a file offset. Addresses in comments are functions of the 1.00 executable.
 //!
-//! A merge starts from the copy with the furthest story progress (the base) and brings the
-//! other copy's gains into it: the higher bolts, experience and weapon levels, weapons either
-//! copy owns, collectibles either copy picked up, skill points either copy earned. Everything
-//! not mapped here (story flags, missions, the current checkpoint, the script variables) stays
-//! as the base has it, so the result is always a save the game itself wrote, plus gains.
+//! A copy that comes after the other in one playthrough ([`continues`]) is the merge as it is.
+//! When both were played on, the one played last is the base and the other's gains come into it:
+//! the higher bolts, experience and weapon levels, weapons either copy owns, collectibles either
+//! copy picked up, skill points either copy earned. Everything not mapped here (story flags,
+//! missions, the current checkpoint, the script variables) stays as the base has it, so the result
+//! is always a save the game itself wrote, plus gains.
 
+use sha2::{Digest, Sha256};
+use std::cmp::Ordering;
 use std::fmt::Write as _;
 
 /// The size of every `GAME.SAV` the game writes (`0x002E867C` sizes the save buffer).
@@ -79,7 +82,8 @@ pub const VENDOR_UNLOCKS: usize = 0xA4F8;
 pub const VENDOR_SEEN: usize = 0xA50F;
 /// Set when the cheat menu was used in this save (`crates/engine/src/acit`, `kChMark`).
 pub const CHEAT_MARK: usize = 0xE0C3;
-/// The story tag (`set_story_tag`, `0x0021AAA4`): the game's own progress marker.
+/// The story tag (`set_story_tag`, `0x0021AAA4`). Not a measure of progress: 1961 to 1965 up to
+/// Molonoth, then 0 in most saves from later in the game.
 pub const STORY_TAG: usize = 0xE0C4;
 /// Skill points done (`is_skillpoint_done`, `0x0021EF68`): one 64-bit word of bits.
 pub const SKILL_POINTS: usize = 0xE0E0;
@@ -163,35 +167,62 @@ pub fn validate(b: &[u8]) -> Result<(), Invalid> {
     Ok(())
 }
 
-/// How far a save is, compared in this order: the story tag, the story flags set, the objects
-/// picked up, the minutes played.
-#[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
-pub struct Progress {
-    pub story_tag: u32,
-    pub flags: u32,
-    pub collected: u32,
-    pub minutes: f32,
+/// The words of the story flags, and of every level's picked-up objects.
+fn flag_words() -> impl Iterator<Item = usize> {
+    (HERO_FLAGS..HERO_FLAGS_END).step_by(8)
 }
 
+fn object_words() -> impl Iterator<Item = usize> {
+    (0..LEVEL_COUNT).flat_map(|l| {
+        let r = LEVELS + l * LEVEL_STRIDE + LEVEL_COLLECTED;
+        (0..LEVEL_COLLECTED_WORDS).map(move |w| r + 8 * w)
+    })
+}
+
+fn level_minutes(b: &[u8]) -> impl Iterator<Item = f32> {
+    (0..LEVEL_COUNT).map(|l| f32_at(b, LEVELS + l * LEVEL_STRIDE + LEVEL_MINUTES))
+}
+
+/// Whether `later` has everything `earlier` has of what only grows in one playthrough: the story
+/// flags, the objects picked up, the minutes in each level and in all, the hero's experience.
+/// Two copies that each have it all are equally far.
+fn has_all_of(later: &[u8], earlier: &[u8]) -> bool {
+    flag_words()
+        .chain(object_words())
+        .all(|o| u64_at(earlier, o) & !u64_at(later, o) == 0)
+        && level_minutes(later)
+            .zip(level_minutes(earlier))
+            .all(|(l, e)| l >= e)
+        && f32_at(later, PLAY_MINUTES) >= f32_at(earlier, PLAY_MINUTES)
+        && u32_at(later, HERO_XP) >= u32_at(earlier, HERO_XP)
+}
+
+/// Whether `later` comes after `earlier` in one playthrough, going by the saves alone.
 #[must_use]
-pub fn progress(b: &[u8]) -> Progress {
-    let flags = (HERO_FLAGS..HERO_FLAGS_END)
-        .step_by(8)
-        .map(|o| u64_at(b, o).count_ones())
-        .sum();
-    let collected = (0..LEVEL_COUNT)
-        .flat_map(|l| {
-            let r = LEVELS + l * LEVEL_STRIDE + LEVEL_COLLECTED;
-            (0..LEVEL_COLLECTED_WORDS).map(move |w| r + 8 * w)
-        })
-        .map(|o| u64_at(b, o).count_ones())
-        .sum();
-    Progress {
-        story_tag: u32_at(b, STORY_TAG),
-        flags,
-        collected,
-        minutes: f32_at(b, PLAY_MINUTES),
-    }
+pub fn continues(later: &[u8], earlier: &[u8]) -> bool {
+    has_all_of(later, earlier) && !has_all_of(earlier, later)
+}
+
+/// Whether `theirs` is `ours` put back to an earlier place by a merge of Aphelion up to 1.0.4.
+///
+/// That took the place from the copy with the higher story tag, however old, and the play time from
+/// the other. No game writes such a save: ours comes after it, with not a moment more played.
+#[must_use]
+pub fn put_back(theirs: &[u8], ours: &[u8]) -> bool {
+    validate(theirs).is_ok()
+        && validate(ours).is_ok()
+        && u32_at(theirs, PLAY_MINUTES) == u32_at(ours, PLAY_MINUTES)
+        && continues(ours, theirs)
+}
+
+/// Whether two copies are of different playthroughs: they have been in the same levels, and not
+/// one of those has the same minutes. A level left before the copies parted has.
+fn other_playthrough(a: &[u8], b: &[u8]) -> bool {
+    let mut both = level_minutes(a)
+        .zip(level_minutes(b))
+        .filter(|&(x, y)| x > 0.0 && y > 0.0)
+        .peekable();
+    both.peek().is_some() && both.all(|(x, y)| x.to_bits() != y.to_bits())
 }
 
 /// The larger of two counters. Non-negative f32s order the same as their bits, so this serves
@@ -207,39 +238,82 @@ fn max_bits(base: u32, other: u32) -> u32 {
 #[derive(Clone, Debug)]
 pub struct Merged {
     pub bytes: Vec<u8>,
-    /// The base was the other copy (it had more story progress).
+    /// The base was the other copy.
     pub base_is_theirs: bool,
     /// One line per field the merge changed from the base, for the log.
     pub notes: Vec<String>,
 }
 
-/// Merges two copies of one slot's `GAME.SAV` (docs/save-merge.md). The copy with more
-/// [`progress`] is the base; the other one's gains come in field by field.
+/// Merges two copies of one slot's `GAME.SAV` (docs/save-merge.md).
+///
+/// `theirs_saved` is when `theirs` was saved compared to `ours`; `Equal` when that isn't known. A
+/// copy that [`continues`] the other wins whole, whatever the times say. Otherwise the one saved
+/// last is the base and the other one's gains come in field by field, unless they are of
+/// different playthroughs. With no times the base is the one that has the other's gains already,
+/// then the longer played, then the content decides, so both devices come to the same save.
 ///
 /// # Errors
 /// Either copy fails [`validate`]; the caller then falls back to the whole-slot rule.
-#[allow(
-    clippy::too_many_lines,
-    reason = "one rule per field, in the order of docs/save-merge.md"
-)]
-pub fn merge(ours: &[u8], theirs: &[u8]) -> Result<Merged, Invalid> {
+pub fn merge(ours: &[u8], theirs: &[u8], theirs_saved: Ordering) -> Result<Merged, Invalid> {
     validate(ours).map_err(|e| Invalid(format!("ours: {e}")))?;
     validate(theirs).map_err(|e| Invalid(format!("theirs: {e}")))?;
-    let (po, pt) = (progress(ours), progress(theirs));
-    let base_is_theirs = pt > po;
+    let whole = |base_is_theirs: bool, why: &str| Merged {
+        bytes: if base_is_theirs { theirs } else { ours }.to_vec(),
+        base_is_theirs,
+        notes: vec![format!(
+            "{} copy as it is: {why}",
+            if base_is_theirs { "the other" } else { "this" }
+        )],
+    };
+    if ours == theirs {
+        return Ok(Merged {
+            bytes: ours.to_vec(),
+            base_is_theirs: false,
+            notes: Vec::new(),
+        });
+    }
+    if continues(theirs, ours) {
+        return Ok(whole(true, "it goes on from this one"));
+    }
+    if continues(ours, theirs) {
+        return Ok(whole(false, "it goes on from the other one"));
+    }
+    let base_is_theirs = theirs_saved
+        .then_with(|| {
+            let has_gains = |base: &[u8], other: &[u8]| with_gains(base, other).0 == base;
+            has_gains(theirs, ours).cmp(&has_gains(ours, theirs))
+        })
+        .then_with(|| f32_at(theirs, PLAY_MINUTES).total_cmp(&f32_at(ours, PLAY_MINUTES)))
+        .then_with(|| Sha256::digest(theirs).cmp(&Sha256::digest(ours)))
+        .is_gt();
+    if other_playthrough(ours, theirs) {
+        return Ok(whole(base_is_theirs, "the copies are of two playthroughs"));
+    }
     let (base, other) = if base_is_theirs {
         (theirs, ours)
     } else {
         (ours, theirs)
     };
+    let (bytes, mut notes) = with_gains(base, other);
+    if base_is_theirs {
+        notes.insert(0, "base: the other copy, played last".to_owned());
+    }
+    debug_assert!(validate(&bytes).is_ok());
+    Ok(Merged {
+        bytes,
+        base_is_theirs,
+        notes,
+    })
+}
+
+/// `base` with what `other` has more of, and a line for each field that changed.
+#[allow(
+    clippy::too_many_lines,
+    reason = "one rule per field, in the order of docs/save-merge.md"
+)]
+fn with_gains(base: &[u8], other: &[u8]) -> (Vec<u8>, Vec<String>) {
     let mut out = base.to_vec();
     let mut notes = Vec::new();
-    if base_is_theirs {
-        notes.push(format!(
-            "base: the other copy (story tag {} over {})",
-            pt.story_tag, po.story_tag
-        ));
-    }
     let max_field =
         |out: &mut Vec<u8>, notes: &mut Vec<String>, o: usize, what: &str, float: bool| {
             let (a, b) = (u32_at(out, o), u32_at(other, o));
@@ -326,12 +400,7 @@ pub fn merge(ours: &[u8], theirs: &[u8]) -> Result<Merged, Invalid> {
         notes.push(format!("Zoni: {zoni} over {}", u32_at(&out, ZONI_TOTAL)));
         put_u32(&mut out, ZONI_TOTAL, zoni);
     }
-    debug_assert!(validate(&out).is_ok());
-    Ok(Merged {
-        bytes: out,
-        base_is_theirs,
-        notes,
-    })
+    (out, notes)
 }
 
 /// One level: when the other copy has more gold bolts, Zoni or holo-plans in some area, its
@@ -402,14 +471,16 @@ pub fn dump(b: &[u8]) -> String {
         let _ = writeln!(s, "not a mapped GAME.SAV: {e}");
         return s;
     }
-    let p = progress(b);
+    let ones = |words: &mut dyn Iterator<Item = usize>| -> u32 {
+        words.map(|o| u64_at(b, o).count_ones()).sum()
+    };
     let _ = writeln!(
         s,
         "story tag {} flags {} objects {} minutes {:.1}/{:.1} save level {} cheats {}",
-        p.story_tag,
-        p.flags,
-        p.collected,
-        p.minutes,
+        u32_at(b, STORY_TAG),
+        ones(&mut flag_words()),
+        ones(&mut object_words()),
+        f32_at(b, PLAY_MINUTES),
         f32_at(b, PLAY_MINUTES_2),
         u32_at(b, SAVE_LEVEL),
         b[CHEAT_MARK]
@@ -482,9 +553,23 @@ pub(crate) fn test_save(bolts: u32, tag: u32) -> Vec<u8> {
 mod tests {
     #![allow(clippy::many_single_char_names, reason = "two saves and a merge")]
     use super::*;
+    use std::cmp::Ordering::{Equal, Greater, Less};
 
     fn blank() -> Vec<u8> {
         test_save(0, 0)
+    }
+
+    /// Equally far, each with a gain and a byte the merge doesn't know: one result both ways.
+    #[test]
+    fn a_tie_is_the_same_both_ways() {
+        let mut a = test_save(500, 10);
+        let mut b = test_save(900, 10);
+        a[LEN - 1] = 1;
+        b[LEN - 1] = 2;
+        let (ab, ba) = (merge(&a, &b, Equal).unwrap(), merge(&b, &a, Equal).unwrap());
+        assert_eq!(ab.bytes, ba.bytes);
+        assert_ne!(ab.base_is_theirs, ba.base_is_theirs);
+        assert_eq!(u32_at(&ab.bytes, BOLTS), 900);
     }
 
     fn area(l: usize, a: usize, f: usize) -> usize {
@@ -504,7 +589,7 @@ mod tests {
         let mut b = blank();
         put_u32(&mut b, INVENTORY + 3 * INVENTORY_STRIDE, 9);
         assert!(validate(&b).is_err(), "inventory order");
-        assert!(merge(&b, &blank()).is_err());
+        assert!(merge(&b, &blank(), Equal).is_err());
     }
 
     #[test]
@@ -516,7 +601,8 @@ mod tests {
         put_u32(&mut b, HERO_XP, 3292);
         put_u32(&mut a, PLAY_MINUTES, 2064.4f32.to_bits());
         put_u32(&mut b, PLAY_MINUTES, 900.0f32.to_bits());
-        let m = merge(&a, &b).unwrap();
+        put_u64(&mut b, HERO_FLAGS, 1); // each has something of its own
+        let m = merge(&a, &b, Less).unwrap();
         assert_eq!(u32_at(&m.bytes, BOLTS), 99_999);
         assert_eq!(u32_at(&m.bytes, HERO_XP), 5000);
         assert!((f32_at(&m.bytes, PLAY_MINUTES) - 2064.4).abs() < 0.01);
@@ -525,33 +611,36 @@ mod tests {
     }
 
     #[test]
-    fn the_furthest_story_is_the_base() {
+    fn the_last_one_played_is_the_base() {
         let (mut a, mut b) = (blank(), blank());
-        put_u32(&mut a, STORY_TAG, 1962);
-        put_u32(&mut b, STORY_TAG, 2400);
-        put_u64(&mut b, HERO_FLAGS, 0xFF);
+        put_u32(&mut a, STORY_TAG, 1965); // Molonoth; later saves have 0
+        put_u64(&mut a, HERO_FLAGS, 0b01);
+        put_u64(&mut b, HERO_FLAGS, 0b10);
         put_u32(&mut b, area(5, 0, 0x20), 7); // a field the merge doesn't map
         put_u32(&mut a, BOLTS, 50_000);
-        let m = merge(&a, &b).unwrap();
-        assert!(m.base_is_theirs);
-        assert_eq!(u32_at(&m.bytes, STORY_TAG), 2400);
-        assert_eq!(
-            u64_at(&m.bytes, HERO_FLAGS),
-            0xFF,
-            "story flags from the base"
-        );
-        assert_eq!(
-            u32_at(&m.bytes, area(5, 0, 0x20)),
-            7,
-            "unmapped bytes from the base"
-        );
-        assert_eq!(u32_at(&m.bytes, BOLTS), 50_000, "but the other's bolts");
-        // Equal tags: more story flags wins, then objects, then minutes.
-        let (mut c, mut d) = (blank(), blank());
-        put_u64(&mut d, HERO_FLAGS + 8, 1);
-        assert!(merge(&c, &d).unwrap().base_is_theirs);
-        put_u64(&mut c, HERO_FLAGS, 3);
-        assert!(!merge(&c, &d).unwrap().base_is_theirs);
+        for (ours, theirs, saved) in [(&a, &b, Greater), (&b, &a, Less)] {
+            let m = merge(ours, theirs, saved).unwrap();
+            assert_eq!(m.base_is_theirs, saved == Greater);
+            assert_eq!(u32_at(&m.bytes, STORY_TAG), 0);
+            assert_eq!(u64_at(&m.bytes, HERO_FLAGS), 0b10, "flags from the base");
+            assert_eq!(u32_at(&m.bytes, area(5, 0, 0x20)), 7, "unmapped bytes too");
+            assert_eq!(u32_at(&m.bytes, BOLTS), 50_000, "but the other's bolts");
+        }
+    }
+
+    #[test]
+    fn a_copy_that_goes_on_from_the_other_wins_whole() {
+        let (mut old, mut new) = (blank(), blank());
+        put_u32(&mut old, STORY_TAG, 1965);
+        put_u32(&mut old, BOLTS, 50_000); // spent since
+        put_u64(&mut new, HERO_FLAGS, 1);
+        for saved in [Less, Equal, Greater] {
+            assert_eq!(merge(&old, &new, saved).unwrap().bytes, new);
+            assert_eq!(merge(&new, &old, saved).unwrap().bytes, new);
+        }
+        assert!(!put_back(&new, &old) && put_back(&old, &new));
+        put_u32(&mut new, PLAY_MINUTES, 1f32.to_bits());
+        assert!(!put_back(&old, &new), "only an older save");
     }
 
     #[test]
@@ -568,7 +657,7 @@ mod tests {
         put_u32(&mut b, e(16) + INV_AMMO, 12.0f32.to_bits());
         b[e(9) + INV_OWNED] = 1;
         b[VENDOR_UNLOCKS + 9] = 2;
-        let m = merge(&a, &b).unwrap().bytes;
+        let m = merge(&a, &b, Equal).unwrap().bytes;
         assert_eq!(m[e(16) + INV_LEVEL], 3);
         assert!((f32_at(&m, e(16) + INV_XP) - 2000.0).abs() < 0.01);
         assert!((f32_at(&m, e(16) + INV_AMMO) - 40.0).abs() < 0.01);
@@ -580,6 +669,8 @@ mod tests {
     #[test]
     fn corrupt_counts_and_levels_neither_wrap_nor_panic() {
         let (mut a, mut b) = (blank(), blank());
+        put_u64(&mut a, HERO_FLAGS, 0b01);
+        put_u64(&mut b, HERO_FLAGS, 0b10);
         let e = INVENTORY + 5 * INVENTORY_STRIDE;
         a[e + INV_OWNED] = 1;
         b[e + INV_OWNED] = 1;
@@ -588,7 +679,7 @@ mod tests {
             put_u32(&mut a, area(l, 0, AREA_ZONI), u32::MAX);
             put_u32(&mut b, area(l, 1, AREA_ZONI), u32::MAX);
         }
-        let m = merge(&a, &b).unwrap();
+        let m = merge(&a, &b, Less).unwrap();
         assert_eq!(u32_at(&m.bytes, ZONI_TOTAL), u32::MAX);
         assert!(m.notes.iter().any(|n| n.contains("level 256 over 1")));
         assert!(dump(&m.bytes).contains("level 256"));
@@ -597,6 +688,7 @@ mod tests {
     #[test]
     fn collectibles_come_with_their_objects() {
         let (mut a, mut b) = (blank(), blank());
+        put_u64(&mut a, HERO_FLAGS, 1); // not in the others
         let bits = LEVELS + 4 * LEVEL_STRIDE + LEVEL_COLLECTED;
         put_u32(&mut a, area(4, 2, AREA_GOLD_BOLTS), 1);
         put_u64(&mut a, bits, 0b01);
@@ -605,7 +697,7 @@ mod tests {
         put_u32(&mut b, area(4, 5, AREA_PLANS), 1);
         put_u64(&mut b, bits, 0b11);
         put_u64(&mut b, bits + 8, 1 << 40);
-        let m = merge(&a, &b).unwrap();
+        let m = merge(&a, &b, Less).unwrap();
         let o = &m.bytes;
         assert_eq!(
             u32_at(o, area(4, 2, AREA_GOLD_BOLTS)),
@@ -625,7 +717,7 @@ mod tests {
         // A level where the other copy gained nothing keeps the base's objects.
         let mut c = blank();
         put_u64(&mut c, bits, 0b100);
-        let m = merge(&a, &c).unwrap();
+        let m = merge(&a, &c, Less).unwrap();
         assert_eq!(u64_at(&m.bytes, bits), 0b01);
     }
 
@@ -638,7 +730,7 @@ mod tests {
         put_u32(&mut b, area(2, 0, AREA_GOLD_BOLTS), 1);
         put_u32(&mut b, area(2, 1, AREA_GOLD_BOLTS), 1);
         put_u64(&mut b, bits, 0b110);
-        let m = merge(&a, &b).unwrap();
+        let m = merge(&a, &b, Equal).unwrap();
         assert_eq!(u64_at(&m.bytes, bits), 0b111);
         assert!(m.notes.iter().any(|n| n.contains("level 2: both copies")));
     }
@@ -649,7 +741,7 @@ mod tests {
         put_u64(&mut a, SKILL_POINTS, 0b0011);
         put_u64(&mut b, SKILL_POINTS, 0b1100);
         b[CHEAT_MARK] = 1;
-        let m = merge(&a, &b).unwrap().bytes;
+        let m = merge(&a, &b, Equal).unwrap().bytes;
         assert_eq!(u64_at(&m, SKILL_POINTS), 0b1111);
         assert_eq!(m[CHEAT_MARK], 1, "a save cheats touched stays marked");
     }
@@ -661,11 +753,11 @@ mod tests {
         put_u32(&mut b, BOLTS, 20);
         put_u32(&mut b, STORY_TAG, 5);
         put_u64(&mut a, SKILL_POINTS, 1);
-        let ab = merge(&a, &b).unwrap().bytes;
-        let ba = merge(&b, &a).unwrap().bytes;
+        let ab = merge(&a, &b, Equal).unwrap().bytes;
+        let ba = merge(&b, &a, Equal).unwrap().bytes;
         assert_eq!(ab, ba);
-        assert_eq!(merge(&ab, &b).unwrap().bytes, ab);
-        assert_eq!(merge(&ab, &ab).unwrap().notes.len(), 0);
+        assert_eq!(merge(&ab, &b, Equal).unwrap().bytes, ab);
+        assert_eq!(merge(&ab, &ab, Equal).unwrap().notes.len(), 0);
     }
 
     #[test]

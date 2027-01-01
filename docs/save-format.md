@@ -55,11 +55,12 @@ Confidence: **high** = an accessor reads or writes it and real saves agree; **me
 | `0xA50F` | 23 × u8 | A second per-item byte set to 1 | `0x0021EE40` | medium |
 | `0xB000`–`0xDB00` | | Dense data, not mapped (likely map exploration) | | — |
 | `0xE0C3` | u8 | Cheat mark (Aphelion's own, see crates/engine/src/acit) | ours | high |
-| `0xE0C4` | u32 | **Story tag**, the game's progress marker | `set_story_tag` → `0x0021AAA4`; 1962 in every save so far | high (offset), medium (that a higher tag is later in the story) |
+| `0xE0C4` | u32 | **Story tag**. Not a measure of progress: 1961 (Great Clock A), 1962 (Zolar Forest), 1963 (levels 3 and 4), 1965 (Molonoth), but 0 in four public playthroughs from later in the game and 1978 in one. Into the Nexus uses the same call for the loading screen's story line | `set_story_tag` → `0x0021AAA4`; values in 113 saves (2026-12-31) | high (offset), high (that it falls) |
 | `0xE0C8` | 8 × u8 | Per-slot bytes 1 to 8 | `0x0021EEC0` | low |
 | `0xE0D8` | u32 | Set by `0x0021EEAC` | | low |
 | `0xE0E0` | u64 | **Skill points done**, one bit each | `is_skillpoint_done` → `0x0021EF68`; 1 → 2 between slots | high |
-| `0xE100`– | | **Script variables**: the level scripts' saved key/value pairs (`ZOLAR_SAVE_ID`, `numChildSaved`, `last_level` = `Zolar_Forest` …) | strings; their layout shifted between slots | medium |
+| `0xE111`– | | **Script variables**: the level scripts' saved key/value pairs (`ZOLAR_SAVE_ID`, `numChildSaved`, `last_level` = `Zolar_Forest` …). Entries are a NUL-terminated name, a type byte and a value (1: one byte, 3: f32, 4: u32 length then text). See "Script variables" below | all six public saves parse to their length exactly (2026-12-23) | high |
+| `0x11D14` | u32 | **Script variable table length** in bytes from `0xE111`. The game writes a shorter table over a longer one without clearing the rest, so bytes past it are stale | 0x3E in a new game (3 variables), 0x276D in an 18 h save (465) | high |
 | `0x11D18` | u32 | Read by `0x0021EDEC` | | low |
 | `0x11D24` | u32 | **Zoni collected, whole game** | `global_num_zoni_collected` → `0x0021EE20`; set by `set_global_zoni_collected` | medium |
 | `0x13D3C`–`0x13D78` | | Settings-like words (`0x0021FDCC`…`0x0021FF28`) | accessors | low |
@@ -81,3 +82,15 @@ A save made after Zoni, holo-plans and a planet or two would confirm the medium 
 `+0x227D4` holds the level enum value of the level the save was made in. The values are the executable's `LEVEL_*` name table (1.00 data at `0xA54508`, in order): 1 Great Clock A, 2 Zolar Forest, 3 Space Sector 1, 4 Galacton ship (Vorselon's ship), 5 Great Clock B, 6 Space Sector 2, 7 Molonoth, 8 Axiom City, 9 Great Clock C, 10 Space Sector 3, 11 Krell Canyon, 12 Agorian arena, 13 Tombli, 14 Great Clock D, 15 Space Sector 4, 16 Valkyrie fleet, 17 Nefarious station, 18 Space Sector 5 (Corvus), 19 Gimlick, 20 Great Clock E, 21 Museum (0 is none, 22 the front end). Checked against six public saves whose `PARAM.SFO` names the place: 4 = Vorselon's Ship, 17 = Nefarious Space Station, 18 = Corvus Sector, 21 = Insomniac Museum, 2 = Zolar Forest (the owner's saves). The `last_level` script variable is not the same thing: it names the last planet and is "Nefarious_Station" in a Corvus Sector save.
 
 Every level has its own record with its own checkpoint (`LEVEL_CHECKPOINT`), and a save from late in the game holds one for each of levels 1 to 20; level 21 (the Insomniac Museum) is accepted but has no record in those saves, so a warp there is untested. `savesync acit-warp IN.SAV OUT.SAV LEVEL` copies a save with only `+0x227D4` changed, so one late save makes a test save for each planet or space sector (`acit-warp --list` names them). Whether the game starts the level from that record's checkpoint is checked by loading the warped save, not assumed. Only plaintext saves (header `IGSD`) are accepted.
+
+## Script variables and story-point saves (2026-12-23)
+
+The level scripts keep most of their progress in the named variables at `0xE111` (`moon2e_intro`, `GCB_LEVEL_COMPLETE`, `krell_complete`, `ss2_mission_lost_accepted` …). Most names start with their level's prefix (`GCA_` to `GCE_` for the Great Clock visits, `ss1_` to `ss5_` and `moon1` to `moon5` for the space sectors, `MF_` Molonoth, `AC_` Axiom City, `TO_` Tombli, `NS_` Nefarious station, `GV_` Gimlick), so each can be tied to the level that sets it. A new game holds 3 variables, and an 18-hour save holds 465. `savesync acit-vars GAME.SAV` lists them, each with its level (`-` = shared or unknown).
+
+No public save sits in the middle of the story: every one we have is from after the ending, or just before it. `savesync acit-story IN.SAV OUT.SAV LEVEL` makes a test save from "just before the first visit to LEVEL" out of a late save:
+
+- It keeps the variables of earlier levels and the unmapped ones, and drops those of LEVEL and later.
+- It clears the level records of LEVEL and later.
+- It sets the save level.
+
+Story flags (`0xA1F8`) aren't tied to levels yet, so they stay as the late save has them, and so do weapons, bolts and gear. A story-point save is therefore an approximation the game never wrote: what it shows is checked by loading it, not assumed.

@@ -86,9 +86,10 @@ fn from(ls: &Ls, at: u32) -> W {
     [0, 1, 2, 3].map(|j| q[(i + j) % 4])
 }
 
-/// The job as it is called (0xD9C0).
-pub fn run(ls: &mut Ls, gpr: &Regs, mfc: &mut dyn LockMfc, f: Fpu) {
+/// The job as it is called (0xD9C0). It returns nothing, and leaves its last tags' mask in r3.
+pub fn run(ls: &mut Ls, gpr: &mut Regs, mfc: &mut dyn LockMfc, f: Fpu) {
     play(ls, mfc, f, gpr[1][0], [gpr[3][0], gpr[4][0]]);
+    gpr[3] = ls.q(LAST_MASK).0;
 }
 
 /// The job: the frame's shared data is at `shared` in main memory, and `number` says which of its
@@ -193,7 +194,7 @@ fn turned<L: Lanes>(o: &mut L, v: W, m: [W; 3]) -> W {
 
 /// What a view's matrix is undone by.
 #[inline(always)]
-fn undo<L: Lanes>(o: &mut L, [a, b, c, at]: [W; 4]) -> [W; 4] {
+pub fn undo<L: Lanes>(o: &mut L, [a, b, c, at]: [W; 4]) -> [W; 4] {
     let [a, b, c] = [a, b, c].map(L::v);
     let sides = [cross(o, b, c), cross(o, c, a), cross(o, a, b)];
     let whole = o.fm(a, sides[0]);
@@ -205,7 +206,7 @@ fn undo<L: Lanes>(o: &mut L, [a, b, c, at]: [W; 4]) -> [W; 4] {
     let by = o.fma(less, guess, first);
     let by = splat::<0, L>(by);
     let [x, y, z, _] = L::tr([sides[0], sides[1], sides[2], L::dup(0)]);
-    let rows = [x, y, z].map(|r| L::flush(o.fm(r, by)));
+    let rows = crate::jobs::simd::map!([x, y, z], |r| L::flush(o.fm(r, by)));
     let at = L::xor(L::v(at), L::v([SIGN, SIGN, SIGN, 0]));
     let place = turn(o, at, rows);
     let place = L::sel(L::v([0, 0, 0, !0]), at, L::flush(place));

@@ -36,6 +36,7 @@ pub use target::Target;
 use crate::home::Home;
 use crate::tree::sha256;
 use crate::versions;
+use aphelion_games::{ACIT, Game};
 use progress::{Progress, Stage};
 use std::env;
 use std::ffi::OsString;
@@ -47,6 +48,8 @@ const USAGE: &str = "\
 aphelion build [--android [--game-file] [--usb] [--without-update] [--accept-android-sdk-license]]
                [--ios [--without-update]] [--progress-json] [--jobs N]
                [--libsre FILE] [--kit DIR] [--relift] [--no-install]
+aphelion build --game ID [--program FILE] --no-install [--progress-json] [--jobs N] [--kit DIR] [--relift]
+aphelion build --list-games [--json] [--kit DIR]
   Lifts and compiles A Crack in Time (update 1.20) from your game data and installs it as the
   latest build. The first build fetches CMake and Ninja (and zig on Linux and Windows) into
   the data home and takes from a few minutes to half an hour; later ones redo only what changed.
@@ -58,6 +61,10 @@ aphelion build [--android [--game-file] [--usb] [--without-update] [--accept-and
   --kit DIR         the build kit (default: the one beside aphelion, or this checkout)
   --relift          lift again even when nothing changed
   --no-install      build and check, but leave builds/latest as it is
+  --game ID         build another game from its disc: nexus, tod or qfb. The program stays in
+                    the data home's work folder, and nothing is installed
+  --program FILE    that game's program, opened (default: GAME_DATA/game/PS3_GAME/USRDIR/EBOOT.elf)
+  --list-games      the games this build kit can make (--json: as one JSON object)
   --android         build the Android APK instead, saved under DATA_HOME/android (the first
                     one fetches a JDK and Google's NDK, build-tools and platform)
   --game-file       with --android: make the game file for the public Android app instead of
@@ -90,17 +97,77 @@ fn usage_text() -> String {
     }
 }
 
+/// What a program driving the build can tell the player in its own words. The ids are read by
+/// the launcher (launcher-gui `build_step.rs`): add to them, don't change them.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Code {
+    /// Another build is running on the same files.
+    Busy,
+    DiskFull,
+    /// A download stopped, or what came isn't the pinned file.
+    Download,
+    /// The kit has no engine for this computer's processor.
+    Processor,
+    /// The build kit is missing or not whole.
+    Kit,
+    /// The kit is whole and doesn't have this game.
+    NoGame,
+    /// The game's opened program is missing or another one.
+    Program,
+    /// Apple's Command Line Tools are missing.
+    AppleTools,
+    /// Anything else: the stage says where.
+    Failed,
+}
+
+impl Code {
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Busy => "busy",
+            Self::DiskFull => "disk-full",
+            Self::Download => "download",
+            Self::Processor => "processor",
+            Self::Kit => "kit",
+            Self::NoGame => "no-game",
+            Self::Program => "program",
+            Self::AppleTools => "apple-tools",
+            Self::Failed => "failed",
+        }
+    }
+}
+
 /// A failed build, with what the player can do about it.
 #[derive(Debug)]
-pub struct Error(String);
+pub struct Error(String, Code);
 
 impl Error {
     pub fn msg(s: impl Into<String>) -> Self {
-        Self(s.into())
+        Self::coded(Code::Failed, s)
+    }
+
+    /// A full disk is told as one wherever it shows: the system's number for it is in the text of
+    /// every I/O error, whichever step or tool passed it on.
+    pub fn coded(code: Code, s: impl Into<String>) -> Self {
+        let full: &[&str] = if cfg!(windows) {
+            &["(os error 112)", "(os error 39)"]
+        } else {
+            &["(os error 28)"]
+        };
+        let s = s.into();
+        let code = if full.iter().any(|f| s.contains(f)) {
+            Code::DiskFull
+        } else {
+            code
+        };
+        Self(s, code)
     }
 
     pub fn io(path: &Path, e: &io::Error) -> Self {
-        Self(format!("{}: {e}", path.display()))
+        Self::msg(format!("{}: {e}", path.display()))
+    }
+
+    pub const fn code(&self) -> Code {
+        self.1
     }
 }
 
@@ -112,7 +179,7 @@ impl fmt::Display for Error {
 
 impl From<io::Error> for Error {
     fn from(e: io::Error) -> Self {
-        Self(e.to_string())
+        Self::msg(e.to_string())
     }
 }
 
@@ -120,6 +187,11 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Debug, Default)]
 struct Options {
+    /// Another game than A Crack in Time.
+    game: Option<&'static Game>,
+    program: Option<PathBuf>,
+    list_games: bool,
+    list_json: bool,
     json: bool,
     jobs: Option<usize>,
     libsre: Option<PathBuf>,
@@ -148,6 +220,15 @@ fn parse(args: &[OsString]) -> Result<Option<Options>> {
                 let n = it.next().and_then(|v| v.to_str()?.parse().ok());
                 o.jobs = Some(n.filter(|n| *n > 0).ok_or_else(usage)?);
             }
+            "--game" => {
+                let id = it.next().and_then(|v| v.to_str()).ok_or_else(usage)?;
+                let game = aphelion_games::by_id(id)
+                    .ok_or_else(|| Error::msg(format!("no game is called {id}")))?;
+                o.game = Some(game).filter(|g| g.id != ACIT.id);
+            }
+            "--program" => o.program = Some(it.next().ok_or_else(usage)?.into()),
+            "--list-games" => o.list_games = true,
+            "--json" => o.list_json = true,
             "--libsre" => o.libsre = Some(it.next().ok_or_else(usage)?.into()),
             "--kit" => o.kit = Some(it.next().ok_or_else(usage)?.into()),
             "--relift" => o.relift = true,
@@ -214,7 +295,135 @@ fn parse(args: &[OsString]) -> Result<Option<Options>> {
             "--sign, --profile and --bundle-id sign an iPhone and iPad build: pass them with --ios",
         ));
     }
+    if o.list_json && !o.list_games {
+        return Err(usage());
+    }
+    match o.game {
+        Some(g) if o.target != Target::Desktop => {
+            return Err(Error::msg(format!(
+                "{} is built for this computer only, so far",
+                g.name
+            )));
+        }
+        Some(g) if o.libsre.is_some() => {
+            return Err(Error::msg(format!("{} goes without --libsre", g.name)));
+        }
+        Some(g) if o.install => {
+            return Err(Error::msg(format!(
+                "a build of {} isn't installed from here: pass --no-install",
+                g.name
+            )));
+        }
+        None if o.program.is_some() => {
+            return Err(Error::msg("--program goes with --game"));
+        }
+        _ => {}
+    }
     Ok(Some(o))
+}
+
+/// The name of a game's work folder and lift: the title id and version it is built from.
+fn profile(game: &Game) -> String {
+    let version = game
+        .update
+        .map_or("1.00", |u| u.app_ver.trim_start_matches('0'));
+    format!("{}-{version}", game.title_id())
+}
+
+/// Another game's program, opened, byte for byte.
+fn check_game(home: &Home, game: &Game, o: &Options) -> Result<PathBuf> {
+    let elf = o
+        .program
+        .clone()
+        .unwrap_or_else(|| home.game_data.join("game/PS3_GAME/USRDIR/EBOOT.elf"));
+    if !elf.is_file() {
+        return Err(Error::coded(
+            Code::Program,
+            format!(
+                "no program of {} at {}: import its disc first",
+                game.name,
+                elf.display()
+            ),
+        ));
+    }
+    let hash = sha256(&elf)?;
+    if hash != game.program_sha256 {
+        return Err(Error::coded(
+            Code::Program,
+            format!(
+                "{} has SHA-256 {hash}, not {}'s opened program ({}): an encrypted EBOOT.BIN or \
+                 another version can't be built",
+                elf.display(),
+                game.name,
+                game.program_sha256
+            ),
+        ));
+    }
+    // Whole: the lift and CMake run in folders of their own.
+    std::path::absolute(&elf).map_err(|e| Error::io(&elf, &e))
+}
+
+/// `--game`: its lift, compile and start check. Nothing is installed.
+fn run_game(o: &Options, game: &Game, progress: &mut Progress) -> Result<()> {
+    progress.stage(Stage::Check);
+    let home = Home::load()?;
+    let _only = only_build(&home.root.join("work"))?;
+    let elf = check_game(&home, game, o)?;
+    let kit = Kit::find(o.kit.as_deref())?;
+    progress.log(&format!("build kit: {}", kit.describe()));
+    kit.check(game, compile::needs_compat())?;
+    progress.percent(100.0);
+
+    progress.stage(Stage::Toolchain);
+    let tools = toolchain::prepare(&home.root.join("toolchain"), false, progress)?;
+
+    progress.stage(Stage::Lift);
+    let work = home.root.join("work").join(profile(game));
+    let lifted = lift::run_game(&kit, game, &elf, &work, o.jobs, o.relift, progress)?;
+
+    progress.stage(Stage::Compile);
+    let binary = compile::run(&kit, game, &tools, &lifted, o.jobs, progress)?;
+
+    progress.stage(Stage::Verify);
+    let program = verify(&kit, game, &binary, &work, progress)?;
+    progress.stage(Stage::Install);
+    progress.skipped("--no-install");
+    progress.percent(100.0);
+    progress.done(&program.display().to_string());
+    Ok(())
+}
+
+/// The program with its libraries in `work/bundle`, started once.
+fn verify(
+    kit: &Kit,
+    game: &Game,
+    binary: &Path,
+    work: &Path,
+    progress: &mut Progress,
+) -> Result<PathBuf> {
+    let name = compile::program(game);
+    let bundle = compile::bundle(kit, name, binary, &work.join("bundle"), progress)?;
+    let program = bundle.join(format!("{name}{}", env::consts::EXE_SUFFIX));
+    compile::smoke(&program, progress)?;
+    progress.percent(100.0);
+    Ok(program)
+}
+
+/// `--list-games`: the ones this kit can build on this computer.
+fn list_games(o: &Options) -> Result<()> {
+    let kit = Kit::find(o.kit.as_deref())?;
+    let games: Vec<_> = (aphelion_games::GAMES.iter())
+        .filter(|g| kit.check(g, compile::needs_compat()).is_ok())
+        .collect();
+    if o.list_json {
+        let ids: Vec<_> = games.iter().map(|g| format!("\"{}\"", g.id)).collect();
+        println!("{{\"games\":[{}]}}", ids.join(","));
+    } else {
+        for g in games {
+            println!("{}\t{}", g.id, g.full_name);
+        }
+    }
+    Ok(())
 }
 
 /// The game data's checks: update 1.20's executable, byte for byte, and libsre.
@@ -282,7 +491,8 @@ fn only_build(work: &Path) -> Result<std::fs::File> {
         .map_err(|e| Error::io(&path, &e))?;
     match file.try_lock() {
         Ok(()) => Ok(file),
-        Err(std::fs::TryLockError::WouldBlock) => Err(Error::msg(
+        Err(std::fs::TryLockError::WouldBlock) => Err(Error::coded(
+            Code::Busy,
             "another build is running on these files: wait for it to end, or stop it",
         )),
         // A drive that can't lock (some network ones) builds without the check.
@@ -297,6 +507,10 @@ fn run(o: &Options, progress: &mut Progress) -> Result<()> {
     let (elf, libsre) = check(&home, o)?;
     let kit = Kit::find(o.kit.as_deref())?;
     progress.log(&format!("build kit: {}", kit.describe()));
+    // Before the downloads and the lift, not after them.
+    if o.target == Target::Desktop {
+        kit.check(&ACIT, compile::needs_compat())?;
+    }
     progress.percent(100.0);
 
     progress.stage(Stage::Toolchain);
@@ -324,7 +538,7 @@ fn run(o: &Options, progress: &mut Progress) -> Result<()> {
     };
 
     progress.stage(Stage::Lift);
-    let work = home.root.join("work/BCUS98124-1.20");
+    let work = home.root.join("work").join(profile(&ACIT));
     let lifted = lift::run(
         &lift::Inputs {
             kit: &kit,
@@ -388,20 +602,17 @@ fn run(o: &Options, progress: &mut Progress) -> Result<()> {
              compiling for the web comes next",
         ));
     }
-    let binary = compile::run(&kit, &tools, &lifted, o.jobs, progress)?;
+    let binary = compile::run(&kit, &ACIT, &tools, &lifted, o.jobs, progress)?;
 
     progress.stage(Stage::Verify);
-    let bundle = compile::bundle(&kit, &binary, &work.join("bundle"), progress)?;
-    let game = bundle.join(format!("acit{}", std::env::consts::EXE_SUFFIX));
-    compile::smoke(&game, progress)?;
-    progress.percent(100.0);
+    let game = verify(&kit, &ACIT, &binary, &work, progress)?;
 
     progress.stage(Stage::Install);
     let installed = if !o.install {
         progress.skipped("--no-install");
         game
     } else {
-        crate::builds::install_bundle(&bundle, "aphelion build")?;
+        crate::builds::install_bundle(&work.join("bundle"), "aphelion build")?;
         home.build("latest")
     };
     progress.percent(100.0);
@@ -475,6 +686,9 @@ pub fn main(args: &[OsString]) -> io::Result<()> {
     let Some(o) = parse(args).map_err(|e| io::Error::other(e.0))? else {
         return Ok(());
     };
+    if o.list_games {
+        return list_games(&o).map_err(|e| io::Error::other(e.0));
+    }
     // The PPU lifter (in process) reads PS3RECOMP_STRAIGHT_MIN: functions of that many
     // instructions or more with no branch but their calls run in the engine from their own
     // instructions instead of being lifted (crates/engine/src/ppu.rs). lift-libsre, run from
@@ -487,8 +701,12 @@ pub fn main(args: &[OsString]) -> io::Result<()> {
     if o.json {
         progress::end_with_the_launcher(std::time::Duration::from_secs(2));
     }
-    run(&o, &mut progress).map_err(|e| {
-        progress.error(&e.0);
+    let made = match o.game {
+        Some(game) => run_game(&o, game, &mut progress),
+        None => run(&o, &mut progress),
+    };
+    made.map_err(|e| {
+        progress.error(&e);
         io::Error::other(e.0)
     })
 }
@@ -507,6 +725,7 @@ mod tests {
                 .to_string()
                 .contains("another build")
         );
+        assert_eq!(only_build(&work).unwrap_err().code(), Code::Busy);
         drop(first);
         // Other tests start programs meanwhile, and until such a program is running it holds a
         // copy of every open file here, this lock's too: give it a moment to let go.
@@ -516,6 +735,47 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         std::fs::remove_dir_all(&work).unwrap();
+    }
+
+    #[test]
+    fn a_full_disk_is_told_through_other_errors() {
+        let full = io::Error::from_raw_os_error(if cfg!(windows) { 112 } else { 28 });
+        let passed_on = Error::coded(Code::Download, format!("downloading x failed ({full})"));
+        assert_eq!(passed_on.code(), Code::DiskFull);
+        assert_eq!(Error::from(full).code(), Code::DiskFull);
+        let missing = io::Error::from_raw_os_error(2);
+        assert_eq!(Error::io(Path::new("a"), &missing).code(), Code::Failed);
+        assert_eq!(Error::coded(Code::Download, "x").code(), Code::Download);
+    }
+
+    /// The launcher reads these.
+    #[test]
+    fn the_codes_stay() {
+        assert_eq!(
+            [
+                Code::Busy,
+                Code::DiskFull,
+                Code::Download,
+                Code::Processor,
+                Code::Kit,
+                Code::NoGame,
+                Code::Program,
+                Code::AppleTools,
+                Code::Failed
+            ]
+            .map(Code::id),
+            [
+                "busy",
+                "disk-full",
+                "download",
+                "processor",
+                "kit",
+                "no-game",
+                "program",
+                "apple-tools",
+                "failed"
+            ]
+        );
     }
 
     fn os(a: &[&str]) -> Vec<OsString> {
@@ -554,6 +814,22 @@ mod tests {
         assert!(parse(&os(&["--usb"])).is_err());
         assert!(parse(&os(&["--jobs", "0"])).is_err());
         assert!(parse(&os(&["--what"])).is_err());
+        let nexus = parse(&os(&["--game", "nexus", "--no-install"]))
+            .unwrap()
+            .unwrap();
+        assert_eq!(nexus.game.map(profile).as_deref(), Some("BCUS99245-1.00"));
+        assert!(
+            parse(&os(&["--game", "acit"]))
+                .unwrap()
+                .unwrap()
+                .game
+                .is_none()
+        );
+        assert_eq!(profile(&ACIT), "BCUS98124-1.20");
+        assert!(parse(&os(&["--game", "nexus"])).is_err());
+        assert!(parse(&os(&["--game", "nexus", "--no-install", "--android"])).is_err());
+        assert!(parse(&os(&["--game", "what", "--no-install"])).is_err());
+        assert!(parse(&os(&["--json"])).is_err());
         assert!(parse(&os(&["--help"])).unwrap().is_none());
     }
 }

@@ -1,4 +1,4 @@
-//! pipeline: lift A Crack in Time's executable to C and build the game from it.
+//! pipeline: lift A Crack in Time's executable, or another game's, to C and build the game from it.
 //!
 //! `pipeline [--root DIR] [ELF]` (default input/EBOOT.ELF, your own decrypted dump). Stages:
 //!   1. ppu_loader        -> the function table, imports and image (out/ or out/<profile>/)
@@ -7,13 +7,22 @@
 //!   4. SPU extract+lift  -> the SPU images and job modules
 //!   5. desktop build     -> CMake and Ninja
 //!
+//! `pipeline --game DIR [ELF]` does the same for the game DIR/game.toml describes (acit_lift::game;
+//! games/nexus is one): its executable is DIR/input/EBOOT.ELF, its tree DIR/out/<profile>. The steps
+//! made for A Crack in Time's own code (hooks, kernels, native ports, register locals) are left out.
+//!
+//! `pipeline --game DIR --tools TOOLS --out OUT ELF` is what `aphelion build` runs on a player's
+//! computer, from the build kit: stages 1 to 4 into OUT, with the lift tools as they are in TOOLS.
+//! It needs neither Cargo nor Git, and the game goes without libsre.
+//!
 //! A disc (1.00: the USA one, or the European copy) builds in the repository's own layout
 //! (game/src/recomp, game/spu, game/prx, game/build); any other version (update 1.20) in a tree
 //! of its own under out/<profile>, so it never overwrites the disc's.
 //!
 //! Environment, as the shell pipeline it replaces read it:
 //! - JOBS or CMAKE_BUILD_PARALLEL_LEVEL: one explicit count for both lifters and the compiler.
-//! - APH_GAME_PROFILE (default auto), LIBSRE (default input/libsre.prx), BUILD_DIR.
+//! - APH_GAME_PROFILE (default auto), LIBSRE (default input/libsre.prx; a --game goes without one
+//!   when it is missing), BUILD_DIR.
 //! - APH_PGO: off (default), auto (the profile when it was trained on this lift), generate or
 //!   use (each in a build tree of its own).
 //! - APH_RELIFT=1 lifts even when lift-stamp says nothing changed; APH_LIFT_CACHE is a folder of
@@ -25,6 +34,8 @@
 //!
 //! Replaces scripts/pipeline.sh.
 
+use acit_lift::game::{self, Game};
+use acit_lift::game_ppu;
 use acit_lift::package::{output, run};
 use acit_lift::{Result, default_root};
 use perihelion_compiler::ppu::{find_functions, ghidra_names, lift as ppu_lift};
@@ -76,6 +87,12 @@ fn jobs() -> Result<Option<String>> {
     }
 }
 
+/// Another game than A Crack in Time: its folder and what its game.toml says.
+type Other = (PathBuf, Game);
+
+/// `--tools` and `--out`: a build kit's lift tools, and the folder to lift into.
+type FromKit = (PathBuf, PathBuf);
+
 /// The lift's folders for a profile.
 struct Layout {
     out: PathBuf,
@@ -86,11 +103,12 @@ struct Layout {
     build: PathBuf,
 }
 
-fn layout(root: &Path, profile: &str) -> Layout {
+/// `own_tree`: under out/<profile> whatever the version, as every other game's lift is.
+fn layout(root: &Path, profile: &str, own_tree: bool) -> Layout {
     let build_dir = var("BUILD_DIR")
         .filter(|b| !b.is_empty())
         .map(|b| absolute(b.into()));
-    if profile.ends_with("-1.00") {
+    if profile.ends_with("-1.00") && !own_tree {
         // A disc: the layout windows/CMakeLists.txt and the releases build from.
         Layout {
             out: root.join("out"),
@@ -101,15 +119,23 @@ fn layout(root: &Path, profile: &str) -> Layout {
             build: build_dir.unwrap_or_else(|| root.join("game/build")),
         }
     } else {
-        let out = root.join("out").join(profile);
+        let l = tree(root.join("out").join(profile));
         Layout {
-            recomp: out.join("recomp"),
-            spu: out.join("spu"),
-            prx: out.join("prx"),
-            host: out.join("host"),
-            build: build_dir.unwrap_or_else(|| out.join("build")),
-            out,
+            build: build_dir.unwrap_or_else(|| l.build.clone()),
+            ..l
         }
+    }
+}
+
+/// A tree of its own.
+fn tree(out: PathBuf) -> Layout {
+    Layout {
+        recomp: out.join("recomp"),
+        spu: out.join("spu"),
+        prx: out.join("prx"),
+        host: out.join("host"),
+        build: out.join("build"),
+        out,
     }
 }
 
@@ -201,17 +227,25 @@ fn stage(out: &Path) -> Result<Stage> {
 }
 
 #[allow(clippy::too_many_lines, reason = "the pipeline's stages, in order")]
-fn pipeline(root: &Path, elf_arg: Option<PathBuf>) -> Result<()> {
+fn pipeline(
+    root: &Path,
+    other: Option<&Other>,
+    kit: Option<&FromKit>,
+    elf_arg: Option<PathBuf>,
+) -> Result<()> {
+    // The game's own folder: its input/ and out/.
+    let home = other.map_or(root, |(dir, _)| dir);
     let ps3r = root.join("tools/perihelion/ps3recomp");
     if !ps3r.is_dir() {
         return Err("No Perihelion checkout at tools/perihelion: run `setup` first (cargo run --release --manifest-path rust/acit-lift/Cargo.toml --bin setup), or on Linux check out Perihelion at perihelion.rev there.".into());
     }
-    let elf = elf_arg.map_or_else(|| root.join("input/EBOOT.ELF"), absolute);
+    let elf = elf_arg.map_or_else(|| home.join("input/EBOOT.ELF"), absolute);
     let jobs = jobs()?;
     if !elf.is_file() {
         return Err(format!(
-            "No ELF at {}: put your decrypted EBOOT.ELF in input/",
-            elf.display()
+            "No ELF at {}: put your decrypted EBOOT.ELF in {}",
+            elf.display(),
+            home.join("input").display()
         ));
     }
     // The lift tools (rust/acit-lift), built where the build's CMake finds them too.
@@ -221,44 +255,68 @@ fn pipeline(root: &Path, elf_arg: Option<PathBuf>) -> Result<()> {
             || root.join("rust/acit-lift/target"),
             |t| absolute(t.into()),
         );
-    run(Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
+    if kit.is_none() {
+        run(Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
         .args(["build", "--release", "--quiet", "--manifest-path"])
         .arg(root.join("rust/acit-lift/Cargo.toml"))
         .arg("--target-dir")
         .arg(&lift_target))
     .map_err(|e| format!("{e}\nThe build tools under rust/ need Rust: install it from https://rustup.rs (or Homebrew on macOS)."))?;
-    let bin = lift_target.join("release");
+    }
+    let bin = kit.map_or_else(|| lift_target.join("release"), |(tools, _)| tools.clone());
     let tool = |name: &str| {
         let mut c = Command::new(exe(&bin, name));
         c.arg("--root").arg(root);
         c
     };
     // Repository rules (runtime patch line endings, no game data tracked).
-    run(&mut tool("check-repo"))?;
+    if kit.is_none() {
+        run(&mut tool("check-repo"))?;
+    }
     let profile_arg = var_or("APH_GAME_PROFILE", "auto");
     // Profiles identify both the disc region and the executable update.
-    run(tool("patch-lift")
-        .arg("--check-profile")
-        .arg(&elf)
-        .arg(&profile_arg))?;
-    let libsre = var("LIBSRE")
-        .filter(|l| !l.is_empty())
-        .map_or_else(|| root.join("input/libsre.prx"), |l| absolute(l.into()));
-    if !libsre.is_file() {
+    if other.is_none() {
+        run(tool("patch-lift")
+            .arg("--check-profile")
+            .arg(&elf)
+            .arg(&profile_arg))?;
+    }
+    let libsre_arg = var("LIBSRE").filter(|l| !l.is_empty());
+    // A path given by hand has to be there, for any game.
+    let libsre_needed = other.is_none() || libsre_arg.is_some();
+    let libsre = libsre_arg.map_or_else(|| home.join("input/libsre.prx"), |l| absolute(l.into()));
+    if !libsre.is_file() && libsre_needed {
         return Err(format!(
             "No libsre.prx at {}: decrypt dev_flash/sys/external/libsre.sprx with RPCS3",
             libsre.display()
         ));
     }
-    let profile = output(
-        tool("patch-lift")
-            .arg("--identify-profile")
-            .arg(&elf)
-            .arg(&profile_arg),
-    )?
-    .trim()
-    .to_owned();
-    let mut l = layout(root, &profile);
+    let libsre = Some(libsre).filter(|l| kit.is_none() && l.is_file());
+    let profile = if let Some((_, g)) = other {
+        g.check_digest(&acit_lift::profile::sha256_file(&elf)?)?;
+        if !g.boot.patches.is_empty() {
+            let data = std::fs::read(&elf).map_err(|e| format!("{}: {e}", elf.display()))?;
+            g.check_patches(&data)?;
+        }
+        println!("{} ({})", g.title, g.profile());
+        if libsre.is_none() {
+            println!("   No libsre.prx: the game will use the runtime's own SPURS");
+        }
+        g.profile()
+    } else {
+        output(
+            tool("patch-lift")
+                .arg("--identify-profile")
+                .arg(&elf)
+                .arg(&profile_arg),
+        )?
+        .trim()
+        .to_owned()
+    };
+    let mut l = match kit {
+        Some((_, out)) => tree(out.clone()),
+        None => layout(home, &profile, other.is_some()),
+    };
     let pgo = var_or("APH_PGO", "off");
     if var("BUILD_DIR").is_none_or(|b| b.is_empty()) {
         match pgo.as_str() {
@@ -285,7 +343,9 @@ fn pipeline(root: &Path, elf_arg: Option<PathBuf>) -> Result<()> {
         mkdir(d)?;
     }
     // The lift's game_version.h (its profile, for the hook check); the disc's build reads none.
-    if l.host != root.join("game") {
+    if let Some((_, g)) = other {
+        acit_lift::write_if_changed(&l.host.join(game::BOOT_FILE), g.boot_c().as_bytes())?;
+    } else if l.host != root.join("game") {
         run(tool("prepare-game-host")
             .arg(&elf)
             .arg(&l.host)
@@ -296,19 +356,26 @@ fn pipeline(root: &Path, elf_arg: Option<PathBuf>) -> Result<()> {
     // The lift (stages 1 to 4) is skipped when nothing it reads changed and its published
     // output is as the last lift left it (lift-stamp). APH_RELIFT=1 lifts anyway.
     let stamp = l.out.join(".lift-stamp");
-    let stamp_args: Vec<OsString> = vec![
+    let mut stamp_args: Vec<OsString> = vec![
         "--root".into(),
         root.into(),
         "--elf".into(),
         elf.clone().into(),
-        "--libsre".into(),
-        libsre.clone().into(),
         "--profile".into(),
         profile.clone().into(),
         l.recomp.clone().into(),
         l.spu.clone().into(),
-        l.prx.clone().into(),
     ];
+    if let Some(p) = &libsre {
+        stamp_args.extend(["--libsre".into(), p.into(), l.prx.clone().into()]);
+    } else {
+        // Nothing is lifted there, and an earlier lift's would be built in.
+        fs::remove_dir_all(&l.prx).map_err(|e| format!("{}: {e}", l.prx.display()))?;
+        mkdir(&l.prx)?;
+    }
+    if let Some((dir, _)) = other {
+        stamp_args.extend(["--game".into(), dir.into()]);
+    }
     let lift_stamp = |cmd: &str, at: &Path| {
         let mut c = Command::new(exe(&bin, "lift-stamp"));
         c.arg(cmd).arg(at).args(&stamp_args);
@@ -316,6 +383,7 @@ fn pipeline(root: &Path, elf_arg: Option<PathBuf>) -> Result<()> {
     };
     let cache = match env::var("APH_LIFT_CACHE") {
         Ok(c) => (!c.is_empty()).then(|| PathBuf::from(c)),
+        Err(_) if kit.is_some() => None,
         Err(_) => output(Command::new("git").arg("-C").arg(root).args([
             "rev-parse",
             "--path-format=absolute",
@@ -341,7 +409,8 @@ fn pipeline(root: &Path, elf_arg: Option<PathBuf>) -> Result<()> {
             root,
             jobs.as_deref(),
             &elf,
-            &libsre,
+            libsre.as_deref(),
+            other,
             &profile,
             &l,
             &bin,
@@ -355,7 +424,7 @@ fn pipeline(root: &Path, elf_arg: Option<PathBuf>) -> Result<()> {
         }
     }
 
-    if var("SKIP_DESKTOP").as_deref() == Some("1") {
+    if kit.is_some() || var("SKIP_DESKTOP").as_deref() == Some("1") {
         println!("Lifted: {} and {}", l.recomp.display(), l.spu.display());
         return Ok(());
     }
@@ -399,6 +468,9 @@ fn pipeline(root: &Path, elf_arg: Option<PathBuf>) -> Result<()> {
         d("APH_PGO_DIR", &l.out.join("pgo").display()),
         d("APH_LIFT_TARGET", &lift_target.display()),
     ];
+    if let Some(name) = other.and_then(|(dir, _)| dir.file_name()) {
+        cmake_args.push(d("APH_GAME", &name.display()));
+    }
     // APH_LTO_CACHE: a ThinLTO cache directory shared between build trees (game/CMakeLists.txt).
     if let Some(c) = var("APH_LTO_CACHE").filter(|c| !c.is_empty()) {
         cmake_args.push(d("APH_LTO_CACHE", &c));
@@ -456,7 +528,7 @@ fn pipeline(root: &Path, elf_arg: Option<PathBuf>) -> Result<()> {
         b.args(["--parallel", j]);
     }
     run(&mut b)?;
-    println!("Done: {}", l.build.join("acit").display());
+    println!("Done: {}", l.build.display());
     Ok(())
 }
 
@@ -469,7 +541,8 @@ fn lift(
     root: &Path,
     jobs: Option<&str>,
     elf: &Path,
-    libsre: &Path,
+    libsre: Option<&Path>,
+    other: Option<&Other>,
     profile: &str,
     l: &Layout,
     bin: &Path,
@@ -505,6 +578,15 @@ fn lift(
         print!("{said}");
         if code != 0 {
             return Err(format!("find_functions failed ({code})"));
+        }
+    }
+
+    if other.is_some() {
+        let split = l.out.join(format!("{base}.split_functions.json"));
+        let n = acit_lift::toc_stubs::split(&acit_lift::read(elf)?, &funcs, &split)?;
+        if n != 0 {
+            println!("   {n} linker stubs are functions of their own");
+            funcs = split;
         }
     }
 
@@ -557,6 +639,7 @@ fn lift(
             .trim()
             .parse()
             .map_err(|e| format!("PS3RECOMP_CHUNK_LINES: {e}"))?,
+        code_end: other.and_then(|(_, g)| g.code_end),
         // Byte for byte what ppu_lifter.py wrote: the 1.20 hook recipes hash it.
         compat: true,
         ..ppu_lift::Args::default()
@@ -566,15 +649,18 @@ fn lift(
     }
     ppu_lift::run(&args).map_err(|e| format!("PPU lift: {e}"))?;
     let patch = || {
+        if let Some((_, g)) = other {
+            return game_ppu::patch(&ppu, g, elf);
+        }
         let mut c = tool("patch-lift");
         c.arg(&ppu)
             .arg("--elf")
             .arg(elf)
             .arg("--profile")
             .arg(profile);
-        c
+        run(&mut c)
     };
-    run(&mut patch())?;
+    patch()?;
 
     println!("== 4/5 SPU images");
     match perihelion_compiler::tools::spu_image::extract(elf, &l.out.join("spu_images"))? {
@@ -584,12 +670,15 @@ fn lift(
     // The SPU ELF images are lifted by lift-libsre (through build_spu_workloads: one symbol
     // prefix and image id per image, game + libsre in one registry). Lifting them bare gives
     // every image the same spu_func_* names and the link fails on duplicates.
-    run(tool("lift-libsre").arg(libsre))?;
+    run(tool("lift-libsre").args(libsre))?;
     // Raw SPURS policy modules and igPm job binaries (content-matched overlays), the post-lift
     // fixups, and the job modules of scripts/spu_submodules.txt (game/spu/spu_sub.c).
     for mode in [Some("--policy"), None, Some("--extra"), Some("--sub")] {
         let mut c = Command::new(exe(bin, "lift-spu-jobs"));
-        c.arg("--root").arg(root);
+        match other {
+            Some((dir, _)) => c.arg("--game").arg(dir),
+            None => c.arg("--root").arg(root),
+        };
         if let Some(j) = jobs {
             c.args(["--jobs", j]);
         }
@@ -599,9 +688,11 @@ fn lift(
         }
         run(&mut c)?;
     }
-    run(&mut patch())?;
+    patch()?;
     // Last: the hook recipes match the lifter's own text.
-    run(tool("patch-lift").arg("--locals").arg(&ppu).arg(profile))?;
+    if other.is_none() {
+        run(tool("patch-lift").arg("--locals").arg(&ppu).arg(profile))?;
+    }
 
     // Prune obsolete compiler inputs, then publish the patched sources without touching files
     // CMake can reuse. Each published folder against its own staging folder.
@@ -623,8 +714,20 @@ fn lift(
     Ok(())
 }
 
+/// The game in DIR: None for A Crack in Time's own folder, which is then the root.
+fn other_game(dir: PathBuf, root: &mut PathBuf) -> Result<Option<Other>> {
+    if !dir.join(game::FILE).is_file() && dir.join("versions/profiles.json").is_file() {
+        *root = dir;
+        return Ok(None);
+    }
+    let g = Game::load(&dir)?;
+    Ok(Some((dir, g)))
+}
+
 fn main() -> ExitCode {
     let mut root = default_root();
+    let mut game = None;
+    let (mut tools, mut out) = (None, None);
     let mut elf = None;
     let mut args = env::args().skip(1);
     while let Some(a) = args.next() {
@@ -637,20 +740,55 @@ fn main() -> ExitCode {
                     return ExitCode::from(2);
                 }
             },
+            "--game" => match args.next() {
+                Some(g) => game = Some(absolute(PathBuf::from(g))),
+                None => {
+                    eprintln!("pipeline: --game needs a folder");
+                    return ExitCode::from(2);
+                }
+            },
+            "--tools" | "--out" => {
+                let Some(dir) = args.next() else {
+                    eprintln!("pipeline: {a} needs a folder");
+                    return ExitCode::from(2);
+                };
+                let to = if a == "--out" { &mut out } else { &mut tools };
+                *to = Some(absolute(PathBuf::from(dir)));
+            }
             "-h" | "--help" => {
                 println!(
-                    "usage: pipeline [--root DIR] [ELF]   (environment: see the source's header)"
+                    "usage: pipeline [--root DIR] [--game DIR [--tools DIR --out DIR]] [ELF]   (environment: see the source's header)"
                 );
                 return ExitCode::SUCCESS;
             }
             _ if elf.is_none() => elf = Some(PathBuf::from(a)),
             _ => {
-                eprintln!("usage: pipeline [--root DIR] [ELF]");
+                eprintln!(
+                    "usage: pipeline [--root DIR] [--game DIR [--tools DIR --out DIR]] [ELF]"
+                );
                 return ExitCode::from(2);
             }
         }
     }
-    match pipeline(&root, elf) {
+    let kit = match (tools, out) {
+        (None, None) => None,
+        (Some(tools), Some(out)) if game.is_some() => Some((tools, out)),
+        _ => {
+            eprintln!("pipeline: --tools and --out go together, with --game");
+            return ExitCode::from(2);
+        }
+    };
+    let other = match game.map(|dir| other_game(dir, &mut root)) {
+        None => Ok(None),
+        Some(r) => r,
+    };
+    let lifted = other.and_then(|o| {
+        if kit.is_some() && o.is_none() {
+            return Err("--tools and --out lift another game than A Crack in Time".into());
+        }
+        pipeline(&root, o.as_ref(), kit.as_ref(), elf)
+    });
+    match lifted {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("pipeline: {e}");
@@ -703,6 +841,39 @@ mod tests {
         // A stage that can't be read is no finished lift.
         assert!(publish(&d.join("none"), &published).is_err());
         fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn only_a_crack_in_times_discs_build_in_the_repository() {
+        let r = Path::new("r");
+        assert_eq!(layout(r, "X-1.00", false).recomp, r.join("game/src/recomp"));
+        assert_eq!(
+            layout(r, "X-1.20", false).recomp,
+            r.join("out/X-1.20/recomp")
+        );
+        assert_eq!(
+            layout(r, "X-1.00", true).recomp,
+            r.join("out/X-1.00/recomp")
+        );
+    }
+
+    #[test]
+    fn a_game_is_the_folder_with_a_game_toml() {
+        let acit = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut root = PathBuf::new();
+        assert!(other_game(acit.clone(), &mut root).unwrap().is_none());
+        assert_eq!(root, acit);
+        let d = std::env::temp_dir().join(format!("acit-lift-game-{}", std::process::id()));
+        fs::create_dir_all(&d).unwrap();
+        let hash = "0".repeat(64);
+        let text = format!(
+            "title = \"T\"\ntitle_id = \"BCUS00000\"\nversion = \"1.00\"\nelf_sha256 = \"{hash}\"\n"
+        );
+        fs::write(d.join(game::FILE), text).unwrap();
+        let (dir, g) = other_game(d.clone(), &mut root).unwrap().unwrap();
+        assert_eq!((g.title_id.as_str(), &dir, &root), ("BCUS00000", &d, &acit));
+        fs::remove_dir_all(&d).unwrap();
+        assert!(other_game(acit.join("game"), &mut PathBuf::new()).is_err());
     }
 
     #[test]

@@ -16,24 +16,40 @@ pub struct Pinned {
     pub url: &'static str,
     pub name: &'static str,
     pub size: u64,
-    pub sha256: &'static str,
-    /// Sony's own sum of a package: the SHA-1 of all but its last [`PKG_TAIL`] bytes, which
-    /// hold that sum. (The whole file's SHA-1 is a different number.)
-    pub sony_sha1: Option<&'static str>,
+    pub sum: Sum,
     /// Redirects followed. Sony's server answers directly; GitHub's downloads redirect.
     pub redirects: u32,
+}
+
+/// What a file must add up to.
+#[derive(Clone, Copy, Debug)]
+pub enum Sum {
+    /// A package of Sony's: the whole file's, and Sony's own, the SHA-1 of all but its last
+    /// [`PKG_TAIL`] bytes, which hold that sum. (The whole file's SHA-1 is a different number.)
+    Package {
+        sha256: &'static str,
+        sony_sha1: &'static str,
+    },
+    /// The number Git has for a file, which GitHub tells without a download: the SHA-1 of `blob`,
+    /// the size and the file.
+    Git(&'static str),
 }
 
 /// A PS3 package ends with its SHA-1 and 12 zero bytes.
 const PKG_TAIL: u64 = 32;
 
+pub const UPDATE_120_SHA256: &str =
+    "5d0e122a68da8f7df9a0a183a9b88d1e283c40096f9affdb34f450ab26c369f2";
+
 /// BCUS98124's update 1.20, as Sony's update list names it. Plain HTTP, as the console fetches it.
 pub const UPDATE_120: Pinned = Pinned {
     url: "http://b0.ww.np.dl.playstation.net/tppkg/np/BCUS98124/BCUS98124_T3/8ce4a3d7a6452add/UP9000-BCUS98124_00-RATCHET550000001-A0120-V0101-PE.pkg",
     name: "BCUS98124-1.20.pkg",
-    size: 14_615_824,
-    sha256: "5d0e122a68da8f7df9a0a183a9b88d1e283c40096f9affdb34f450ab26c369f2",
-    sony_sha1: Some("63b5141a7f3612ffab495e7316aeed01b7ebd33e"),
+    size: aphelion_games::ACIT_UPDATE.package_size,
+    sum: Sum::Package {
+        sha256: UPDATE_120_SHA256,
+        sony_sha1: "63b5141a7f3612ffab495e7316aeed01b7ebd33e",
+    },
     redirects: 0,
 };
 
@@ -48,24 +64,34 @@ impl Pinned {
         }
         let mut sha256 = Sha256::new();
         let mut sha1 = Sha1::new();
-        let mut body = self.size.saturating_sub(PKG_TAIL);
+        let mut body = match self.sum {
+            Sum::Package { .. } => self.size.saturating_sub(PKG_TAIL),
+            Sum::Git(_) => {
+                sha1.update(format!("blob {}\0", self.size));
+                self.size
+            }
+        };
         let mut buffer = vec![0u8; 1 << 18];
         loop {
             let n = file.read(&mut buffer)?;
             if n == 0 {
                 break;
             }
-            sha256.update(&buffer[..n]);
-            if self.sony_sha1.is_some() {
-                let part = usize::try_from(body).map_or(n, |b| b.min(n));
-                sha1.update(&buffer[..part]);
-                body -= part as u64;
+            if matches!(self.sum, Sum::Package { .. }) {
+                sha256.update(&buffer[..n]);
             }
+            let part = usize::try_from(body).map_or(n, |b| b.min(n));
+            sha1.update(&buffer[..part]);
+            body -= part as u64;
         }
-        Ok(hex(&sha256.finalize()) == self.sha256
-            && self
-                .sony_sha1
-                .is_none_or(|want| hex(&sha1.finalize()) == want))
+        let sha1 = hex(&sha1.finalize());
+        Ok(match self.sum {
+            Sum::Package {
+                sha256: whole,
+                sony_sha1,
+            } => hex(&sha256.finalize()) == whole && sha1 == sony_sha1,
+            Sum::Git(want) => sha1 == want,
+        })
     }
 }
 
@@ -378,8 +404,10 @@ mod tests {
             url: url.leak(),
             name: "u.pkg",
             size: data.len() as u64,
-            sha256: hex(&Sha256::digest(data)).leak(),
-            sony_sha1: Some(hex(&Sha1::digest(&data[..data.len() - 32])).leak()),
+            sum: Sum::Package {
+                sha256: hex(&Sha256::digest(data)).leak(),
+                sony_sha1: hex(&Sha1::digest(&data[..data.len() - 32])).leak(),
+            },
             redirects: 0,
         }
     }
@@ -598,6 +626,27 @@ mod tests {
             true
         });
         assert_eq!(fs::read(got.unwrap()).unwrap(), data);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The sums are `git hash-object`'s.
+    #[test]
+    fn a_file_pinned_by_gits_number_is_checked_whole() {
+        let dir = scratch("git");
+        let path = dir.join("hello");
+        let what = |size, sum| Pinned {
+            url: "",
+            name: "hello",
+            size,
+            sum: Sum::Git(sum),
+            redirects: 0,
+        };
+        let sum = "ce013625030ba8dba906f756967f9e9ca394464a";
+        fs::write(&path, "hello\n").unwrap();
+        assert!(what(6, sum).check(&path).unwrap());
+        assert!(!what(7, sum).check(&path).unwrap());
+        fs::write(&path, "hellO\n").unwrap();
+        assert!(!what(6, sum).check(&path).unwrap());
         fs::remove_dir_all(dir).unwrap();
     }
 

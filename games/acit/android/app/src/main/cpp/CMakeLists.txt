@@ -43,7 +43,7 @@ if(EXISTS "${APH_ROOT}/tools/glslang-src/CMakeLists.txt")
 else()
     FetchContent_Declare(glslang
         GIT_REPOSITORY https://github.com/KhronosGroup/glslang.git
-        GIT_TAG        15.1.0
+        GIT_TAG        16.6.0
         GIT_SHALLOW    TRUE)
     FetchContent_MakeAvailable(glslang)
 endif()
@@ -103,8 +103,8 @@ add_link_options(-Wl,-Bsymbolic -Wl,-z,max-page-size=16384)
 # ---- the game ---------------------------------------------------------------
 set(PS3RECOMP_RSX_VULKAN ON CACHE BOOL "" FORCE)
 set(PS3RECOMP_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-# The Android runtime: Perihelion at the desktop pin with patches/ps3recomp-android.patch on its
-# ps3recomp/ (android-build setup), kept apart from the desktop tools/perihelion.
+# The runtime at the desktop pin (android-build setup), in a checkout of its own beside the
+# desktop's tools/perihelion.
 set(PS3RECOMP_DIR "${APH_ROOT}/tools/perihelion-android/ps3recomp")
 # Update 1.20 is the only version Aphelion plays: its lift lives in out/BCUS98124-1.20.
 set(APH_GAME_PROFILE "BCUS98124-1.20" CACHE STRING "Game profile of the lift")

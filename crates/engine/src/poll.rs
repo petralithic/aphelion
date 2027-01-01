@@ -21,6 +21,13 @@
 //! A long wait (a level load, a stalled job) then sleeps instead of holding a core for its
 //! whole length, which on a phone costs power and heat and can take the core from the very
 //! thread being waited on.
+//!
+//! **Where fast cores are few** ([`few`]) a waiting thread holds the core the job it waits for
+//! needs, so there both loops sleep almost at once ([`rest`]).
+//!
+//! The physics waits (1.20 func_0055674C and its neighbours) have no usleep: they read a halfword
+//! between 32 of the PPU's `db16cyc`, a hint to rest that lifts to nothing, so they spun as hard as
+//! a core can. patch-lift step 39 puts `aph_spin_pause();` in place of each such run.
 
 use std::cell::Cell;
 use std::ffi::c_void;
@@ -41,6 +48,15 @@ const RUN_BUDGET: Duration = Duration::from_micros(100);
 /// A poll this long after the previous one on the thread starts a new run. Longer than a
 /// sleeping poll's usleep (30 or 50 us, about 80 with nanosleep's overshoot).
 const RUN_GAP: Duration = Duration::from_micros(200);
+
+/// A sleep in [`rest`].
+const REST: Duration = Duration::from_micros(20);
+/// How long a spin without a clock of its own may go on before it sleeps: hardly at all with few
+/// fast cores, else for a wait far longer than a frame's.
+const SPIN_FEW: Duration = Duration::from_micros(5);
+const SPIN: Duration = Duration::from_millis(2);
+/// Two pauses of one spin are closer than this; a wait after it is a new one.
+const SPIN_GAP: Duration = Duration::from_micros(3);
 
 /// The pause in microseconds (`APH_POLL_PAUSE_US`, default 2; 0 is off).
 fn pause() -> Option<Duration> {
@@ -80,14 +96,43 @@ struct Run {
 }
 
 /// Records a poll at `now` in `run` and says whether it may still pause (false once the run
-/// has gone on for `budget`).
-fn in_budget(run: &mut Option<Run>, now: Instant, budget: Duration) -> bool {
+/// has gone on for `budget`). A poll `gap` after the last is a new run's first.
+fn in_budget(run: &mut Option<Run>, now: Instant, budget: Duration, gap: Duration) -> bool {
     let start = match *run {
-        Some(r) if now.saturating_duration_since(r.last) <= RUN_GAP => r.start,
+        Some(r) if now.saturating_duration_since(r.last) <= gap => r.start,
         _ => now,
     };
     *run = Some(Run { start, last: now });
     now.saturating_duration_since(start) < budget
+}
+
+/// Whether this device has too few fast cores for a thread to spin on one: `APH_FEW_CORES` (1 or
+/// 0, for tests), else a phone or tablet with fewer than four.
+fn few() -> bool {
+    static F: OnceLock<bool> = OnceLock::new();
+    *F.get_or_init(|| {
+        std::env::var("APH_FEW_CORES").map_or_else(
+            |_| {
+                // Not a computer's: its short sleeps are coarse, and it has cores to spare.
+                cfg!(target_os = "android") && perihelion_runtime::cpu::fast_cores() < 4
+            },
+            |v| v.trim() == "1",
+        )
+    })
+}
+
+/// A short sleep that gives the core away.
+fn rest() {
+    // Timers may be 50 us late unless the thread asks for better, more than the sleep itself.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        thread_local!(static SLACK: () = {
+            // SAFETY: sets this thread's timer slack in ns; no memory is passed.
+            unsafe { libc::prctl(libc::PR_SET_TIMERSLACK, 1000 as libc::c_ulong) };
+        });
+        SLACK.with(|()| ());
+    }
+    std::thread::sleep(REST);
 }
 
 /// Wait about `d`, cheaply.
@@ -120,9 +165,15 @@ fn wait(d: Duration) {
 pub unsafe extern "C" fn aph_poll_pause(ctx: *mut c_void) -> i32 {
     thread_local!(static RUN: Cell<Option<Run>> = const { Cell::new(None) });
     let Some(d) = pause() else { return 0 };
+    if few() {
+        rest();
+        // SAFETY: the caller's context (see above).
+        unsafe { (*ctx.cast::<Ctx>()).gpr[3] = 0 };
+        return 1;
+    }
     let go = RUN.with(|r| {
         let mut run = r.get();
-        let go = in_budget(&mut run, Instant::now(), RUN_BUDGET);
+        let go = in_budget(&mut run, Instant::now(), RUN_BUDGET, RUN_GAP);
         r.set(run);
         go
     });
@@ -133,6 +184,27 @@ pub unsafe extern "C" fn aph_poll_pause(ctx: *mut c_void) -> i32 {
     // SAFETY: the caller's context (see above).
     unsafe { (*ctx.cast::<Ctx>()).gpr[3] = 0 };
     1
+}
+
+/// In place of a run of the PPU's `db16cyc` in a loop that waits for another thread: a rest of a
+/// few instructions, and once this wait has gone on for a while, a sleep.
+#[unsafe(no_mangle)]
+pub extern "C" fn aph_spin_pause() {
+    thread_local!(static RUN: Cell<Option<Run>> = const { Cell::new(None) });
+    let mut run = RUN.get();
+    let budget = if few() { SPIN_FEW } else { SPIN };
+    if in_budget(&mut run, Instant::now(), budget, SPIN_GAP) {
+        for _ in 0..4 {
+            std::hint::spin_loop();
+        }
+    } else {
+        rest();
+        // The sleep is part of the wait.
+        if let Some(r) = &mut run {
+            r.last = Instant::now();
+        }
+    }
+    RUN.set(run);
 }
 
 #[cfg(test)]
@@ -157,16 +229,38 @@ mod tests {
         // Polls 2 us apart pause until the run reaches its budget...
         let mut t = t0;
         while t < t0 + budget {
-            assert!(in_budget(&mut run, t, budget));
+            assert!(in_budget(&mut run, t, budget, RUN_GAP));
             t += us(2);
         }
         // ...then sleep (the guest's usleep, about 80 us a poll) for the rest of the wait.
         for _ in 0..100 {
-            assert!(!in_budget(&mut run, t, budget));
+            assert!(!in_budget(&mut run, t, budget, RUN_GAP));
             t += us(80);
         }
         // The next wait, after a gap, pauses again.
         t += RUN_GAP + us(1);
-        assert!(in_budget(&mut run, t, budget));
+        assert!(in_budget(&mut run, t, budget, RUN_GAP));
+    }
+
+    #[test]
+    fn a_long_spin_sleeps_and_a_short_one_does_not() {
+        let pauses = |n: u32| {
+            let t = Instant::now();
+            for _ in 0..n {
+                aph_spin_pause();
+            }
+            t.elapsed()
+        };
+        // The best of a few: another thread may take the core.
+        let short = (0..20).map(|_| {
+            std::thread::sleep(SPIN_GAP * 2);
+            pauses(1)
+        });
+        assert!(short.min().unwrap() < REST);
+        // One long wait spins for its budget, then its pauses are sleeps.
+        let start = Instant::now();
+        while pauses(1) < REST {
+            assert!(start.elapsed() < Duration::from_secs(5), "it never slept");
+        }
     }
 }

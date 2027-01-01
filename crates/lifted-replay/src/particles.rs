@@ -20,10 +20,10 @@ const DATA: u32 = 0x3_0000;
 const SHARED: u32 = 0x3_4000;
 const STACK: u32 = 0x3_FD00;
 
-struct Rng(u64);
+pub struct Rng(pub u64);
 
 impl Rng {
-    fn next(&mut self) -> u32 {
+    pub fn next(&mut self) -> u32 {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
@@ -31,7 +31,7 @@ impl Rng {
     }
 
     /// A float from -size to size; one in 60 is any word at all, one in 20 is 0.
-    fn float(&mut self, size: f32) -> u32 {
+    pub fn float(&mut self, size: f32) -> u32 {
         match self.next() % 60 {
             0 => self.next(),
             1..4 => 0,
@@ -62,7 +62,7 @@ fn setup(ls: &mut Ls, g: &mut Rng) -> Regs {
 
 #[test]
 fn the_parents_functions_match_the_lifted_ones() {
-    let Some(image) = std::env::var_os("APH_LIFTED_SPU")
+    let Some(image) = crate::lifted_at()
         .and_then(|s| std::fs::read(Path::new(&s).with_file_name("spu_jobs/job_B68E80.bin")).ok())
     else {
         return;
@@ -183,9 +183,7 @@ const OUT: u32 = 0x3_3800;
 
 #[test]
 fn the_placement_modules_match_the_lifted_ones() {
-    let Some(dir) =
-        std::env::var_os("APH_LIFTED_SPU").map(|s| Path::new(&s).with_file_name("spu_jobs"))
-    else {
+    let Some(dir) = crate::lifted_at().map(|s| Path::new(&s).with_file_name("spu_jobs")) else {
         return;
     };
     let Ok(image) = std::fs::read(dir.join("job_B68E80.bin")) else {
@@ -591,9 +589,7 @@ fn unseen(look: draw::Look, views: u32, a: u32) -> bool {
 
 #[test]
 fn the_drawing_modules_match_the_lifted_ones() {
-    let Some(dir) =
-        std::env::var_os("APH_LIFTED_SPU").map(|s| Path::new(&s).with_file_name("spu_jobs"))
-    else {
+    let Some(dir) = crate::lifted_at().map(|s| Path::new(&s).with_file_name("spu_jobs")) else {
         return;
     };
     let Ok(image) = std::fs::read(dir.join("job_B68E80.bin")) else {
@@ -764,7 +760,7 @@ fn the_drawing_modules_match_the_lifted_ones() {
 
 #[test]
 fn the_command_writers_match_the_lifted_ones() {
-    let Some(image) = std::env::var_os("APH_LIFTED_SPU")
+    let Some(image) = crate::lifted_at()
         .and_then(|s| std::fs::read(Path::new(&s).with_file_name("spu_jobs/job_B68E80.bin")).ok())
     else {
         return;
@@ -888,9 +884,7 @@ const COLOURS: u32 = 0x3_5000;
 /// The parent's functions for updating and spawning, each against the job's own.
 #[test]
 fn the_update_functions_match_the_lifted_ones() {
-    let Some(dir) =
-        std::env::var_os("APH_LIFTED_SPU").map(|s| Path::new(&s).with_file_name("spu_jobs"))
-    else {
+    let Some(dir) = crate::lifted_at().map(|s| Path::new(&s).with_file_name("spu_jobs")) else {
         return;
     };
     let dir = dir.as_path();
@@ -1587,9 +1581,7 @@ fn compare_modules(
     make: impl Fn(&mut Ls, &mut Rng, &mut Regs, u32, &Path) -> u32,
     call: impl Fn(&mut Ls, &mut ReplayMfc, &Regs, u32) -> bool,
 ) {
-    let Some(dir) =
-        std::env::var_os("APH_LIFTED_SPU").map(|s| Path::new(&s).with_file_name("spu_jobs"))
-    else {
+    let Some(dir) = crate::lifted_at().map(|s| Path::new(&s).with_file_name("spu_jobs")) else {
         return;
     };
     let Ok(image) = std::fs::read(dir.join("job_B68E80.bin")) else {

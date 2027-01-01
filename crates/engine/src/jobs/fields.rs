@@ -1,11 +1,13 @@
 //! What the whole-job kernels share: bytes and halfwords of the local store, single-lane
 //! compares, a sphere against the frustum's planes, and lock-line commands.
 
+use perihelion_runtime::spu::Q;
 use perihelion_runtime::spu::float::{self, Fpu};
-use perihelion_runtime::spu::ls::{Ls, Mfc};
+use perihelion_runtime::spu::ls::{LS_SIZE, Ls, Mfc};
 
 use super::lanes::{Lanes, run};
-use super::spu_ops::{W, fcgt};
+use super::simd::map;
+use super::spu_ops::{Regs, W, fcgt};
 
 /// 0.5.
 pub const HALF: u32 = 0x3F00_0000;
@@ -98,7 +100,7 @@ pub fn distances(f: Fpu, p: &Planes, s: W) -> [W; 2] {
 
 #[inline(always)]
 fn plane_lanes<L: Lanes>(o: &mut L, p: &Planes, s: W) -> [W; 2] {
-    p.map(|[x, y, z, w]| {
+    map!(*p, |[x, y, z, w]| {
         let a = o.fma(L::dup(s[0]), L::v(x), L::v(w));
         let a = o.fma(L::dup(s[1]), L::v(y), a);
         let a = o.fma(L::dup(s[2]), L::v(z), a);
@@ -119,8 +121,7 @@ pub fn all_over(a: W, b: W) -> bool {
 
 /// GETLLAR and PUTLLC: a 128-byte line with a reservation, and the write that holds only if
 /// nobody else wrote the line since.
-pub const GETLLAR: u32 = 0xD0;
-pub const PUTLLC: u32 = 0xB4;
+pub use perihelion_runtime::spu::private::mfc::{GETLLAR, PUTLLC};
 
 /// The MFC of a job that uses lock lines or the clock.
 pub trait LockMfc: Mfc {
@@ -156,6 +157,47 @@ pub fn line_put(ls: &mut Ls, mfc: &mut dyn LockMfc, ea: u32, line: u32) -> bool 
 
 /// How far a shared heap's top stays above its bottom.
 const HEAP_KEPT: u32 = 0x2_0000;
+
+/// Zeroes `size` bytes, whole quadwords, from the one `from` is in, round local store's end.
+pub fn clear(ls: &mut Ls, from: u32, size: u32) {
+    let from = from as usize & (LS_SIZE - 16);
+    let size = size as usize;
+    if from + size <= LS_SIZE {
+        // SAFETY: inside local store, which `ls` has to itself.
+        unsafe { ls.as_ptr().cast_mut().add(from).write_bytes(0, size) };
+    } else {
+        for at in (from..from + size).step_by(16) {
+            ls.set_q(at as u32, Q([0; 4]));
+        }
+    }
+}
+
+/// Moves `size` bytes between local store and main memory, 16 KiB, the most one transfer does, at a
+/// time.
+#[inline]
+pub fn pieces(
+    ls: &Ls,
+    mfc: &mut (impl Mfc + ?Sized),
+    [mut lsa, mut ea, mut size]: [u32; 3],
+    tag: u32,
+    c: u32,
+) {
+    while size != 0 {
+        let n = size.min(0x4000);
+        mfc.dma(ls, lsa, ea, n, tag, c);
+        (lsa, ea, size) = (lsa.wrapping_add(n), ea.wrapping_add(n), size - n);
+    }
+}
+
+/// Saves registers 80 to `last` below the stack pointer, and the link, as a lifted function's start
+/// does.
+pub fn save(ls: &mut Ls, gpr: &Regs, last: u32) {
+    let sp = gpr[1][0];
+    for k in 80..=last {
+        ls.set_q(sp.wrapping_sub((k - 79) * 16), Q(gpr[k as usize]));
+    }
+    ls.set_q(sp.wrapping_add(0x10), Q(gpr[0]));
+}
 
 /// Takes `size` bytes off the top of the heap whose bottom and top addresses are at `ea` in
 /// main memory, `align`ed (a power of two), and returns where they are. A full heap gives its

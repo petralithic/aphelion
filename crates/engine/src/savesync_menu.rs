@@ -34,6 +34,15 @@ fn register_nearby(api: *const c_void) {
     unsafe { perihelion_runtime::saves_page::ffi::rsx_host_ui_set_nearby(api.cast::<Nearby>()) };
 }
 
+/// Registers `api` (an `rsx_devices_api` with every function set): the paired devices, and pairing
+/// by itself.
+fn register_devices(api: *const c_void) {
+    type Devices = perihelion_runtime::saves_page::ffi::CDevices;
+    // SAFETY: `api` is aphelion-savesync's `host::menu::CDevices`, laid out as `rsx_devices_api`
+    // (non-null function pointers, the same order), static for the life of the process.
+    unsafe { perihelion_runtime::saves_page::ffi::rsx_host_ui_set_devices(api.cast::<Devices>()) };
+}
+
 #[cfg(not(any(target_os = "android", target_family = "wasm")))]
 mod desktop {
     use aphelion_savesync::host;
@@ -41,7 +50,8 @@ mod desktop {
     use std::time::Duration;
 
     /// The settings the launcher passes, as `KEY=value` lines.
-    const KEYS: [&str; 5] = [
+    const KEYS: [&str; 6] = [
+        "APH_SAVESYNC_AUTO",
         "APH_SAVESYNC_HOME",
         "APH_SAVESYNC_DEVICE",
         "APH_SAVESYNC_RELAYS",
@@ -77,6 +87,7 @@ mod desktop {
         }
         super::register(std::ptr::from_ref(host::menu::c_api()).cast());
         super::register_nearby(std::ptr::from_ref(host::menu::nearby_api()).cast());
+        super::register_devices(std::ptr::from_ref(host::menu::devices_api()).cast());
     }
 }
 
@@ -106,7 +117,7 @@ mod android {
             if f.is_null() {
                 return None;
             }
-            // SAFETY: `const T* name(void)` for both names below (game-files savesync_jni.rs).
+            // SAFETY: `const T* name(void)` for the names below (game-files savesync_jni.rs).
             let get =
                 unsafe { std::mem::transmute::<*mut c_void, extern "C" fn() -> *const c_void>(f) };
             Some(get()).filter(|api| !api.is_null())
@@ -117,6 +128,9 @@ mod android {
         // Absent from an older launcher's library: codes only.
         if let Some(api) = table(c"aph_savesync_nearby_api") {
             super::register_nearby(api);
+        }
+        if let Some(api) = table(c"aph_savesync_devices_api") {
+            super::register_devices(api);
         }
     }
 }
@@ -222,7 +236,7 @@ mod tests {
 
     fn settings(home: &Path, device: &str) -> String {
         format!(
-            "APH_SAVESYNC_HOME={}\nAPH_SAVESYNC_DEVICE={device}\nAPH_SAVESYNC_RELAYS=off\n",
+            "APH_SAVESYNC_HOME={}\nAPH_SAVESYNC_DEVICE={device}\nAPH_SAVESYNC_RELAYS=off\nAPH_SAVESYNC_ALONE=1\n",
             home.display()
         )
     }

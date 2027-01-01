@@ -57,7 +57,7 @@ mod imp {
 
     pub fn message(text: &str) {
         let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
-        let (t, c) = (wide(text), wide("Ratchet & Clank: A Crack in Time"));
+        let (t, c) = (wide(text), wide(crate::boot::game::BOOT.title));
         // SAFETY: NUL-terminated UTF-16 that outlives the call.
         unsafe {
             MessageBoxW(
@@ -205,9 +205,8 @@ mod imp {
             put_env("PS3_HDD0_ROOT", &hdd);
         }
         default_env("APH_HLE_SPURS", "1");
-        default_env("PS3RECOMP_VK_GUEST_PROGRAMS", "1");
         default_env("PS3RECOMP_VK_WINDOW", "1");
-        default_env("PS3_TITLE", "Ratchet & Clank: A Crack in Time");
+        default_env("PS3_TITLE", crate::boot::game::BOOT.title);
         // Translated shaders and driver pipelines kept across runs (the first sight of new
         // scenery otherwise stalls the render thread for seconds); the pipelines seen so far,
         // rebuilt when a driver update made the cache useless; and what each pipeline's shader

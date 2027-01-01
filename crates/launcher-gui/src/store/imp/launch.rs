@@ -8,6 +8,7 @@ use crate::settings_file::{line_key, same_key};
 use crate::store::Store;
 use crate::util::{lower, stamp_now, trim, u8p};
 use aphelion_files::level_check;
+use game_prep::upscalers;
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
@@ -97,9 +98,9 @@ fn sync_folders(set: &mut BTreeMap<String, String>, saves: &Path, data: &Path) {
 const NO_BENCHMARK: &str = "has no benchmark mode, and would play from your own saves. Install the latest release to run the benchmark.";
 
 impl Store {
-    /// Starts the game (or, `prepare`, the shader prepare: no window, no game, every pipeline
+    /// The game, ready to start (or, `prepare`, the shader prepare: no window, no game, every pipeline
     /// in data/cache/pipelinelist.bin built on all cores, then it exits; Windows only).
-    pub fn launch(&mut self, prepare: bool, benchmark: bool) -> Result<Child, String> {
+    pub(crate) fn command(&mut self, prepare: bool, benchmark: bool) -> Result<Command, String> {
         self.reload();
         let g = self.game();
         if !g.ok {
@@ -113,7 +114,7 @@ impl Store {
         let _ = fs::create_dir_all(self.hdd());
         let _ = fs::create_dir_all(self.cache());
         let _ = fs::create_dir_all(self.logs()); // the checks below write there
-        if !prepare && g.title_id == "BCUS98124" {
+        if !prepare && g.title_id == aphelion_games::ACIT.title_id() {
             self.check_levels(&g.root)?;
         }
         if u120 {
@@ -123,7 +124,7 @@ impl Store {
         let eboot = if u120 {
             self.update_elf()
         } else {
-            g.root.join("PS3_GAME").join("USRDIR").join("EBOOT.elf")
+            self.elf_for(&g.root)
         };
         self.seed_caches(&b); // a prepare too: a new build's shipped pipelines are built as well
         // A benchmark plays from a copy of the saves: nothing to back up.
@@ -191,7 +192,10 @@ impl Store {
             (
                 "PS3_UPDATE_PARAM_SFO",
                 if u120 {
-                    u8p(&self.hdd_update().join("game/BCUS98124/PARAM.SFO"))
+                    u8p(&self.hdd_update().join(format!(
+                        "{}/PARAM.SFO",
+                        aphelion_games::ACIT_UPDATE.install_dir
+                    )))
                 } else {
                     String::new()
                 },
@@ -211,6 +215,12 @@ impl Store {
         for (k, v) in own {
             set.insert(k.into(), v);
         }
+        // Without this the cache is in the game's folder, which may be the player's.
+        let hdd1 = self.cache_disk(&g.root);
+        if hdd1 != g.root && !has_ci(&set, "PS3_HDD1_ROOT") {
+            let _ = fs::create_dir_all(&hdd1);
+            set.insert("PS3_HDD1_ROOT".into(), u8p(&hdd1));
+        }
         if prepare {
             set.insert("APH_PREPARE".into(), "1".into());
             set.insert("APH_PREPARE_TAG".into(), b.shader_tag());
@@ -218,7 +228,8 @@ impl Store {
         }
         set.insert("APH_LAUNCHER".into(), "1".into());
         // Neither a prepare nor a benchmark (which plays from a copy) syncs the player's saves.
-        if !prepare && !benchmark {
+        // The launcher syncs the other games' (save_sync.rs).
+        if !prepare && !benchmark && self.prof.syncs_itself() {
             sync_folders(&mut set, &self.saves(), &self.data());
         }
         if benchmark {
@@ -313,6 +324,21 @@ impl Store {
             }
             b.dir.join(self.prof.discs[0].exe)
         };
+        // The maker's upscaler the player chose. The files are given by the launcher alone, never by a mod.
+        for k in ["PH_UPSCALER", "PH_DLSS", "PH_XESS", "PH_FSR"] {
+            set.retain(|s, _| !same_key(s, k));
+        }
+        let wanted = aphelion_settings::release_value(
+            upscalers::KEY,
+            set.get(upscalers::KEY).map(String::as_str),
+        );
+        if !prepare
+            && let Some(told) = wanted
+                .and_then(upscalers::of)
+                .and_then(|u| u.told(&b.dir, &self.data()))
+        {
+            set.extend(told.map(|(k, v)| (k.to_string(), u8p(&v))));
+        }
         if benchmark {
             if !program_has(&exe, b"APH-FEATURE:benchmark-2") {
                 return Err(format!("Build v{} {NO_BENCHMARK}", b.version));
@@ -358,11 +384,21 @@ impl Store {
                 .map_err(|e| format!("Could not start {} ({e}).", u8p(&exe)))?;
             c.stdout(log).stderr(err).process_group(0);
         }
+        Ok(c)
+    }
+
+    /// Starts what [`Self::command`] made ready.
+    pub fn launch(&mut self, prepare: bool, benchmark: bool) -> Result<Child, String> {
+        let mut c = self.command(prepare, benchmark)?;
         // The game keeps this open, so a launcher opened later knows it still runs. Without it
         // (a folder that can't be written) the game starts all the same.
         let _held = (!prepare).then(|| crate::playing::hold(&self.playing_lock(), &mut c).ok());
+        // After that: another launcher that is open sends what is due as long as no game runs.
+        if !prepare && !benchmark {
+            crate::save_sync::game_starts(self);
+        }
         c.spawn()
-            .map_err(|e| format!("Could not start {} ({e}).", u8p(&exe)))
+            .map_err(|e| format!("Could not start {} ({e}).", u8p(Path::new(c.get_program()))))
     }
 
     /// After the game ends: a build that wrote log.txt beside its program (v65 and older) has
@@ -389,12 +425,28 @@ impl Store {
     /// player's Vela Sector, err -139). What it did goes to logs/levels.txt.
     /// Its first run on a game reads all of the archives, 2.8 GB, so the import and the build do it
     /// beside the window; Play then only looks at their headers.
+    /// A folder of the player's is only read: nothing is rebuilt there, and what was checked is
+    /// noted in data/.
     pub fn check_levels(&self, root: &Path) -> Result<(), String> {
         let mut lines = Vec::new();
-        let mut source = level_check::recorded(root);
-        let result = level_check::check_levels(
+        let own = root.join(level_check::STAMPS);
+        let (record, mut source) = if self.in_place(root) {
+            let record = self.level_record();
+            // Earlier versions noted it in the folder: that saves reading 2.8 GB again.
+            if !record.exists()
+                && let Ok(d) = fs::read(&own)
+            {
+                let _ = fs::write(&record, d);
+            }
+            (record, None)
+        } else {
+            (own, level_check::recorded(root))
+        };
+        let result = level_check::check_levels_with(
             root,
-            &level_check::DISC_LEVELS,
+            &record,
+            &self.cache_disk(root),
+            self.prof.game.levels,
             source
                 .as_mut()
                 .map(|s| s as &mut dyn level_check::RepairSource),

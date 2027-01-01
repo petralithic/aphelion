@@ -54,7 +54,8 @@ fn done(set: &Setup, step: Step) -> bool {
 pub fn steps(a: &App) -> Setup {
     let mut set = Setup::read(a.s());
     let g = &a.get;
-    if g.how.is_none() || g.by_hand {
+    // The three files are A Crack in Time's.
+    if g.how.is_none() || g.by_hand || !a.s().prof.is_acit() {
         return set;
     }
     let state = if REST.iter().all(|s| done(&set, *s)) {
@@ -284,6 +285,48 @@ pub fn can_open(a: &App) -> bool {
             || how.is_installed(&a.s().update_dir()))
 }
 
+/// This launcher can open the program on the disc of the game on screen.
+pub fn can_open_disc(a: &App) -> bool {
+    a.get.how.is_some() && !a.s().prof.is_acit() && a.s().disc_program_file().is_file()
+}
+
+/// Opens it, for a game that is built from its disc's own.
+pub fn open_disc_program(a: &mut App) {
+    let Some(how) = a.get.how.clone().filter(|_| can_open_disc(a)) else {
+        return;
+    };
+    a.added.clear();
+    a.run_task(
+        "Opening the game's program",
+        move |s, p| {
+            get::disc_program(
+                &*how,
+                &s.disc_program_file(),
+                &s.own_elf(),
+                s.prof.discs[0].elf_sha256,
+                p,
+            )
+        },
+        |a, r| {
+            match r {
+                Ok(true) => {
+                    a.setup_open = None;
+                    a.added = vec!["The game's program is ready.".into()];
+                }
+                Ok(false) => {}
+                Err(why) => {
+                    a.setup_open = Some(Step::DiscProgram);
+                    a.added = vec![super::Said {
+                        text: why,
+                        help: Some(Step::DiscProgram),
+                    }];
+                }
+            }
+            a.go(setup_screen);
+        },
+    );
+}
+
 /// The system software from another place, or the finished library itself.
 fn add_system(a: &mut App) {
     if let Some(p) = pick_open_file(
@@ -322,6 +365,10 @@ pub fn tick(a: &mut App) -> bool {
     if let Some(got) = a.get.job.as_ref().and_then(Job::finished) {
         a.get.job = None;
         a.get.got = Some(got);
+    }
+    // They are A Crack in Time's files: with another game on screen they wait for it.
+    if !a.s().prof.is_acit() {
+        return false;
     }
     // The files go in place when nothing else is going on, the game least of all.
     if a.get.got.is_some()

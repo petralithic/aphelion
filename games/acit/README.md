@@ -37,11 +37,13 @@ The game's own menus have a **QUIT GAME** row too: the pause menu (START, or Esc
 | Setting | Name in settings.txt | Default | What it does |
 | --- | --- | --- | --- |
 | Graphics preset | (sets the ones below) | | In the in-game menu, sets resolution, filtering and texture quality together. Changing any of them shows Custom. |
-| Internal resolution | `APH_RES_SCALE` | 1x (960x704, as on the PS3) | 0.5x to 4x. Higher is sharper and costs GPU time. |
+| Internal resolution | `APH_RES_SCALE` | 1x (960x704, as on the PS3) | 0.5x to 10x; 4x draws every pixel of a 4K screen. Higher is sharper and costs GPU time and memory; a size the GPU can't draw is lowered. |
 | Smooth edges | `APH_SMOOTH_EDGES` | Off | Anti-aliasing (`fxaa`) for jagged edges. The HUD stays sharp. Takes effect at the next start. |
 | Upscaling | `APH_UPSCALE` | Bilinear | How the image is scaled to the window: bilinear, sharp (bicubic plus sharpening) or nearest (pixelated). |
 | Sharpness | `APH_SHARPNESS` | 50% | Sharpening strength, 0 to 10 (0% to 100%). |
 | Bloom | `APH_BLOOM` | On | The glow around bright things, `on` or `off`. Changes right away from the F1 menu. |
+| Distant detail | `APH_FAR_DETAIL` | Full | `full`, `less` or `least`. Less leaves out things too small to notice far away and draws the game's simpler scenery there. Minimum uses `least`, Low `less`. |
+| Hidden triangles | `APH_TRIANGLE_CULL` | Processor | `1` or `0`. Which chip drops triangles that can't be seen; the picture is the same. `0` leaves them to the graphics chip. |
 | Texture quality | `APH_TEX_QUALITY` | High (original) | Medium and low use smaller textures, for GPUs low on memory. Takes effect after a restart. |
 | Anisotropic filtering | `APH_ANISO` | Off | 2x to 16x, sharper textures at an angle. |
 | Trilinear filtering | `APH_TRILINEAR` | Off | Smoother blending between texture sizes. |
@@ -120,6 +122,11 @@ These aren't in the menus and are still experimental.
 | `APH_TOUCH_DEADZONE` | How much of the touch move stick's travel does nothing, in percent (0 to 40, default 0), so a resting thumb doesn't walk Ratchet off a ledge. |
 | `APH_TOUCH_STICK_RESPONSE` | `fine` makes small moves of the touch move stick slow and full moves full speed, for ledges and puzzles. The default, `linear`, is speed in step with the thumb. |
 | `APH_TOUCH_HAPTICS` | On Android phones with a vibrator, a short, firm buzz each time you press a touch button, so you feel the press without looking. `0` turns it off. Off on other systems. |
+| `APH_TOUCH_BOOTS_PULL` | Boosting on the hoverboots at a ramp or a pad with the touch stick, Ratchet leans toward it. Steering away lets go. `0` turns it off. |
+| `APH_AUTOSAVE_MIN` | Minutes of play between auto saves, besides the game's own at checkpoints: 3 by default, `0` for only at checkpoints. It asks for the save as the levels' scripts do, and a load still starts at the last checkpoint. |
+| `APH_BOOTS_CAM` | The camera swings round behind Ratchet as he rides the hoverboots, and waits a second after you turn it yourself. `touch` does so on touch screens, `1` everywhere, `0` (the default) nowhere. |
+| `APH_BOOTS_STEER` | On the hoverboots, Ratchet rides where the stick points from the camera, also toward it, where the game holds a boost to a right angle. `touch` does so for the touch stick, `1` for every input, `0` (the default) never: in the one ride so far a push straight back turned wider with it. |
+| `APH_BOOTS_TRACE` | `1` logs a `[boots]` line a frame on the hoverboots: the time, his place, speed and heading, the camera's, and the stick and buttons the game read. |
 | `APH_TOUCH_LSTICK` | The on-screen left stick's ring in the lower left. `0` hides it: a thumb anywhere on the lower left still works as a floating stick. On the launcher's Controls page as Left stick. |
 | `APH_TOUCH_RSTICK` | The on-screen right stick, left of the face buttons. A thumb on it anchors there and pushing moves the camera as the controller's right stick does. `0` hides it: swiping on the right still turns the camera. On the launcher's Controls page as Right stick. |
 | `APH_TOUCH_AIM_ASSIST` | Legacy alias for `APH_AIM_ASSIST` (see Controller above). Still read if `APH_AIM_ASSIST` is unset. |

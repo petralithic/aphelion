@@ -111,14 +111,16 @@ pub fn stamp_now() -> String {
 
 /// A file's modification time, local, as `2026-10-24 07:15`; `?` when it can't be read.
 pub fn file_date(p: &Path) -> String {
-    fs::metadata(p).and_then(|m| m.modified()).map_or_else(
-        |_| "?".to_string(),
-        |t| {
-            chrono::DateTime::<chrono::Local>::from(t)
-                .format("%Y-%m-%d %H:%M")
-                .to_string()
-        },
-    )
+    fs::metadata(p)
+        .and_then(|m| m.modified())
+        .map_or_else(|_| "?".to_string(), date_text)
+}
+
+/// A time, local, as `2026-10-24 07:15`.
+pub fn date_text(t: std::time::SystemTime) -> String {
+    chrono::DateTime::<chrono::Local>::from(t)
+        .format("%Y-%m-%d %H:%M")
+        .to_string()
 }
 
 /// What `done` and `total` of a [`Progress`] count.

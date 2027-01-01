@@ -18,7 +18,7 @@ import java.util.concurrent.TimeoutException
  * which only reads them; what [ahead] got is brought in by the caller after [settle].
  */
 internal class SyncGate(
-    /** Blocks on the network: "off", "ok", "missed N" or "error: ..." (SaveSync.fetch). */
+    /** Blocks on the network: "off", "ok", "missed N", "cloud N", "ask..." or "error: ..." (SaveSync.fetch). */
     private val fetch: () -> String,
     /** True ends every network wait now and lets none start (SaveSync.hurry). */
     private val setHurry: (Boolean) -> Unit,
@@ -26,8 +26,11 @@ internal class SyncGate(
 ) {
     enum class State {
         /** No other device is paired. */ OFF,
+        /** A device on this network has saves too: is it the player's? */ ASKS,
         /** Every paired device answered. */ SYNCED,
         /** A paired device is off or out of reach. */ MISSED,
+        /** A paired device is off, but the copy in the player's cloud storage is here. */ CLOUD,
+        /** Only that copy couldn't be reached. */ NO_CLOUD,
         /** Play didn't wait for the answer. */ SKIPPED,
         FAILED,
         /** The last job didn't end: its store may still be open, so nothing is brought in. */ STUCK,
@@ -45,6 +48,10 @@ internal class SyncGate(
     @Volatile var state: State? = null
         private set
 
+    /** The device asked about while [state] is ASKS: id and name. */
+    @Volatile var asks: Pair<String, String>? = null
+        private set
+
     /** Told on the worker thread when an answer arrives. */
     @Volatile var onState: ((State) -> Unit)? = null
 
@@ -53,10 +60,14 @@ internal class SyncGate(
         val s = when {
             said == "off" -> State.OFF
             said == "ok" -> State.SYNCED
+            said == "missed 0" -> State.NO_CLOUD
+            said.startsWith("cloud") -> State.CLOUD
             said.startsWith("missed") -> State.MISSED
+            said.startsWith("ask\t") -> State.ASKS
             else -> State.FAILED
         }
-        val cut = hurried && s != State.SYNCED && s != State.OFF
+        asks = if (s == State.ASKS) said.split('\t').let { Pair(it.getOrElse(1) { "" }, it.getOrElse(2) { "" }) } else null
+        val cut = hurried && s != State.SYNCED && s != State.CLOUD && s != State.OFF
         synchronized(this) { if (cut) last = null else { state = s; doneAt = now() } }
         if (!cut) onState?.invoke(s)
         s
@@ -64,8 +75,14 @@ internal class SyncGate(
 
     private fun fresh(forMs: Long): Boolean { val l = last ?: return false; return !l.isDone || now() - doneAt < forMs }
 
-    /** Asks the other devices for their saves, unless that is under way or was just done. */
-    @Synchronized fun ahead() { if (!held && !fresh(AGAIN_MS)) start() }
+    /** Asks the other devices for their saves, unless that is under way or was just done. With none paired it looks on. */
+    @Synchronized fun ahead() { if (!held && !fresh(if (state == State.OFF) 0 else AGAIN_MS)) start() }
+
+    /** [ahead], whatever was just done: something changed. */
+    @Synchronized fun anew() { if (!held && last?.isDone != false) start() }
+
+    /** The launcher left the screen: nothing looks for new devices any more. */
+    @Synchronized fun rest() { if (!held) { hurry(true); worker.execute { synchronized(this) { if (!held) hurry(false) } } } }
 
     /** Runs [work] (the push after play) when nothing else is syncing. */
     @Synchronized fun later(work: () -> Unit) { if (!held) worker.execute { try { work() } catch (_: RuntimeException) { } } }
@@ -77,7 +94,7 @@ internal class SyncGate(
     fun settle(limitMs: Long): State {
         val answer = synchronized(this) {
             held = true
-            if (fresh(if (state == State.SYNCED) RECENT_MS else AGAIN_MS)) last!! else start()
+            if (fresh(if (state == State.SYNCED || state == State.CLOUD) RECENT_MS else AGAIN_MS)) last!! else start()
         }
         val said = try { answer.get(limitMs, TimeUnit.MILLISECONDS) }
                    catch (_: TimeoutException) { null }

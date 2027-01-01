@@ -109,6 +109,22 @@ fn run_check(pack: &Path) -> ExitCode {
     }
 }
 
+/// sources.tsv after a run: `old`'s lines for keys this run didn't write, then the `new` ones
+/// (each key once). A rerun into the same folder writes its keys again, maybe from another
+/// level, so its line replaces the old one.
+fn merge_sources(old: &str, new: &str) -> String {
+    let key = |l: &str| l.split('\t').next().unwrap_or_default().to_owned();
+    let fresh: HashSet<String> = new.lines().map(key).collect();
+    let mut seen = HashSet::new();
+    let mut out = String::with_capacity(old.len() + new.len());
+    let kept = old.lines().filter(|l| !fresh.contains(&key(l)));
+    for l in kept.chain(new.lines().filter(|l| seen.insert(key(l)))) {
+        out.push_str(l);
+        out.push('\n');
+    }
+    out
+}
+
 /// `extract USRDIR OUT [LEVEL ...] [--global]` (extract.rs).
 fn run_extract(args: &[String]) -> ExitCode {
     let global = args.iter().any(|a| a == "--global");
@@ -149,7 +165,7 @@ fn run_extract(args: &[String]) -> ExitCode {
     }
     let tsv = out.join("sources.tsv");
     let old = std::fs::read_to_string(&tsv).unwrap_or_default();
-    if let Err(e) = std::fs::write(&tsv, old + &sources) {
+    if let Err(e) = std::fs::write(&tsv, merge_sources(&old, &sources)) {
         eprintln!("aph-materials: {}: {e}", tsv.display());
         failed = true;
     }
@@ -1672,6 +1688,19 @@ fn process(key: &str, path: &Path, out: &Path, opt: &Options) -> Result<Material
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_rerun_lists_each_key_once() {
+        let first = "a\tlevel1\nb\tlevel1\n";
+        let once = merge_sources("", first);
+        assert_eq!(once, first);
+        assert_eq!(merge_sources(&once, first), first);
+        // A key written again from another level names that level.
+        assert_eq!(
+            merge_sources(&once, "b\tlevel2\nc\tlevel2\n"),
+            "a\tlevel1\nb\tlevel2\nc\tlevel2\n"
+        );
+    }
 
     #[test]
     fn map_scale_drops_the_levels_above_it_and_never_below_the_source() {

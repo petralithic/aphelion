@@ -22,7 +22,7 @@ unsafe extern "C" {
 
     // The stall watch (sys_ppu_thread.c).
     pub fn ppu_threads_dump_stacks(main_ctx: *mut c_void);
-    /// spu_channels.c: `APH_LINE_RING`, the watched line's recent history.
+    /// Perihelion `spu::watch`: `APH_LINE_RING`, the watched line's recent history.
     pub fn aph_ring_dump();
 
     // Timeline and clocks (sys_timer.c, cellGcmSys.c).
@@ -40,7 +40,7 @@ unsafe extern "C" {
     pub fn ps3_savedata_close() -> c_int;
     pub fn ps3_savedata_busy() -> c_int;
 
-    // The Vulkan RSX backend (rsx_vulkan_backend.c).
+    // The Vulkan RSX backend (rsx_vulkan_backend.h).
     pub fn rsx_vulkan_backend_init(w: u32, h: u32, title: *const c_char) -> c_int;
     pub fn rsx_vulkan_backend_present();
     pub fn rsx_vulkan_backend_pump_messages() -> c_int;
@@ -67,9 +67,13 @@ unsafe extern "C" {
     fn _write(fd: c_int, buf: *const c_void, count: c_uint) -> c_int;
 }
 
+unsafe extern "C" {
+    /// Perihelion: the text to put after each `[perf]` line.
+    pub fn rsx_host_ui_set_perf_extra(f: Option<unsafe extern "C" fn() -> *const c_char>);
+}
+
 #[cfg(target_os = "android")]
 unsafe extern "C" {
-    pub fn rsx_host_ui_set_perf_extra(f: Option<unsafe extern "C" fn() -> *const c_char>);
     pub fn SDL_ShowSimpleMessageBox(
         flags: u32,
         title: *const c_char,

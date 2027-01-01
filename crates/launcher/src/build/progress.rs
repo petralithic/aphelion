@@ -10,8 +10,10 @@
 //! {"event":"log","stage":"lift","line":"..."}
 //! {"event":"skipped","stage":"lift","reason":"unchanged since the last build"}
 //! {"event":"done","binary":"/.../builds/latest/acit","seconds":1234.5}
-//! {"event":"error","stage":"compile","message":"..."}
+//! {"event":"error","stage":"compile","code":"disk-full","message":"..."}
 //! ```
+//!
+//! `message` is for people and may change; `code` doesn't ([`super::Code`]).
 //!
 //! `overall` weighs each stage by how long it usually takes ([`Stage::weight`]).
 
@@ -251,12 +253,13 @@ impl Progress {
         }
     }
 
-    pub fn error(&self, message: &str) {
+    pub fn error(&self, error: &super::Error) {
         if self.json {
             self.emit(&format!(
-                "{{\"event\":\"error\",\"stage\":\"{}\",\"message\":{}}}",
+                "{{\"event\":\"error\",\"stage\":\"{}\",\"code\":\"{}\",\"message\":{}}}",
                 self.stage.id(),
-                json_string(message)
+                error.code().id(),
+                json_string(&error.to_string())
             ));
         }
     }

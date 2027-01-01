@@ -6,6 +6,7 @@ use super::settings_ui::settings_screen;
 use super::{App, Item, Kind, Look, Mark, Place, Said, Screen, button, pill, text};
 use crate::build_step;
 use crate::gfx::{Font, col};
+use crate::profile::GameProfile;
 use crate::setup::{Found, Setup, State, Step, sort};
 use crate::store::{ImportError, Store};
 use crate::sys::{pick_anything, pick_folder, pick_open_file, shell_open};
@@ -31,12 +32,14 @@ pub fn home(a: &mut App) {
     let (done, of) = set.count();
     let next = home_next(a, &set, done, of);
     let playing = a.playing();
+    let here = a.playing_game() == Some(a.cur);
     let ready = set.ready();
     let shaders = ready && super::screens::shaders_offer(a);
     let update = a.up.ready && !playing;
     a.scr = Screen {
         title: a.s().prof.name.into(),
         look: Look::Home,
+        back: super::games_ui::back(a),
         at: if ready {
             1.0
         } else if set.running() && set.next().is_none() {
@@ -57,7 +60,7 @@ pub fn home(a: &mut App) {
     for l in next.lines {
         scr.push(text(l, Font::BODY, col::MIST));
     }
-    if playing {
+    if here {
         scr.push(pill("Stop the game", App::stop_game).gap(16.0));
     } else if let Some(t) = &a.trouble {
         if t.rebuild {
@@ -79,8 +82,30 @@ pub fn home(a: &mut App) {
         ));
         a.scr.push(pill("Build again", build_step::start).gap(8.0));
     }
+    if let Some(what) = build_step::local(&a.s().current_build()) {
+        a.scr
+            .push(text(format!("Local build {what}"), Font::NOTE, col::MIST));
+        if !playing && crate::local_build::before(&a.s().root).is_some() {
+            a.scr
+                .push(pill("Go back to the version before", build_step::go_back).gap(8.0));
+        }
+    }
+    if ready && !playing && a.trouble.is_none() {
+        a.scr.push(
+            pill("Make a shortcut", |a| {
+                match crate::shortcut::make(a.s().prof) {
+                    Ok((title, text)) => a.message(title, text),
+                    Err(e) => a.message("The shortcut couldn't be made", e),
+                }
+            })
+            .gap(16.0),
+        );
+    }
+    // A game that isn't added yet has no settings and no saves.
+    let added = a.s().exists();
+    let several = a.games.len() > 1;
     let scr = &mut a.scr;
-    if update {
+    if update && !several {
         scr.push(pill("See the update", open_updates).gap(16.0));
     }
     if shaders {
@@ -92,15 +117,20 @@ pub fn home(a: &mut App) {
         );
     }
     let nav = |label: &str, f: fn(&mut App)| button(label, "", f).at(Place::Nav);
-    scr.push(nav("Settings", |a| a.go(settings_screen)));
-    scr.push(nav("Saves", |a| a.go(super::saves_screen)));
+    if several {
+        scr.push(nav("All games", |a| a.go(super::games_ui::games_screen)));
+    }
+    if added {
+        scr.push(nav("Settings", |a| a.go(settings_screen)));
+        scr.push(nav("Saves", |a| a.go(super::saves_screen)));
+    }
     scr.push(nav("Help", |a| a.go(help_screen)));
     scr.push(nav("Quit", |a| a.win.push(super::WinReq::Quit)));
 }
 
 fn home_next(a: &App, set: &Setup, done: usize, of: usize) -> Next {
     let name = a.s().prof.name.to_string();
-    if let Some(run) = &a.game {
+    if let Some(run) = a.game.as_ref().filter(|r| r.game == a.cur) {
         let m = run.start.elapsed().as_secs() / 60;
         let mut lines = vec![match m {
             0 => "The game has just started.".to_string(),
@@ -151,12 +181,13 @@ fn home_next(a: &App, set: &Setup, done: usize, of: usize) -> Next {
             }
         }
         None => {
-            let mut lines = vec!["Update 1.20".to_string()];
+            let mut lines = vec![played_version(a.s().prof)];
             if let Some(when) = last_saved(a.s()) {
                 lines.push(format!("Last saved {when}"));
             } else if !a.s().played_before() {
                 lines.push(FIRST_PLAY.into());
             }
+            lines.extend(crate::helper::standing(a.r()).map(String::from));
             Next {
                 word: "Play".into(),
                 title: name,
@@ -164,6 +195,12 @@ fn home_next(a: &App, set: &Setup, done: usize, of: usize) -> Next {
                 act: App::play,
             }
         }
+        Some(Step::Build) if !build_step::makes(a.s().prof) => Next {
+            word: "Set up".into(),
+            title: "Everything is here".into(),
+            lines: vec![crate::setup::cannot_build(a.s().prof)],
+            act: |a| a.go(setup_screen),
+        },
         Some(Step::Build) if build_step::part_built(a.s()) => Next {
             word: "Carry on\nbuilding".into(),
             title: "The build isn't finished".into(),
@@ -197,12 +234,29 @@ fn home_next(a: &App, set: &Setup, done: usize, of: usize) -> Next {
             word: "Set up".into(),
             title: name,
             lines: vec![if done == 0 {
-                "Aphelion plays your own copy of the game. Set up asks for your disc, gets the rest, then builds the game on this computer, once.".to_string()
+                format!(
+                    "Aphelion plays your own copy of the game. Set up asks for your disc, {}then builds the game on this computer, once.",
+                    // Only A Crack in Time needs more than its disc.
+                    if a.s().prof.is_acit() {
+                        "gets the rest, "
+                    } else {
+                        ""
+                    }
+                )
             } else {
                 format!("{done} of {of} steps done. Next: {}.", name_in_line(step))
             }],
             act: |a| a.go(setup_screen),
         },
+    }
+}
+
+/// What Play starts, under the game's name.
+fn played_version(p: &GameProfile) -> String {
+    if p.game.update.is_some() {
+        format!("Update {}", p.version())
+    } else {
+        format!("The disc's version, {}", p.version())
     }
 }
 
@@ -213,7 +267,7 @@ const BUILD_IS: &str = "The build turns your files into a program for this compu
 fn last_saved(s: &Store) -> Option<String> {
     s.save_slots()
         .iter()
-        .map(|sl| sl.join("GAME.SAV"))
+        .map(|sl| s.saved_file(sl))
         .max_by_key(|f| std::fs::metadata(f).and_then(|m| m.modified()).ok())
         .map(|f| file_date(&f))
 }
@@ -226,6 +280,7 @@ const fn name_in_list(s: Step) -> &'static str {
         Step::Update => "Update 1.20",
         Step::Program => "The update's program",
         Step::Library => "A PS3 system file",
+        Step::DiscProgram => "The game's program",
         Step::Files => "The rest of the files",
         Step::SystemTools if cfg!(target_os = "macos") => "Apple's tools",
         Step::SystemTools => "SDL2, from your system",
@@ -239,6 +294,7 @@ const fn name_in_line(s: Step) -> &'static str {
         Step::Update => "update 1.20",
         Step::Program => "the update's program",
         Step::Library => "a PS3 system file",
+        Step::DiscProgram => "the game's program",
         Step::Files => "the rest of the files",
         Step::SystemTools if cfg!(target_os = "macos") => "Apple's tools",
         Step::SystemTools => "SDL2, from your system",
@@ -253,6 +309,7 @@ pub fn step_named(s: &str) -> Option<Step> {
         "update" => Step::Update,
         "program" => Step::Program,
         "library" => Step::Library,
+        "disc-program" => Step::DiscProgram,
         "files" => Step::Files,
         "build" => Step::Build,
         _ => return None,
@@ -260,10 +317,13 @@ pub fn step_named(s: &str) -> Option<Step> {
 }
 
 /// What an open step says, in a line or two.
-const fn about(s: Step) -> &'static str {
-    match s {
+fn about(s: Step, p: &GameProfile) -> String {
+    let text = match s {
         Step::Game => {
-            "Your own copy of the USA disc: a disc image (.iso) with its key file, a .zip, or the folder you dumped."
+            return format!(
+                "Your own copy of the {}: a disc image (.iso) with its key file, a .zip, or the folder you dumped.",
+                p.disc_name()
+            );
         }
         Step::Update => {
             "The update as Sony sends it, a .pkg file. The folder it installs into, BCUS98124, works too."
@@ -274,6 +334,9 @@ const fn about(s: Step) -> &'static str {
         Step::Library => {
             "Part of the PS3's system software: PS3UPDAT.PUP, from the PS3_UPDATE folder of your disc."
         }
+        Step::DiscProgram => {
+            "The disc's own program, opened: EBOOT.elf. The one on the disc, EBOOT.BIN, is locked."
+        }
         // It says more than one thing (get_ui.rs).
         Step::Files => "",
         Step::SystemTools if cfg!(target_os = "macos") => {
@@ -282,11 +345,14 @@ const fn about(s: Step) -> &'static str {
         Step::SystemTools => {
             "Building needs SDL2's development files. In a terminal, run:\nDebian, Ubuntu: sudo apt install libsdl2-dev\nFedora: sudo dnf install sdl2-compat-devel\nArch: sudo pacman -S sdl2-compat"
         }
+        Step::Build if !build_step::makes(p) => "",
         Step::Build => BUILD_IS,
-    }
+    };
+    text.into()
 }
 
 pub fn setup_screen(a: &mut App) {
+    let prof = a.s().prof;
     let set = get_ui::steps(a);
     let next = set.next();
     let game = matches!(set.state(Step::Game), Some(State::Done(_)));
@@ -298,7 +364,17 @@ pub fn setup_screen(a: &mut App) {
         .setup_open
         .or(next)
         .or_else(|| set.running().then_some(Step::Files));
-    let can_get = a.get.how.is_some() && a.get.by_hand;
+    let can_get = a.get.how.is_some() && a.get.by_hand && prof.is_acit();
+    // What opens the disc's program, once there is a disc.
+    let locked = !matches!(set.state(Step::DiscProgram), Some(State::Done(_)));
+    let opens = locked && get_ui::can_open_disc(a);
+    let opener = if opens {
+        Some(OPENS_IT)
+    } else if locked && !game && a.get.how.is_some() {
+        Some(OPENS_LATER)
+    } else {
+        None
+    };
     let news = a.get.end.as_ref().map(|e| get_ui::ending(a, e));
     let line = get_ui::running(a).line.clone();
     let half = a.s().pending_import();
@@ -306,14 +382,18 @@ pub fn setup_screen(a: &mut App) {
         .s()
         .find_old_launchers()
         .into_iter()
-        // Another copy of this version is no source.
-        .find(|o| !name_of(o).contains(crate::profile::LAUNCHER_VERSION));
+        // Another copy of this version is no source, and they had A Crack in Time only.
+        .find(|o| prof.is_acit() && !name_of(o).contains(crate::profile::LAUNCHER_VERSION));
     let added = a.added.clone();
     let apple = a.waiting_for_apple;
     // Nothing added yet: adding everything at once is the thing to do.
     let fresh = done == 0 && half.is_none();
     a.scr = Screen {
-        title: "Set up".into(),
+        title: if a.games.len() > 1 {
+            format!("Set up {}", prof.name)
+        } else {
+            "Set up".into()
+        },
         look: Look::Setup,
         at: done as f32 / of as f32,
         sun: format!("{done} of {of}"),
@@ -343,7 +423,7 @@ pub fn setup_screen(a: &mut App) {
     scr.push(
         pill("Add files", pick_files)
             .accent_if(fresh)
-            .gap(if helped { 12.0 } else { 4.0 })
+            .gap(if helped { 12.0 } else { OUTLINE })
             .new_line(),
     );
     if !cfg!(target_os = "macos") {
@@ -393,8 +473,16 @@ pub fn setup_screen(a: &mut App) {
             let (texts, buttons) = match &files {
                 Some(f) if step == Step::Files => f.clone(),
                 _ => (
-                    vec![text(about(step), Font::BODY, col::MIST)],
-                    step_buttons(step, state, half.as_ref(), apple),
+                    std::iter::once(about(step, prof))
+                        .chain(opener.filter(|_| step == Step::DiscProgram).map(Into::into))
+                        .filter(|t| !t.is_empty())
+                        .map(|t| text(t, Font::BODY, col::MIST))
+                        .collect(),
+                    (opens && step == Step::DiscProgram)
+                        .then(|| pill("Open it", get_ui::open_disc_program))
+                        .into_iter()
+                        .chain(step_buttons(step, state, half.as_ref(), apple, prof))
+                        .collect(),
                 ),
             };
             for t in texts {
@@ -403,12 +491,7 @@ pub fn setup_screen(a: &mut App) {
             let first = !fresh && next == Some(step);
             for (k, p) in buttons.into_iter().enumerate() {
                 let on = p.enabled;
-                // Room for the outline between the text and the first button.
-                let gap = if k == 0 && step == Step::Files {
-                    8.0
-                } else {
-                    p.gap
-                };
+                let gap = if k == 0 { OUTLINE } else { p.gap };
                 scr.push(p.accent_if(k == 0 && first && on).indent(40.0).gap(gap));
             }
         }
@@ -432,6 +515,13 @@ pub fn setup_screen(a: &mut App) {
     }
 }
 
+/// Room between a text and the button under it, for the outline of the one in focus.
+const OUTLINE: f32 = 8.0;
+
+const OPENS_LATER: &str = "After the game is added, Aphelion can open it for you.";
+/// Whom it asks, before it is pressed.
+const OPENS_IT: &str = "Aphelion opens it here, once. For that it reads the keys it needs from RPCS3's public source code on GitHub. Or add EBOOT.elf yourself.";
+
 pub fn how_button(step: Step) -> Item {
     pill("How do I get this?", move |a| {
         a.set_screen(Rc::new(move |a| how_to(a, step)));
@@ -443,6 +533,7 @@ fn step_buttons(
     state: &State,
     half: Option<&aphelion_files::game_import::Pending>,
     waiting_for_apple: bool,
+    prof: &GameProfile,
 ) -> Vec<Item> {
     let done = matches!(state, State::Done(_));
     let how = move || how_button(step);
@@ -524,6 +615,18 @@ fn step_buttons(
             }),
             how(),
         ],
+        Step::DiscProgram => vec![
+            pill(if done { "Replace" } else { "Choose a file" }, |a| {
+                if let Some(p) = pick_open_file(
+                    "Choose the game's opened program, EBOOT.elf",
+                    "EBOOT.elf",
+                    &["elf"],
+                ) {
+                    add_files(a, vec![p]);
+                }
+            }),
+            how(),
+        ],
         Step::Files => Vec::new(),
         Step::SystemTools if cfg!(target_os = "linux") => vec![
             pill("Check again", App::refresh),
@@ -544,6 +647,7 @@ fn step_buttons(
             )
             .enabled(!waiting_for_apple),
         ],
+        Step::Build if !build_step::makes(prof) => Vec::new(),
         Step::Build if done => vec![pill("Build it again", build_step::start)],
         Step::Build => vec![pill("Build the game", build_step::start)],
     }
@@ -551,10 +655,24 @@ fn step_buttons(
 
 /// How to get one file, a step a line.
 fn how_to(a: &mut App, step: Step) {
+    let p = a.s().prof;
+    let disc = format!(
+        "You need the {}, {} (the number is on the disc and its case), and a way to dump it: a PS3 that can run homebrew, or a computer's Blu-ray drive that can read PS3 discs. RPCS3's quickstart guide lists both.",
+        p.disc_name(),
+        p.disc_list()
+    );
+    let size = if p.is_acit() {
+        22
+    } else {
+        p.game.disc_bytes.div_ceil(1_000_000_000)
+    };
+    let dump = format!(
+        "A dump is either a folder with PS3_GAME in it, or a disc image (.iso). A folder is used where it is. An image or a .zip is copied into Aphelion, about {size} GB."
+    );
     let lines: &[&str] = match step {
         Step::Game => &[
-            "You need the USA disc, BCUS98124 (the number is on the disc and its case), and a way to dump it: a PS3 that can run homebrew, or a computer's Blu-ray drive that can read PS3 discs. RPCS3's quickstart guide lists both.",
-            "A dump is either a folder with PS3_GAME in it, or a disc image (.iso). A folder is used where it is. An image or a .zip is copied into Aphelion, about 22 GB.",
+            &disc,
+            &dump,
             "Most disc images are encrypted, and each has a key of its own: a small .dkey file, often in a zip of the same name. Add it too, before or after the image.",
             "Aphelion can't help you find the game. It has to be your own copy.",
         ],
@@ -572,6 +690,10 @@ fn how_to(a: &mut App, step: Step) {
             "It is in the PS3's system software, and your disc has the right version of that, 3.01: the file PS3UPDAT.PUP in the disc's PS3_UPDATE folder. Add that file, or the whole disc's .iso, and Aphelion takes out what it needs.",
             "The newer one PlayStation offers on its support pages doesn't work.",
             "If you have libsre.prx already, decrypted, add that.",
+        ],
+        Step::DiscProgram => &[
+            "It is in your copy of the game, in PS3_GAME/USRDIR, as EBOOT.BIN, and that file is locked. Once the game is added, Open it in Set up makes EBOOT.elf from it. If there is no Open it, your copy has no EBOOT.BIN: copy the disc again, whole.",
+            "If you have it opened already, as EBOOT.elf, add that. It has to be this disc's own: an update's program doesn't work.",
         ],
         Step::Files | Step::SystemTools | Step::Build => &[],
     };
@@ -604,92 +726,137 @@ pub fn add_files(a: &mut App, files: Vec<PathBuf>) {
         a.message("Add files", "Close the game first.");
         return;
     }
+    // The one on screen first: it wins when there are files for two.
+    let games: Vec<&'static GameProfile> = std::iter::once(a.s())
+        .chain(a.games.iter().filter(|s| s.prof != a.s().prof))
+        .map(|s| s.prof)
+        .collect();
     a.run_task(
         "Looking through your files",
         move |s, p| {
             p.set_line("This takes a moment for a big folder.");
-            let found = sort(&files, &|| p.cancelled());
-            let said = if p.cancelled() {
-                Vec::new()
+            let found = sort(&files, &games, &|| p.cancelled());
+            if p.cancelled() {
+                return (found, Some(Vec::new()));
+            }
+            // Another game's: put in once that one is on screen.
+            let other = found
+                .game()
+                .is_some_and(|g| g != s.prof && games.contains(&g));
+            if other {
+                (found, None)
             } else {
-                put_in_place(s, &found, p)
-            };
-            (found, said)
+                let (found, said) = put_in(s, found, p);
+                (found, Some(said))
+            }
         },
         |a, (found, said)| {
-            a.setup_open = None;
-            let set = Setup::read(a.s());
-            a.added = said;
-            if let Some(p) = &found.system {
-                a.added.push(if a.get.how.is_some() {
-                    "Added the PS3 system software. Get the files uses it.".into()
-                } else {
-                    Said {
-                        text: format!(
-                            "{} is the PS3's system software. Set up needs one file out of it, libsre.prx.",
-                            name_of(p)
-                        ),
-                        help: Some(Step::Library),
-                    }
-                });
+            if let Some(said) = said {
+                files_in(a, found, said);
+                return;
             }
-            get_ui::files_added(a, found.system.clone());
-            // Sony's own files need nothing more from the player: they are opened now, or once the game
-            // is there. A disc's software waits for its button unless this is the by-hand list, which has
-            // none.
-            let by_hand = a.get.by_hand && found.system.is_some();
-            let opens = (found.package.is_some() || found.update.is_some() || found.update_zip.is_some())
-                && get_ui::can_open(a);
-            if opens || by_hand {
-                a.get.by_hand = false;
-                let said = std::mem::take(&mut a.added);
-                get_ui::start(a);
-                a.added = said;
+            let to = found
+                .game()
+                .and_then(|g| a.games.iter().position(|s| s.prof == g));
+            a.show_game(to.unwrap_or(a.cur));
+            a.run_task(
+                "Adding your files",
+                move |s, p| put_in(s, found, p),
+                |a, (found, said)| files_in(a, found, said),
+            );
+        },
+    );
+}
+
+/// [`put_in_place`] for the game `s`, and what else was there.
+fn put_in(s: &mut Store, mut found: Found, p: &Progress) -> (Found, Vec<Said>) {
+    found.keep_for(s.prof);
+    let mut said = put_in_place(s, &found, p);
+    for g in &found.also {
+        said.push(
+            format!(
+                "{} was there too. Add one game at a time: add its files again on their own.",
+                g.name
+            )
+            .into(),
+        );
+    }
+    (found, said)
+}
+
+/// The files are where they belong: Set up says so, and a disc image or a .zip is copied in.
+fn files_in(a: &mut App, found: Found, said: Vec<Said>) {
+    a.setup_open = None;
+    let set = Setup::read(a.s());
+    a.added = said;
+    if let Some(p) = &found.system {
+        a.added.push(if a.get.how.is_some() {
+            "Added the PS3 system software. Get the files uses it.".into()
+        } else {
+            Said {
+                text: format!(
+                    "{} is the PS3's system software. Set up needs one file out of it, libsre.prx.",
+                    name_of(p)
+                ),
+                help: Some(Step::Library),
             }
-            if found.is_empty() && a.added.is_empty() {
-                a.added
-                    .push("There was nothing in there that set up needs.".into());
+        });
+    }
+    get_ui::files_added(a, found.system.clone());
+    // Sony's own files need nothing more from the player: they are opened now, or once the game
+    // is there. A disc's software waits for its button unless this is the by-hand list, which has
+    // none.
+    let by_hand = a.get.by_hand && found.system.is_some();
+    let opens = (found.package.is_some() || found.update.is_some() || found.update_zip.is_some())
+        && get_ui::can_open(a);
+    if opens || by_hand {
+        a.get.by_hand = false;
+        let said = std::mem::take(&mut a.added);
+        get_ui::start(a);
+        a.added = said;
+    }
+    if found.is_empty() && a.added.is_empty() {
+        a.added
+            .push("There was nothing in there that set up needs.".into());
+    }
+    a.go(setup_screen);
+    let have_game = matches!(set.state(Step::Game), Some(State::Done(_)));
+    let new_key = !found.keys.is_empty();
+    for k in found.keys {
+        if !a.disc_keys.contains(&k) {
+            a.disc_keys.push(k);
+        }
+    }
+    // An image beside a folder that already works is not copied for nothing. A key added
+    // on its own goes to the image that asked for one.
+    let image = found
+        .game_file
+        .or_else(|| a.locked_image.clone().filter(|_| new_key))
+        .filter(|_| found.game_folder.is_none());
+    if new_key && image.is_none() {
+        a.added.push(
+            if have_game {
+                "That is a disc's key, for an encrypted disc image. The game is already here."
+            } else {
+                "Added a disc's key. Now add the disc image it unlocks (.iso)."
             }
-            a.go(setup_screen);
-            let have_game = matches!(set.state(Step::Game), Some(State::Done(_)));
-            let new_key = !found.keys.is_empty();
-            for k in found.keys {
-                if !a.disc_keys.contains(&k) {
-                    a.disc_keys.push(k);
-                }
-            }
-            // An image beside a folder that already works is not copied for nothing. A key added
-            // on its own goes to the image that asked for one.
-            let image = found
-                .game_file
-                .or_else(|| a.locked_image.clone().filter(|_| new_key))
-                .filter(|_| found.game_folder.is_none());
-            if new_key && image.is_none() {
-                a.added.push(
-                    if have_game {
-                        "That is a disc's key, for an encrypted disc image. The game is already here."
-                    } else {
-                        "Added a disc's key. Now add the disc image it unlocks (.iso)."
-                    }
-                    .into(),
-                );
-                a.refresh();
-            }
-            if let Some(source) = image {
-                if have_game {
-                    let name = name_of(&source);
-                    a.confirm(
+            .into(),
+        );
+        a.refresh();
+    }
+    if let Some(source) = image {
+        if have_game {
+            let name = name_of(&source);
+            a.confirm(
                         "Replace the game?",
                         format!("The game is already here. {name} is copied beside it and takes its place once it is whole."),
                         "Replace",
                         move |a| import_game(a, source.clone()),
                     );
-                } else {
-                    import_game(a, source);
-                }
-            }
-        },
-    );
+        } else {
+            import_game(a, source);
+        }
+    }
 }
 
 /// Puts what was found where it belongs; what to tell the player, a line each.
@@ -709,6 +876,9 @@ fn put_in_place(s: &mut Store, f: &Found, p: &Progress) -> Vec<Said> {
     };
     if let Some(d) = &f.game_folder {
         note("the game", s.use_game_in_place(d));
+    }
+    if let Some((e, _)) = &f.disc_program {
+        note("the game's program", s.add_elf(e));
     }
     // The program before the update: the update keeps the one that is there.
     if let Some(e) = &f.program {
@@ -905,6 +1075,188 @@ mod tests {
         assert_eq!(add(&mut a, &[&iso]), "Added the game.");
         let mut a = app(&t.join("three"));
         assert_eq!(add(&mut a, &[&wrong, &iso, &key]), "Added the game.");
+        std::fs::remove_dir_all(&t).unwrap();
+    }
+
+    /// Four games, three of them only here: each file goes to its own game, whichever is on
+    /// screen, and a game's folder appears when it is added.
+    #[test]
+    fn files_find_their_own_game() {
+        use crate::profile::{ALL, NEXUS, TOD};
+        let t = std::env::temp_dir().join(format!("aph-four-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&t);
+        let root = t.join("Aphelion");
+        let games = ALL.map(|p| Store::new(root.join(p.folder), p));
+        let mut a = App::new(Gfx::new(1280.0, 720.0, 1.0), games.into(), 0);
+        let folders = || -> Vec<String> {
+            ["nexus", "tod", "qfb"]
+                .iter()
+                .filter(|f| root.join(f).exists())
+                .map(ToString::to_string)
+                .collect()
+        };
+        super::super::first_screen(&mut a);
+        assert!(a.scr.games);
+        let row = |a: &App, name: &str| {
+            let i = a.scr.items.iter().find(|i| i.label == name).unwrap();
+            i.sub.clone()
+        };
+        assert_eq!(row(&a, "Tools of Destruction"), "Not added. Early version");
+        assert_eq!(folders(), [""; 0]);
+
+        crate::setup::tests::disc_of(&t.join("dump"), "BCUS99245", &NEXUS);
+        assert_eq!(add(&mut a, &[&t.join("dump")]), "Added the game.");
+        assert_eq!(a.s().prof, &NEXUS);
+        assert_eq!(a.scr.title, "Set up Into the Nexus");
+        assert_eq!(folders(), ["nexus"]);
+        let settings =
+            |f: &str| std::fs::read_to_string(root.join(f).join("data/settings.txt")).unwrap();
+        assert!(settings("nexus").contains("\nGAME="));
+        assert!(!settings("").contains("\nGAME="));
+
+        // An encrypted image names its game too, and the key goes to the one that asked.
+        let (iso, key) = (t.join("tod.iso"), t.join("dump/its.dkey"));
+        crate::store::tests::locked_iso(&iso, "BCUS98127");
+        let hex = format!("{:02x}", crate::store::tests::KEY[0]).repeat(16);
+        std::fs::write(&key, hex).unwrap();
+        assert!(add(&mut a, &[&iso]).contains("Add its key file too"));
+        assert_eq!(a.s().prof, &TOD);
+        assert_eq!(add(&mut a, &[&key]), "Added the game.");
+        assert_eq!(a.s().prof, &TOD);
+        assert_eq!(folders(), ["nexus", "tod"]);
+
+        // A Crack in Time's own page and folder are as they were.
+        a.go(super::super::games_ui::games_screen);
+        assert_eq!(row(&a, "A Crack in Time"), "Not added");
+        assert!(row(&a, "Into the Nexus").starts_with("Can't be built yet"));
+
+        // With a kit that makes it: its opened program, then the build. The program finds its game
+        // from any page.
+        build_step::tests::kit_makes(&["acit", "nexus"]);
+        let elf = t.join("EBOOT.elf");
+        std::fs::write(&elf, crate::profile::NEXUS_ELF).unwrap();
+        assert_eq!(add(&mut a, &[&elf]), "Added the game's program.");
+        assert_eq!(a.s().prof, &NEXUS);
+        assert!(matches!(
+            Setup::read(a.s()).state(Step::DiscProgram),
+            Some(State::Done(_))
+        ));
+        if crate::sys::system_tools() {
+            a.go(super::super::games_ui::games_screen);
+            assert_eq!(row(&a, "Into the Nexus"), "Ready to build. Early version");
+        }
+        std::fs::remove_dir_all(&t).unwrap();
+    }
+
+    #[test]
+    fn the_program_on_the_disc_is_opened() {
+        use crate::get::tests::{Fake, LOCKED_NEXUS};
+        use crate::profile::NEXUS;
+        use game_prep::Error;
+        let t = std::env::temp_dir().join(format!("aph-open-disc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&t);
+        crate::setup::tests::disc_of(&t.join("dump"), "BCUS99245", &NEXUS);
+        let usrdir = t.join("dump/PS3_GAME/USRDIR");
+        let mut s = Store::new(t.join("Aphelion/nexus"), &NEXUS);
+        s.use_game_in_place(&t.join("dump")).unwrap();
+        let mut a = App::new(Gfx::new(1280.0, 720.0, 1.0), vec![s], 0);
+        let fake = std::sync::Arc::new(Fake::default());
+        a.get.how = Some(fake.clone());
+        let press = |a: &mut App| {
+            a.go(setup_screen);
+            assert_eq!(amber(a), ["Open it"]);
+            assert!(a.scr.items.iter().any(|i| i.label == OPENS_IT));
+            get_ui::open_disc_program(a);
+            assert!(a.task.is_some());
+            wait(a);
+            a.added.iter().map(|l| l.text.clone()).collect::<String>()
+        };
+        // Without the locked file there is only the opened one to add.
+        a.go(setup_screen);
+        assert_eq!(amber(&a), ["Choose a file"]);
+
+        // Each failure says why, and leaves nothing behind.
+        std::fs::write(usrdir.join("EBOOT.BIN"), b"SCE\0 another").unwrap();
+        assert!(press(&mut a).contains("isn't the one Aphelion builds"));
+        std::fs::write(usrdir.join("EBOOT.BIN"), LOCKED_NEXUS).unwrap();
+        for (e, says) in [
+            (Error::Offline, "Couldn't reach GitHub"),
+            (Error::Busy(None), "Try again in a while"),
+            (Error::WrongFile, "source code has changed"),
+        ] {
+            *fake.keys.lock().unwrap() = Some(e);
+            assert!(press(&mut a).contains(says), "{says}");
+        }
+        *fake.update.lock().unwrap() = Some(Error::Failed("inner words".into()));
+        assert!(press(&mut a).contains("couldn't prepare them"));
+        *fake.keys.lock().unwrap() = Some(Error::Cancelled);
+        assert_eq!(press(&mut a), "");
+        assert_eq!(
+            [usrdir.clone(), a.s().data()]
+                .iter()
+                .flat_map(|d| std::fs::read_dir(d).unwrap())
+                .filter(|f| {
+                    f.as_ref()
+                        .unwrap()
+                        .file_name()
+                        .to_string_lossy()
+                        .contains("elf")
+                })
+                .count(),
+            0
+        );
+
+        assert_eq!(press(&mut a), "The game's program is ready.");
+        assert!(a.s().disc_program_ok());
+        // Its step stays, ticked, with nothing left to open.
+        assert_eq!(Setup::read(a.s()).count(), (2, 3));
+        a.setup_open = Some(Step::DiscProgram);
+        a.go(setup_screen);
+        let there = |a: &App, l: &str| a.scr.items.iter().any(|i| i.label == l);
+        assert!(there(&a, "Replace") && !there(&a, "Open it") && !there(&a, OPENS_IT));
+        a.setup_open = None;
+        assert_eq!(
+            std::fs::read(usrdir.join("EBOOT.BIN")).unwrap(),
+            LOCKED_NEXUS
+        );
+
+        // A copy that has it opened already needs no keys.
+        assert!(!usrdir.join("EBOOT.elf").exists(), "nothing in the disc's");
+        std::fs::remove_file(a.s().own_elf()).unwrap();
+        std::fs::write(usrdir.join("EBOOT.BIN"), crate::profile::NEXUS_ELF).unwrap();
+        let asked = || fake.asked_keys.load(std::sync::atomic::Ordering::Relaxed);
+        let before = asked();
+        assert_eq!(press(&mut a), "The game's program is ready.");
+        assert_eq!(asked(), before);
+        std::fs::remove_dir_all(&t).unwrap();
+    }
+
+    /// One game has no list and no way to one; the four that are offered have both.
+    #[test]
+    fn several_games_open_on_their_list() {
+        let t = std::env::temp_dir().join(format!("aph-one-game-{}", std::process::id()));
+        std::fs::create_dir_all(&t).unwrap();
+        let open = |n| {
+            let games = crate::profile::offered(false)
+                .take(n)
+                .map(|p| Store::new(t.join(p.folder), p))
+                .collect();
+            let mut a = App::new(Gfx::new(1280.0, 720.0, 1.0), games, 0);
+            super::super::first_screen(&mut a);
+            a
+        };
+        let link = |a: &App| a.scr.items.iter().any(|i| i.label == "All games");
+
+        let mut a = open(1);
+        assert!(a.is_home() && !a.scr.games && a.s().prof.is_acit());
+        assert!(!link(&a) && a.scr.back.is_none());
+        a.go(setup_screen);
+        assert!(!link(&a));
+
+        let mut a = open(4);
+        assert!(a.scr.games && a.games.len() == 4);
+        a.go(home);
+        assert!(link(&a) && a.scr.back.is_some());
         std::fs::remove_dir_all(&t).unwrap();
     }
 

@@ -5,18 +5,27 @@
 
 mod access;
 mod bindings_ui;
+pub mod direct;
 mod draw;
+mod games_ui;
 pub use draw::zoom;
+pub use games_ui::first_screen;
 mod get_ui;
+pub use get_ui::clean;
+mod delete_ui;
 mod screens;
 mod settings_ui;
 mod setup_ui;
+mod sync_page;
+mod sync_ui;
+mod upscaler_ui;
 
 pub use screens::{
     backups_screen, help_screen, logs_screen, mods_screen, saves_screen, updates_screen,
 };
 pub use settings_ui::{settings_screen, text_size};
 pub use setup_ui::{LEAVE_IT, home, setup_screen};
+pub use sync_page::sync_screen;
 
 use crate::gfx::{Font, Gfx, Rect, col};
 use crate::store::{Outcome, ReleaseInfo, Store, compare_versions, fetch_latest_release};
@@ -222,6 +231,8 @@ pub struct Screen {
     pub sun: String,
     pub back: Option<Act>,
     pub build: Option<Act>,
+    /// The game list: no one game is on screen.
+    pub games: bool,
 }
 
 impl Screen {
@@ -343,6 +354,8 @@ pub struct Task {
 const STARTED: Duration = Duration::from_secs(15);
 
 pub struct GameRun {
+    /// Which of `App::games`.
+    game: usize,
     pub child: Child,
     pub start: Instant,
     stopped: bool,
@@ -371,8 +384,9 @@ struct Script {
 
 pub struct App {
     pub g: Gfx,
-    /// A Crack in Time, Into the Nexus.
+    /// The games offered. A Crack in Time is the first.
     pub games: Vec<Store>,
+    /// The one on screen.
     pub cur: usize,
     pub scr: Screen,
     pub focus: i32,
@@ -424,6 +438,10 @@ pub struct App {
     pub waiting_for_apple: bool,
     /// "The rest of the files", fetched beside the window.
     pub get: get_ui::Get,
+    /// Save sync beside the window.
+    pub sync: sync_ui::Sync,
+    /// Started with `--play`.
+    direct: Option<direct::Direct>,
     minute: u64,
     drawn_at: Instant,
     /// Something changed off the input path: draw.
@@ -438,7 +456,6 @@ impl App {
             path: PathBuf::from(p),
             next: Instant::now(),
         });
-        games.iter().for_each(get_ui::clean);
         Self {
             g,
             games,
@@ -479,6 +496,8 @@ impl App {
             apple_at: Instant::now(),
             waiting_for_apple: false,
             get: get_ui::Get::default(),
+            sync: sync_ui::Sync::default(),
+            direct: None,
             minute: 0,
             drawn_at: Instant::now(),
             changed: true,
@@ -510,6 +529,19 @@ impl App {
 
     pub fn is_home(&self) -> bool {
         self.scr.look == Look::Home
+    }
+
+    /// Puts game `n` on screen; what was said about the last one goes.
+    pub fn show_game(&mut self, n: usize) {
+        if n == self.cur {
+            return;
+        }
+        self.cur = n;
+        self.setup_open = None;
+        self.added.clear();
+        self.trouble = None;
+        self.disc_keys.clear();
+        self.locked_image = None;
     }
 
     /// Glides the ship to `at`, or puts it there at once.
@@ -712,8 +744,13 @@ impl App {
         let p = Arc::new(Progress::default());
         let (tx, rx) = channel();
         let mut store = self.games[game].clone();
+        // A job may change the saves a sync beside the window reads.
+        let sync = self.sync.job.take();
         let pw = p.clone();
         std::thread::spawn(move || {
+            if let Some(sync) = sync {
+                sync.finish();
+            }
             let r: Box<dyn Any + Send> = Box::new(f(&mut store, &pw));
             let _ = tx.send((store, r));
         });
@@ -745,13 +782,29 @@ impl App {
 
     // ---- the game process ---------------------------------------------------------------------
 
-    /// The game runs, started by this launcher or by one that closed since.
+    /// A game runs, started by this launcher or by one that closed since.
     pub fn playing(&self) -> bool {
-        self.game.is_some() || crate::playing::running(&self.s().playing_lock())
+        self.playing_game().is_some()
+    }
+
+    /// Which one. Only one runs at a time.
+    pub fn playing_game(&self) -> Option<usize> {
+        self.game.as_ref().map(|r| r.game).or_else(|| {
+            self.games
+                .iter()
+                .position(|s| crate::playing::running(&s.playing_lock()))
+        })
     }
 
     pub fn start_game(&mut self, benchmark: bool) {
         if self.game.is_some() {
+            return;
+        }
+        if let Some(other) = self.playing_game().filter(|n| *n != self.cur) {
+            self.message(
+                format!("{} is open", self.games[other].prof.name),
+                "One game runs at a time. Close it first.",
+            );
             return;
         }
         if self.playing() {
@@ -767,6 +820,10 @@ impl App {
     }
 
     fn start_game_now(&mut self, benchmark: bool) {
+        sync_ui::before_play(self, benchmark, move |a| a.launch_game(benchmark));
+    }
+
+    fn launch_game(&mut self, benchmark: bool) {
         // The controller goes to the game: reading it here would compete with it.
         self.pad = None;
         match self.sm().launch(false, benchmark) {
@@ -777,6 +834,7 @@ impl App {
             Ok(child) => {
                 self.trouble = None;
                 self.game = Some(GameRun {
+                    game: self.cur,
                     child,
                     start: Instant::now(),
                     stopped: false,
@@ -784,7 +842,9 @@ impl App {
                 });
                 // `minimize`, the default until 1.0.4, now closes too (`tick`).
                 let w = self.s().ini.get_or("while_playing", "close");
-                if w == "hide" {
+                if direct::game_started(self) {
+                    // Out of sight, until the game ends.
+                } else if w == "hide" {
                     self.win.push(WinReq::Hide);
                 } else if w != "stay" {
                     self.win.push(WinReq::Minimize);
@@ -816,12 +876,17 @@ impl App {
     }
 
     fn game_exited(&mut self, code: u32, run: &GameRun) {
+        let on_list = self.scr.games;
+        self.show_game(run.game);
         self.sm().collect_log();
         let secs = run.start.elapsed().as_secs();
         let log = read_text(&self.s().log(), 1 << 12);
         self.trouble = trouble(code, run.stopped, secs, &log, crate::sys::cpu_has_avx2());
-        self.win.push(WinReq::Restore);
-        if self.is_home() {
+        if !direct::game_ended(self) {
+            self.win.push(WinReq::Restore);
+        }
+        // What went wrong is said on the game's own page.
+        if self.is_home() || (on_list && self.trouble.is_some()) {
             self.go(home);
         } else {
             self.refresh();
@@ -889,23 +954,25 @@ impl App {
     fn quiet_update_arrived(&mut self, rel: ReleaseInfo) {
         self.remember_release(rel);
         if self.task.is_none()
-            && (self.is_home() || self.scr.title == "Updates" || self.scr.title == "Help")
+            && (self.is_home()
+                || self.scr.games
+                || self.scr.title == "Updates"
+                || self.scr.title == "Help")
         {
             self.refresh();
         }
         let Some(r) = self.up.rel.clone() else { return };
         let inst = self.r().installed_release(crate::profile::LAUNCHER_VERSION);
         let finish = self.up.ready && compare_versions(&r.tag, &inst).is_eq();
-        let u120_only = finish && !screens::nexus_behind(self);
         if self.up.ready
             && !self.up.asked
             && self.task.is_none()
             && self.game.is_none()
             && !r.url.is_empty()
-            && !(u120_only && self.r().ini.get("u120_finish_offered") == r.tag)
+            && !(finish && self.r().ini.get("u120_finish_offered") == r.tag)
         {
             self.up.asked = true;
-            if u120_only {
+            if finish {
                 let rm = self.rm();
                 rm.ini.put("u120_finish_offered", &r.tag);
                 rm.ini.save();
@@ -913,12 +980,7 @@ impl App {
             let mut text = String::new();
             if finish {
                 text = format!(
-                    "The launcher you updated from could not install {}. Download {} once more to put it in.\n\n",
-                    if u120_only {
-                        "the update 1.20 build"
-                    } else {
-                        "Into the Nexus's new build"
-                    },
+                    "The launcher you updated from could not install the update 1.20 build. Download {} once more to put it in.\n\n",
                     r.name
                 );
             }
@@ -1165,6 +1227,7 @@ impl App {
             "start"
                 if self.ov.ty == OvType::None
                     && self.scr.build.is_some()
+                    && !self.scr.games
                     && self.game.is_none()
                     && self.s().game().ok
                     && self.s().current_build().version != 0 =>
@@ -1283,7 +1346,7 @@ impl App {
             self.closing = true;
             return false;
         }
-        true
+        !sync_ui::hold_close(self)
     }
 
     // ---- the tick -----------------------------------------------------------------------------
@@ -1314,6 +1377,7 @@ impl App {
             let run = self.game.take().expect("game");
             self.changed = true;
             self.game_exited(code, &run);
+            sync_ui::game_ended(self);
         }
         // One started by a launcher that closed: Home follows when it starts or ends.
         if self.game.is_none() && self.elsewhere.1.elapsed() > Duration::from_secs(1) {
@@ -1330,6 +1394,7 @@ impl App {
             && run.start.elapsed() > STARTED
             && self.task.is_none()
             && self.script.is_none()
+            && self.direct.is_none()
             && !matches!(
                 self.s().ini.get_or("while_playing", "close").as_str(),
                 "hide" | "stay"
@@ -1344,7 +1409,19 @@ impl App {
             self.changed = true;
             self.quiet_update_arrived(rel);
         }
+        if sync_ui::tick(self) {
+            self.win.push(WinReq::Quit);
+        }
+        direct::tick(self);
         self.script_poll();
+        // The screens that say which games can be built.
+        if self.ov.ty == OvType::None
+            && (self.scr.games || matches!(self.scr.look, Look::Home | Look::Setup))
+            && crate::build_step::kit_news()
+        {
+            self.refresh();
+            self.changed = true;
+        }
         let mut draw = std::mem::take(&mut self.changed) | get_ui::tick(self);
         // Files dropped together arrive one by one.
         if !self.dropped.is_empty()
@@ -1438,43 +1515,58 @@ impl App {
             .map_or((line.as_str(), ""), |(c, a)| (c, trim(a)));
         let arg = arg.to_string();
         match cmd {
-            "key" => {
-                let k = match arg.as_str() {
-                    "UP" => Some(Key::Up),
-                    "DOWN" => Some(Key::Down),
-                    "LEFT" => Some(Key::Left),
-                    "RIGHT" => Some(Key::Right),
-                    "ENTER" => Some(Key::Enter),
-                    "ESC" => Some(Key::Esc),
-                    "HOME" => Some(Key::Home),
-                    "END" => Some(Key::End),
-                    "TAB" => Some(Key::Tab),
-                    _ => None,
-                };
-                if let Some(k) = k {
-                    self.key(k);
-                }
-            }
+            "key" => match key_named(&arg) {
+                Some(k) => self.key(k),
+                None => not_understood(&line),
+            },
             "drop" => self.drop_file(PathBuf::from(arg)),
-            "step" => self.setup_open = setup_ui::step_named(&arg),
+            "step" => match setup_ui::step_named(&arg) {
+                Some(s) => self.setup_open = Some(s),
+                None => not_understood(&line),
+            },
             "pick" => crate::sys::queue_pick(PathBuf::from(arg)),
             "shot" => {
                 self.update_working();
                 self.settle();
                 self.draw_frame();
-                if let Some(png) = self.g.png() {
-                    let _ = std::fs::write(&arg, png);
+                match self.g.png().map(|png| std::fs::write(&arg, png)) {
+                    Some(Ok(())) => {}
+                    Some(Err(e)) => eprintln!("script: {arg}: {e}"),
+                    None => eprintln!("script: no picture for {arg}"),
                 }
             }
-            "wait" => {
-                if let Some(s) = &mut self.script {
-                    s.next = Instant::now() + Duration::from_millis(arg.parse().unwrap_or(0));
-                }
-            }
+            "wait" => match (arg.parse(), &mut self.script) {
+                (Ok(ms), Some(s)) => s.next = Instant::now() + Duration::from_millis(ms),
+                _ => not_understood(&line),
+            },
             "quit" => self.win.push(WinReq::Quit),
-            _ => {}
+            "" => {}
+            _ => not_understood(&line),
         }
     }
+}
+
+/// A script's key by name, in any case ("Enter" is ENTER).
+fn key_named(name: &str) -> Option<Key> {
+    const KEYS: [(&str, Key); 9] = [
+        ("UP", Key::Up),
+        ("DOWN", Key::Down),
+        ("LEFT", Key::Left),
+        ("RIGHT", Key::Right),
+        ("ENTER", Key::Enter),
+        ("ESC", Key::Esc),
+        ("HOME", Key::Home),
+        ("END", Key::End),
+        ("TAB", Key::Tab),
+    ];
+    KEYS.iter()
+        .find(|(n, _)| n.eq_ignore_ascii_case(name))
+        .map(|&(_, k)| k)
+}
+
+/// A script line that does nothing is said, or a test goes on as if it had worked.
+fn not_understood(line: &str) {
+    eprintln!("script: not understood: {line}");
 }
 
 /// "About 25 minutes left", from a guess in seconds.
@@ -1617,5 +1709,19 @@ mod trouble_tests {
         );
         assert_eq!(trouble(0, false, 60, avx2, false), None);
         assert_eq!(trouble(137, true, 60, "", false), None);
+    }
+}
+
+#[cfg(test)]
+mod script_tests {
+    use super::*;
+
+    #[test]
+    fn keys_are_known_in_any_case_and_others_are_not() {
+        assert!(matches!(key_named("ENTER"), Some(Key::Enter)));
+        assert!(matches!(key_named("Enter"), Some(Key::Enter)));
+        assert!(matches!(key_named("esc"), Some(Key::Esc)));
+        assert!(key_named("Escape").is_none());
+        assert!(key_named("").is_none());
     }
 }

@@ -14,8 +14,15 @@ pub mod broad_query;
 pub mod broad_static;
 pub mod broad_touch;
 pub mod caustics;
+pub mod cloth;
 pub mod contact_here;
+pub mod direct;
+pub mod dust;
+pub mod effects;
 pub mod fields;
+pub mod groups;
+pub mod igpm;
+pub mod joints;
 pub mod lanes;
 pub mod moby_bounds;
 pub mod moby_prerender;
@@ -32,18 +39,45 @@ pub mod narrow_ray;
 pub mod narrow_seg;
 pub mod narrow_shape;
 pub mod particles;
+pub mod physics;
 pub mod record_sort;
 pub mod render_mats;
+pub mod sea;
+pub mod shapes;
 pub mod simd;
+pub mod skeleton;
+pub mod sound;
 pub mod spu_ops;
+#[cfg(test)]
+mod test_mem;
 pub mod tie_box;
 pub mod tie_cull;
 pub mod tie_loops;
 pub mod tie_render;
+pub mod tiny;
 pub mod vtx;
+pub mod vtx_host;
 pub mod vtx_job;
+pub mod walkers;
 pub mod wavy_mesh;
 pub mod xform_consts;
+
+/// The parts of local store a Rust kernel leaves as they were, where the lifted code keeps what
+/// nothing reads after it.
+#[derive(Clone, Debug, Default)]
+pub struct Dead(pub [std::ops::Range<u32>; 5]);
+
+impl Dead {
+    pub fn contains(&self, a: usize) -> bool {
+        self.0.iter().any(|r| r.contains(&(a as u32)))
+    }
+}
+
+impl From<std::ops::Range<u32>> for Dead {
+    fn from(r: std::ops::Range<u32>) -> Self {
+        Self([r, 0..0, 0..0, 0..0, 0..0])
+    }
+}
 
 /// Where the jobs keep their DMA guard windows: words 0 and 1 for GETs, 2 and 3 for PUTs.
 pub const GUARD: u32 = 0x3FEA0;

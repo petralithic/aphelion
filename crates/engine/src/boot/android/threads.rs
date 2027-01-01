@@ -5,7 +5,7 @@
 use super::log::direct;
 use super::plan::{self, Cpus, GuestNames, Plan};
 use std::ffi::{c_char, c_int, c_long};
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::AtomicI64;
 use std::sync::{Mutex, OnceLock};
 
 /// Set once, by [`cpu_policy`] in the launch, before the game's threads start; read by every
@@ -80,7 +80,7 @@ pub fn cpu_policy() {
         place(0, fast);
     }
     // The top core is the main thread's (crates/engine/src/acit/waits.rs).
-    crate::acit::waits::g_acit_main_core_own.store(i32::from(p.main_core_own), Ordering::Relaxed);
+    crate::boot::game::main_core_own(p.main_core_own);
     direct(&p.line());
     if p.spill {
         direct("[android] SPU lanes: mid and small cores (APH_SPU_SPILL)");

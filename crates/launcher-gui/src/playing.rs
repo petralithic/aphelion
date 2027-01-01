@@ -9,7 +9,16 @@ use std::process::Command;
 /// The lock, for `game`, which inherits the open file. Dropped here once it has started. None when
 /// a game holds it.
 pub fn hold(lock: &Path, game: &mut Command) -> io::Result<Option<File>> {
-    let Some(f) = take(lock)? else {
+    // Somebody who only looks has it for a moment.
+    let mut held = take(lock)?;
+    for _ in 0..5 {
+        if held.is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        held = take(lock)?;
+    }
+    let Some(f) = held else {
         return Ok(None);
     };
     inherit(&f, game)?;
@@ -22,7 +31,7 @@ pub fn running(lock: &Path) -> bool {
 }
 
 #[cfg(unix)]
-fn take(lock: &Path) -> io::Result<Option<File>> {
+pub fn take(lock: &Path) -> io::Result<Option<File>> {
     let f = File::options()
         .create(true)
         .truncate(false)
@@ -37,7 +46,7 @@ fn take(lock: &Path) -> io::Result<Option<File>> {
 
 /// Opened so that nobody else can open it: a lock would belong to this process alone.
 #[cfg(windows)]
-fn take(lock: &Path) -> io::Result<Option<File>> {
+pub fn take(lock: &Path) -> io::Result<Option<File>> {
     use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION;
     match File::options()

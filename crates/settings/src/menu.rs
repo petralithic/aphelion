@@ -153,7 +153,7 @@ impl Row {
 
 const OFF_ON: &[Choice] = &[("0", "Off"), ("1", "On")];
 const SHOWN: &[Choice] = &[("0", "Hidden"), ("1", "Shown")];
-const HOLD: &[Choice] = &[("hold", "Hold"), ("toggle", "Press")];
+const HOLD: &[Choice] = &[("hold", "Hold"), ("toggle", "Toggle")];
 const VOLUME: &[Choice] = &[
     ("0", "Off"),
     ("0.1", "10%"),
@@ -259,9 +259,9 @@ pub const MENU: &[Row] = &[
     row(DISPLAY, "APH_PRESENT_MODE", "VSync")
         .help("On never tears. Low latency reacts fastest but can tear. Variable refresh suits G-Sync, FreeSync and ProMotion.")
         .of("mailbox", &[("mailbox", "On, newest frame"), ("fifo", "On, every frame"), ("vrr", "Variable refresh"), ("immediate", "Off, low latency")]).mac("immediate"),
-    row(DISPLAY, "APH_FPS_CAP", "Frame rate").restart()
+    row(DISPLAY, "APH_FPS_CAP", "Frame rate")
         .help("No limit is fastest. Match the screen stops at your screen's rate. Steady 30 is for slow devices.")
-        .of("unlocked", &[("unlocked", "No limit"), ("auto", "Cooler (60, 45 or 30)"), ("30", "Steady 30"), ("60", "60"), ("display", "Match the screen"), ("90", "90"), ("120", "120"), ("144", "144"), ("165", "165"), ("240", "240")]),
+        .of("unlocked", &[("unlocked", "No limit"), ("auto", "Cooler (60, 45 or 30)"), ("30", "Steady 30"), ("40", "40"), ("60", "60"), ("display", "Match the screen"), ("90", "90"), ("120", "120"), ("144", "144"), ("165", "165"), ("240", "240")]),
     row(DISPLAY, "APH_ASPECT", "Picture shape")
         .help("Your screen's shape shows more of the world on a wide screen. The others add bars, or stretch the picture.")
         .of("native", &[("native", "Your screen's"), ("16:9", "16:9"), ("16:10", "16:10"), ("21:9", "21:9"), ("32:9", "32:9"), ("stretch", "Stretched")]),
@@ -285,21 +285,29 @@ pub const MENU: &[Row] = &[
 
     // ---- Graphics ----
     row(GRAPHICS, "preset", "Graphics preset")
-        .help("Sets resolution, texture quality and distant textures together. Original looks as it did on the PS3.")
-        .of("original", &[("low", "Low"), ("medium", "Medium"), ("high", "High"), ("ultra", "Ultra"), ("original", "Original")])
+        .help("Sets resolution, textures, glow and distant detail. Minimum is for older phones. Original looks as it did on the PS3.")
+        .of("original", &[("minimum", "Minimum"), ("low", "Low"), ("medium", "Medium"), ("high", "High"), ("ultra", "Ultra"), ("original", "Original")])
         .bundle(&[
-            ("low", &[("APH_RES_SCALE", "0.75"), ("APH_ANISO", "0"), ("APH_TRILINEAR", "0"), ("APH_TEX_QUALITY", "low")]),
-            ("medium", &[("APH_RES_SCALE", "1"), ("APH_ANISO", "2"), ("APH_TRILINEAR", "1"), ("APH_TEX_QUALITY", "medium")]),
-            ("high", &[("APH_RES_SCALE", "1.5"), ("APH_ANISO", "4"), ("APH_TRILINEAR", "1"), ("APH_TEX_QUALITY", "high")]),
-            ("ultra", &[("APH_RES_SCALE", "2"), ("APH_ANISO", "16"), ("APH_TRILINEAR", "1"), ("APH_TEX_QUALITY", "high")]),
-            ("original", &[("APH_RES_SCALE", "1"), ("APH_ANISO", "0"), ("APH_TRILINEAR", "0"), ("APH_TEX_QUALITY", "high")]),
+            ("minimum", &[("APH_RES_SCALE", "0.5"), ("APH_ANISO", "0"), ("APH_TRILINEAR", "0"), ("APH_TEX_QUALITY", "low"), ("APH_BLOOM", "off"), ("APH_FAR_DETAIL", "least")]),
+            ("low", &[("APH_RES_SCALE", "0.75"), ("APH_ANISO", "0"), ("APH_TRILINEAR", "0"), ("APH_TEX_QUALITY", "low"), ("APH_BLOOM", "on"), ("APH_FAR_DETAIL", "less")]),
+            ("medium", &[("APH_RES_SCALE", "1"), ("APH_ANISO", "2"), ("APH_TRILINEAR", "1"), ("APH_TEX_QUALITY", "medium"), ("APH_BLOOM", "on"), ("APH_FAR_DETAIL", "full")]),
+            ("high", &[("APH_RES_SCALE", "1.5"), ("APH_ANISO", "4"), ("APH_TRILINEAR", "1"), ("APH_TEX_QUALITY", "high"), ("APH_BLOOM", "on"), ("APH_FAR_DETAIL", "full")]),
+            ("ultra", &[("APH_RES_SCALE", "2"), ("APH_ANISO", "16"), ("APH_TRILINEAR", "1"), ("APH_TEX_QUALITY", "high"), ("APH_BLOOM", "on"), ("APH_FAR_DETAIL", "full")]),
+            ("original", &[("APH_RES_SCALE", "1"), ("APH_ANISO", "0"), ("APH_TRILINEAR", "0"), ("APH_TEX_QUALITY", "high"), ("APH_BLOOM", "on"), ("APH_FAR_DETAIL", "full")]),
         ]),
-    row(GRAPHICS, "APH_BATTERY_SAVER", "Battery saver").restart()
-        .help("A steady 60 for less power and heat. It decides some of the settings below while it's on.")
-        .of("0", OFF_ON),
+    // No restart: the limit holds at once (engine `limit`). Battery saver's picture is the start's.
+    row(GRAPHICS, "heat", "Heat and battery")
+        .help("Stops at 60 (less when hot), 40 or 30. The last two also draw a simpler picture, from the next start.")
+        .of("full", &[("full", "Full speed"), ("cool", "Cool (60)"), ("cooler", "Cooler (40)"), ("coolest", "Coolest (30)")])
+        .bundle(&[
+            ("full", &[("APH_BATTERY_SAVER", "0"), ("APH_FPS_CAP", "unlocked"), ("APH_CPU_MODE", "efficient")]),
+            ("cool", &[("APH_BATTERY_SAVER", "0"), ("APH_FPS_CAP", "auto"), ("APH_CPU_MODE", "efficient")]),
+            ("cooler", &[("APH_BATTERY_SAVER", "1"), ("APH_FPS_CAP", "40"), ("APH_CPU_MODE", "efficient")]),
+            ("coolest", &[("APH_BATTERY_SAVER", "1"), ("APH_FPS_CAP", "30"), ("APH_CPU_MODE", "efficient")]),
+        ]),
     row(GRAPHICS, "APH_RES_SCALE", "Resolution").restart()
         .help("How sharp the game is drawn. 100% is the PS3's picture; more needs a faster graphics chip.")
-        .of("1", &[("0.5", "50%"), ("0.75", "75%"), ("1", "100%"), ("1.5", "150%"), ("2", "200%"), ("3", "300%"), ("4", "400%")]),
+        .of("1", &[("0.5", "50%"), ("0.75", "75%"), ("1", "100%"), ("1.5", "150%"), ("2", "200%"), ("3", "300%"), ("4", "400%"), ("5", "500%"), ("6", "600%"), ("8", "800%"), ("10", "1000%")]),
     row(GRAPHICS, "APH_UPSCALE", "Upscaling")
         .help("How the picture is fitted to your screen. Sharp keeps edges crisp; Pixels leaves them blocky.")
         .of("bilinear", &[("bilinear", "Smooth"), ("sharp", "Sharp"), ("nearest", "Pixels")]),
@@ -321,6 +329,9 @@ pub const MENU: &[Row] = &[
     row(GRAPHICS, "APH_BLOOM", "Glow around lights")
         .help("The soft glow around bright things. Off is a little faster.")
         .of("on", &[("off", "Off"), ("on", "On")]),
+    row(GRAPHICS, "APH_FAR_DETAIL", "Distant detail").restart()
+        .help("Less skips far things too small to see and simplifies scenery there. Faster in big places.")
+        .of("full", &[("full", "Full"), ("less", "Less"), ("least", "Least")]),
 
     // ---- Sound ----
     row(SOUND, "sfxVolume", "Sound effect volume").game().bar("0.6", VOLUME)
@@ -441,8 +452,8 @@ pub const MENU: &[Row] = &[
     row(CONTROLS, "APH_BIND_L1", "Look around").sub(KEYS).does(Does::Keys),
     row(CONTROLS, "APH_BIND_TRIANGLE", "Choose a weapon").sub(KEYS).does(Does::Keys)
         .help("Hold it for the weapon ring."),
-    row(CONTROLS, "APH_BIND_L3", "Sprint").sub(KEYS).does(Does::Keys)
-        .help("Hold it to run faster."),
+    row(CONTROLS, "APH_BIND_L3", "Left stick click").sub(KEYS).does(Does::Keys)
+        .help("What the game does with L3."),
     row(CONTROLS, "APH_BIND_R3", "Right stick click").sub(KEYS).does(Does::Keys)
         .help("What the game does with R3."),
     row(CONTROLS, "APH_BIND_CIRCLE", "Circle button").sub(KEYS).does(Does::Keys)
@@ -499,8 +510,8 @@ pub const MENU: &[Row] = &[
     row(CONTROLS, "APH_PAD_L1", "Look around").sub(BUTTONS).does(Does::Buttons),
     row(CONTROLS, "APH_PAD_TRIANGLE", "Choose a weapon").sub(BUTTONS).does(Does::Buttons)
         .help("Hold it for the weapon ring."),
-    row(CONTROLS, "APH_PAD_L3", "Sprint").sub(BUTTONS).does(Does::Buttons)
-        .help("Clicking the left stick."),
+    row(CONTROLS, "APH_PAD_L3", "Left stick click").sub(BUTTONS).does(Does::Buttons)
+        .help("What the game does with L3."),
     row(CONTROLS, "APH_PAD_R3", "Right stick click").sub(BUTTONS).does(Does::Buttons)
         .help("What the game does with R3."),
     row(CONTROLS, "APH_PAD_CIRCLE", "Circle button").sub(BUTTONS).does(Does::Buttons)
@@ -535,8 +546,11 @@ pub const MENU: &[Row] = &[
         .help("Hold it to fire, and slide the same thumb to aim.")
         .of("0", SHOWN),
     row(CONTROLS, "APH_TOUCH_LSTICK", "Left stick").sub(TOUCH).on(On::Android)
-        .help("Double-tap and hold it to sprint. On the hoverboots, push it all the way to boost.")
+        .help("On the hoverboots, push it all the way to boost.")
         .of("1", SHOWN),
+    row(CONTROLS, "APH_TOUCH_BOOTS_PULL", "Hoverboot steering help").sub(TOUCH).on(On::Android).restart()
+        .help("Boosting at a ramp or a pad, Ratchet leans toward it. Steer away and it lets go.")
+        .of("1", OFF_ON),
     row(CONTROLS, "APH_TOUCH_RSTICK", "Right stick").sub(TOUCH).on(On::Android)
         .help("Hidden, dragging anywhere on the right still turns the camera.")
         .of("1", SHOWN),
@@ -579,9 +593,6 @@ pub const MENU: &[Row] = &[
     row(GAMEPLAY, "APH_CAM_DIST", "Camera distance")
         .help("How far behind Ratchet the camera stays.")
         .bar("100", &[("50", "50%"), ("60", "60%"), ("70", "70%"), ("80", "80%"), ("90", "90%"), ("100", "100%"), ("110", "110%"), ("120", "120%"), ("130", "130%"), ("140", "140%"), ("150", "150%"), ("160", "160%"), ("170", "170%"), ("180", "180%"), ("190", "190%"), ("200", "200%")]),
-    row(GAMEPLAY, "APH_SPRINT", "Sprint").restart()
-        .help("How much faster Ratchet runs while you hold the left stick in, or Left Shift.")
-        .of("1.5", &[("0", "Off"), ("1.25", "25% faster"), ("1.5", "50% faster"), ("1.75", "75% faster"), ("2", "Twice as fast")]),
     row(GAMEPLAY, "APH_LONG_RANGE_SHOTS", "Long-range shots").restart()
         .help("Bullets reach far enemies. Damage stays the same. Off is the game's own range.")
         .of("1", OFF_ON),
@@ -591,6 +602,15 @@ pub const MENU: &[Row] = &[
     row(GAMEPLAY, "APH_EASY_BOOTS", "Easier hoverboot trial").restart()
         .help("On Molonoth: no time limit, and 10 flares to find instead of 23.")
         .of("touch", &[("touch", "With touch"), ("1", "Always"), ("0", "Never")]),
+    row(GAMEPLAY, "APH_BOOTS_CAM", "Hoverboot camera turns by itself").restart()
+        .help("On hoverboots, the camera swings round behind Ratchet. Turn it yourself and it waits a second.")
+        .of("0", &[("touch", "On touch screens"), ("1", "On"), ("0", "Off")]),
+    row(GAMEPLAY, "APH_AUTOSAVE_MIN", "Auto save while you play").restart()
+        .help("Besides the saves at checkpoints. Loading still starts at the last checkpoint.")
+        .of("3", &[("0", "Only at checkpoints"), ("3", "Every 3 minutes"), ("5", "Every 5 minutes"), ("10", "Every 10 minutes")]),
+    row(GAMEPLAY, "APH_BOOTS_STEER", "Hoverboots steer by the camera").restart()
+        .help("Ratchet rides where you push the stick, also toward the camera. Off, a boost that way goes sideways.")
+        .of("0", &[("touch", "On touch screens"), ("1", "On"), ("0", "Off")]),
     row(GAMEPLAY, "APH_ALL_CUTSCENES_SKIPPABLE", "Skip any cutscene").restart()
         .help("Also the ones the game doesn't let you skip.")
         .of("1", OFF_ON),
@@ -638,12 +658,10 @@ pub const MENU: &[Row] = &[
     row(ACCESS, "APH_AIM_ASSIST", "Aim assist").restart()
         .help("How hard shots are pulled toward enemies. Automatic helps more on a touch screen.")
         .of("", &[("", "Automatic"), ("0", "The game's own"), ("125", "Light"), ("175", "Strong"), ("250", "Very strong")]),
-    row(ACCESS, "APH_AIM_MODE", "Aim").help("Hold the button to aim, or press it once to start and again to stop.").of("hold", HOLD),
-    row(ACCESS, "APH_L1_MODE", "Look").help("Hold the button to look around, or press it once to start and again to stop.").of("hold", HOLD),
-    row(ACCESS, "APH_R1_MODE", "Fire").help("Hold the button to keep firing, or press it once to start and again to stop.").of("hold", HOLD),
-    row(ACCESS, "APH_R2_MODE", "Wrench").help("Hold the button, or press it once to start and again to stop.").of("hold", HOLD),
-    row(ACCESS, "APH_SPRINT_MODE", "Sprinting").restart()
-        .help("Hold the button to sprint, or press it once to start and again to stop.").of("hold", HOLD),
+    row(ACCESS, "APH_AIM_MODE", "Aim").help("Hold: aims while you hold the button. Toggle: press once to start and again to stop.").of("hold", HOLD),
+    row(ACCESS, "APH_L1_MODE", "Look").help("Hold: looks around while you hold the button. Toggle: press once to start and again to stop.").of("hold", HOLD),
+    row(ACCESS, "APH_R1_MODE", "Fire").help("Hold: fires while you hold the button. Toggle: press once to start and again to stop.").of("hold", HOLD),
+    row(ACCESS, "APH_R2_MODE", "Wrench").help("Hold: works while you hold the button. Toggle: press once to start and again to stop.").of("hold", HOLD),
 
     // ---- Saves ----
     row(SAVES, "sync", "Back up and sync").does(Does::Sync)
@@ -695,6 +713,10 @@ pub const MENU: &[Row] = &[
 /// The settings with no row, and why.
 pub const FILE_ONLY: &[(&str, &str)] = &[
     ("APH_SHADOW_MB", "memory tuning"),
+    (
+        "APH_TRIANGLE_CULL",
+        "for trying on phones; the picture is the same",
+    ),
     ("APH_GPU_SUBMIT_DRAWS", "for testing"),
     ("APH_CORE_SWAP", "for testing"),
     ("APH_PERF_HINTS", "for testing"),
@@ -944,6 +966,52 @@ mod tests {
         for v in ["display", "120", "144", "unlocked"] {
             assert!(table.choices.iter().any(|(c, _)| *c == v), "launchers: {v}");
             assert!(row.choices.iter().any(|c| c.0 == v), "menu: {v}");
+        }
+    }
+}
+
+/// The settings Perihelion answers by itself, whichever game runs. The others are read by A Crack in Time's own
+/// code, or nobody has seen what they do in another game: a row there would change nothing.
+const ANY_GAME: &[&str] = &[
+    "APH_DISPLAY_MODE",
+    "APH_WINDOW_SIZE",
+    "APH_BEST_MODE",
+    "APH_PRESENT_MODE",
+    "APH_FPS",
+    "APH_RES_SCALE",
+    "APH_UPSCALE",
+    "APH_SHARPNESS",
+    "APH_TEX_QUALITY",
+    "APH_ANISO",
+    "APH_SWAP_SHOULDERS",
+    "APH_DS_RUMBLE",
+    "APH_MENU_TEXT",
+    "trophies",
+    "APH_TRILINEAR",
+    "RSX_ENG_TEX_MB",
+    "APH_PRESENT_PACE",
+    "APH_CPU_MODE",
+    "save-log",
+    "file",
+];
+
+/// Whether the row is for every game.
+#[must_use]
+pub fn any_game(r: &Row) -> bool {
+    ANY_GAME.contains(&r.key)
+}
+
+#[cfg(test)]
+mod any_game_tests {
+    use super::*;
+
+    #[test]
+    fn every_games_rows_are_rows_and_need_no_other() {
+        for k in ANY_GAME {
+            let r = MENU.iter().find(|r| r.key == *k);
+            let r = r.unwrap_or_else(|| panic!("{k} has no row"));
+            assert!(r.does != Does::Game && r.sub.is_empty(), "{k}");
+            assert!(r.when.is_none_or(|(on, _)| ANY_GAME.contains(&on)), "{k}");
         }
     }
 }

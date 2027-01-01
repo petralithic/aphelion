@@ -20,8 +20,7 @@
 //!
 //! The wrapper goes in at the draw engine's next present
 //! (`rsx_draw_engine_set_backend_wrap`), only when a pack or a dump is configured, so a
-//! default run is exactly today's. On Android the backend table has one more slot
-//! (`set_half_rate`, ps3recomp-android.patch); the hook knows it, and the patch asserts it.
+//! default run is exactly today's.
 //!
 //! Foliage rides on the pack, by surface: `scatter.txt` adds copies of each plant in the
 //! same draw (also for surfaces the pack holds no model of; [`DENSE_FOLIAGE`]: how many, and

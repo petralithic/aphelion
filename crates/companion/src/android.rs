@@ -160,8 +160,8 @@ pub extern "C" fn acit_companion_take_equip() -> c_int {
 }
 
 /// The runtime's level-archive hook (Perihelion `ppu_fs_on_level_open`, set at load by
-/// [`APH_COMPANION_INIT`]): a level's `level_cached.psarc` was opened, and its folder names
-/// the level.
+/// [`APH_COMPANION_INIT`]): a level's `level_uncached.psarc` was opened, and its folder names
+/// the level. The game opens the next level's `level_cached.psarc` ahead of time, but not that one.
 ///
 /// # Safety
 /// `path` is null or a NUL-terminated string.

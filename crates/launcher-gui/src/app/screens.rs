@@ -5,7 +5,7 @@ use super::settings_ui::settings_screen;
 use super::setup_ui::home;
 use super::{App, button, header, option, pill, text};
 use crate::gfx::{Font, col};
-use crate::profile::{ACIT, LAUNCHER_VERSION, NEXUS};
+use crate::profile::{ACIT, LAUNCHER_VERSION};
 use crate::store::{ReleaseInfo, ShaderStatus, compare_versions};
 use crate::sys::{pick_folder, pick_open_file, pick_save_file, shell_open};
 use crate::util::{file_date, format_size, name_of, stamp_now, stem_of, u8p};
@@ -30,6 +30,14 @@ pub fn bring_over_launcher(a: &mut App, old: PathBuf) {
                 move |s, p| s.migrate_from_launcher(&old, p),
                 |a, r| {
                     let ok = r.is_ok();
+                    let linked = crate::shortcut::place(a.s().prof).is_some_and(|p| p.exists());
+                    let r = r.map(|text| {
+                        if linked {
+                            text + "\n\nYour shortcut to the game still starts the earlier Aphelion. \"Make a shortcut\" changes that."
+                        } else {
+                            text
+                        }
+                    });
                     a.done_or_error("Done", r);
                     if ok {
                         a.go(home);
@@ -77,6 +85,8 @@ fn mod_detail(a: &mut App, id: &str) {
     let en = a.s().enabled_mods();
     let pos = en.iter().position(|x| x == id);
     let on = pos.is_some();
+    // Its removal takes the build out too, so Play never starts one that has no entry.
+    let build = crate::build_step::stands_for_local(a.s(), &m.dir);
     let back: super::Act = Rc::new(|a: &mut App| a.go(mods_screen));
     a.scr = super::Screen {
         title: m.name.clone(),
@@ -143,6 +153,14 @@ fn mod_detail(a: &mut App, id: &str) {
     let dir = m.dir.clone();
     scr.push(button("Open its folder", "", move |_| shell_open(&dir)));
     let (rid, rname, rdir) = (id.to_string(), m.name.clone(), m.dir);
+    if build {
+        scr.push(button(
+            "Remove",
+            "Goes back to the version before",
+            crate::build_step::go_back,
+        ));
+        return;
+    }
     scr.push(button("Remove", "Deletes its folder", move |a| {
         let rid = rid.clone();
         a.confirm(
@@ -326,10 +344,13 @@ pub fn backups_screen(a: &mut App) {
 }
 
 pub fn saves_screen(a: &mut App) {
-    let s = a.s();
+    let s = a.s().clone();
+    let id = s.prof.game.id;
     let slots = s.save_slots();
     let bk = s.backup_list();
     let saves = s.saves();
+    let synced = crate::helper::standing(a.r()).is_some();
+    let undo = s.replaced_saves().len();
     a.scr = super::Screen {
         title: "Saves".into(),
         back: Some(Rc::new(|a: &mut App| a.go(home))),
@@ -343,7 +364,7 @@ pub fn saves_screen(a: &mut App) {
         let name = name_of(sl);
         let slot = name.rsplit('_').next().unwrap_or(&name);
         scr.push(text(
-            format!("Slot {slot}, saved {}", file_date(&sl.join("GAME.SAV"))),
+            format!("Slot {slot}, saved {}", file_date(&s.saved_file(sl))),
             Font::BODY,
             col::CREAM,
         ));
@@ -365,10 +386,10 @@ pub fn saves_screen(a: &mut App) {
         .gap(4.0),
     );
     scr.push(
-        button("Export saves", "To a .zip you choose", |a| {
+        button("Export saves", "To a .zip you choose", move |a| {
             let Some(z) = pick_save_file(
                 "Export saves",
-                &format!("acit-saves-{}.zip", stamp_now()),
+                &format!("{id}-saves-{}.zip", stamp_now()),
                 "zip",
             ) else {
                 return;
@@ -414,6 +435,21 @@ pub fn saves_screen(a: &mut App) {
         })
         .enabled(!slots.is_empty()),
     );
+    scr.push(
+        button(
+            "Delete saves",
+            "Choose which; a copy is kept",
+            super::delete_ui::open,
+        )
+        .enabled(!slots.is_empty()),
+    );
+    if undo > 0 {
+        scr.push(button(
+            "Undo a sync",
+            "Go back to a save that was replaced or deleted",
+            |a| a.go(super::delete_ui::undo_screen),
+        ));
+    }
     let n = bk.len();
     scr.push(
         button(
@@ -427,6 +463,15 @@ pub fn saves_screen(a: &mut App) {
         )
         .enabled(n > 0),
     );
+    scr.push(button(
+        "Save sync",
+        if synced {
+            "On: the same saves on all your devices"
+        } else {
+            "The same saves on all your devices"
+        },
+        |a| a.go(super::sync_screen),
+    ));
     scr.push(button(
         "Bring saves over from another folder",
         "An earlier Aphelion, or RACiT: its saves and settings",
@@ -458,10 +503,6 @@ pub fn saves_screen(a: &mut App) {
 // download, then a confirmation, then the install. The quiet check when the launcher opens
 // only offers it; it never installs anything by itself.
 
-/// The Into the Nexus build that ships with this launcher version. A launcher whose installer
-/// did not know nexus/builds left it behind, so the same release is offered once more.
-const NEXUS_BUILD: u32 = 107;
-
 fn top_build(dir: &Path, exes: &[&str], update120: bool) -> u32 {
     let mut top = 0;
     for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
@@ -484,15 +525,6 @@ fn top_build(dir: &Path, exes: &[&str], update120: bool) -> u32 {
     top
 }
 
-pub fn nexus_behind(a: &App) -> bool {
-    let Some(n) = a.games.get(1) else {
-        return false;
-    };
-    let exes: Vec<&str> = NEXUS.discs.iter().map(|d| d.exe).collect();
-    let top = top_build(&n.builds_dir(), &exes, false);
-    top > 0 && top < NEXUS_BUILD
-}
-
 /// macOS releases ship A Crack in Time's update 1.20 build too; a launcher whose installer
 /// dropped that folder is offered the same release once more.
 fn u120_behind(a: &App) -> bool {
@@ -505,7 +537,7 @@ fn u120_behind(a: &App) -> bool {
 
 pub fn release_newer(a: &App, tag: &str) -> bool {
     let c = compare_versions(tag, &a.r().installed_release(LAUNCHER_VERSION));
-    c.is_gt() || (c.is_eq() && (nexus_behind(a) || u120_behind(a)))
+    c.is_gt() || (c.is_eq() && u120_behind(a))
 }
 
 fn check_for_updates(a: &mut App) {
@@ -747,6 +779,7 @@ pub fn logs_screen(a: &mut App) {
 
 pub fn help_screen(a: &mut App) {
     let running = a.playing();
+    let acit = a.s().prof.is_acit();
     let ready = a.s().game().ok;
     let built = a.s().current_build().version != 0;
     let update = a.up.ready;
@@ -787,7 +820,11 @@ pub fn help_screen(a: &mut App) {
     scr.push(header("Your game"));
     scr.push(button(
         "Your files",
-        "The game, the update and the rest: what is there, and replacing it",
+        if acit {
+            "The game, the update and the rest: what is there, and replacing it"
+        } else {
+            "The game: what is there, and replacing it"
+        },
         |a| a.go(super::setup_screen),
     ));
     if ready && built {
@@ -814,30 +851,17 @@ pub fn help_screen(a: &mut App) {
             .enabled(!running),
         );
     }
-    scr.push(header("On your phone"));
-    scr.push(
-        button(
-            "Make the game file for Android",
-            if ready && built {
-                when(
-                    running,
-                    "What Aphelion on your phone needs, from your own copy",
-                )
-            } else {
-                "What Aphelion on your phone needs, once the game is built here"
+    // The mods are A Crack in Time's own.
+    if acit {
+        scr.push(header("Extras"));
+        scr.push(button(
+            "Mods",
+            "Turn them on or off, and add your own",
+            |a| {
+                a.go(mods_screen);
             },
-            crate::build_step::start_android,
-        )
-        .enabled(!running && ready && built),
-    );
-    scr.push(header("Extras"));
-    scr.push(button(
-        "Mods",
-        "Turn them on or off, and add your own",
-        |a| {
-            a.go(mods_screen);
-        },
-    ));
+        ));
+    }
     scr.push(header("Aphelion"));
     scr.push(button(
         "Updates",

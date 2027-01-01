@@ -6,6 +6,7 @@
 //! already in main memory, in the frame's heap. Some modules also work out how a sprite is
 //! turned, and put that among the commands for the vertices to share.
 
+use crate::jobs::simd::map;
 use perihelion_runtime::spu::Q;
 use perihelion_runtime::spu::float::Fpu;
 use perihelion_runtime::spu::ls::{Ls, cmd};
@@ -280,7 +281,7 @@ fn v4<L: Lanes>(_: &L, m: [W; 4]) -> [L::V; 4] {
 /// `rows` by the rows of `m`, the first and third products and the others summed apart.
 #[inline(always)]
 fn in_frame<L: Lanes>(o: &mut L, rows: [W; 3], m: [L::V; 4]) -> [W; 3] {
-    rows.map(|v| {
+    map!(rows, |v| {
         let v = L::v(v);
         let a = o.fm(m[0], splat::<0, L>(v));
         let a = o.fma(m[2], splat::<2, L>(v), a);

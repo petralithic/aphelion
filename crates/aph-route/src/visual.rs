@@ -175,7 +175,7 @@ pub fn compare(
 
 /// The settings that change what a capture shows. The route copies the owner's settings.txt,
 /// so a reference belongs to these values, not only to a version and scale.
-const VISUAL_KEYS: [&str; 13] = [
+const VISUAL_KEYS: [&str; 14] = [
     "APH_RES_SCALE",
     "APH_SMOOTH_EDGES",
     "APH_ANISO",
@@ -185,6 +185,7 @@ const VISUAL_KEYS: [&str; 13] = [
     "APH_SHARPNESS",
     "APH_BRIGHTNESS",
     "APH_BLOOM",
+    "APH_FAR_DETAIL",
     "APH_FOV",
     "APH_CAM_DIST",
     "APH_ASPECT",

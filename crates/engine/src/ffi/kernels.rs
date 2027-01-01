@@ -5,47 +5,63 @@ use std::cell::UnsafeCell;
 use crate::jobs::broad_cmd::Contacts;
 use crate::jobs::contact_here::{self, Guest, Here};
 use crate::jobs::narrow_cmd::Ran;
+use crate::replay::{self, Job, Xfer};
 
-/// A recorded PUT: where it went and the bytes it wrote.
+/// A recorded transfer: where in main memory and the bytes.
 pub(super) type Put = (u32, Vec<u8>);
+/// What a GET brought from where, and how many PUTs the run had done.
+type Get = (Put, usize);
+
+/// A transfer of the lifted run, and whether it was a lock line's.
+type Seen = (bool, Xfer);
 
 thread_local! {
-    /// The lifted run's PUTs, while check mode is recording them on this thread.
-    static LIFTED_PUTS: RefCell<Option<Vec<Put>>> = const { RefCell::new(None) };
+    /// The lifted run's local store and its transfers, while check mode is recording them on this
+    /// thread.
+    static LIFTED_XFERS: RefCell<Option<(*const u8, Vec<Seen>)>> = const { RefCell::new(None) };
 }
 
-/// Most PUTs one lifted run records. A run that never reaches [`check`] (the lifted code left
-/// through `spu_halt`'s longjmp) would otherwise record every later PUT on its thread until the
-/// next check; past the cap recording stops, and that check then reports a PUT mismatch.
-pub(super) const MAX_LIFTED_PUTS: usize = 1 << 16;
-
-/// The runtime's PUT hook while check mode is on: notes this thread's PUTs during a lifted
-/// run, then hands every PUT to the hook it replaced. Called from C on every thread, so it must
-/// not panic: `try_with` because the thread-local may already be gone while a thread exits.
-extern "C" fn put_seen(ea: u32, size: u32) {
-    let _ = LIFTED_PUTS.try_with(|l| {
+/// The runtime's transfer hook while check mode is on: notes this thread's GETs and PUTs during a
+/// lifted run, then hands every one to the hook it replaced. The bytes are the local store's: in
+/// main memory the game's own threads can have changed them by now. Called from C on every thread,
+/// so it must not panic: `try_with` because the thread-local may already be gone while a thread
+/// exits.
+extern "C" fn xfer_seen(ctx: *const c_void, c: u32, lsa: u32, ea: u32, size: u32) {
+    let _ = LIFTED_XFERS.try_with(|l| {
         if let Ok(mut l) = l.try_borrow_mut()
-            && let Some(puts) = l.as_mut()
+            && let Some((ls, xfers)) = l.as_mut()
+            && (lsa as usize) < LS_SIZE
         {
-            if puts.len() >= MAX_LIFTED_PUTS {
+            if xfers.len() >= MAX_LIFTED_XFERS {
                 *l = None;
                 return;
             }
-            let mut bytes = vec![0u8; size as usize];
-            // SAFETY: the bytes the PUT just wrote, in guest memory.
-            unsafe { aph_vm_read(ea, bytes.as_mut_ptr(), size) };
-            puts.push((ea, bytes));
+            let n = (size as usize).min(LS_SIZE - lsa as usize);
+            // SAFETY: inside the running context's local store, on its own thread.
+            let bytes = unsafe { std::slice::from_raw_parts(ls.add(lsa as usize), n) };
+            let xfer = Xfer {
+                put: c & 0x40 == 0,
+                lsa,
+                ea,
+                data: bytes.to_vec().into(),
+            };
+            xfers.push((c & 0x80 != 0, xfer));
         }
     });
-    // SAFETY: forwards to the runtime's own hook, as if ours weren't there.
-    unsafe { aph_put_hook_prev(ea, size) };
+    // SAFETY: forwards to the hook that was there, as if ours weren't.
+    unsafe { aph_xfer_hook_prev(ctx, c, lsa, ea, size) };
 }
 
-/// Puts [`put_seen`] in front of the runtime's PUT hook, once.
-pub(super) fn chain_put_hook() {
+/// Most transfers one lifted run records. A run that never reaches [`check`] (the lifted code left
+/// through `spu_halt`'s longjmp) would otherwise record every later one on its thread until the
+/// next check; past the cap recording stops, and that check then reports a PUT mismatch.
+const MAX_LIFTED_XFERS: usize = 1 << 16;
+
+/// Puts [`xfer_seen`] in front of the runtime's hook, once.
+pub(super) fn chain_xfer_hook() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     // SAFETY: the C side saves the old hook before installing ours.
-    ONCE.call_once(|| unsafe { aph_put_hook_chain(put_seen) });
+    ONCE.call_once(|| unsafe { aph_xfer_hook_chain(xfer_seen) });
 }
 
 /// The runtime's MFC for one SPU context.
@@ -60,12 +76,16 @@ impl Mfc for CtxMfc {
         // SAFETY: as above.
         unsafe { aph_spu_wait_all(self.0, mask) }
     }
+    fn view(&mut self, _ls: &Ls, ea: u32, size: u32) -> Option<View> {
+        // SAFETY: as above.
+        unsafe { aph_spu_view(self.0, ea, size) }
+    }
 }
 
 impl LockMfc for CtxMfc {
     fn atomic_stat(&mut self) -> u32 {
         // SAFETY: as above.
-        unsafe { aph_spu_rdch(self.0, 27) }
+        unsafe { aph_spu_rdch(self.0, RD_ATOMIC_STAT) }
     }
     fn clock(&mut self) -> u32 {
         // SAFETY: as above.
@@ -89,6 +109,8 @@ pub(super) struct Recording<'a> {
     stat: u32,
     /// Which of `puts` are lock lines.
     lines: Vec<usize>,
+    /// What the GETs brought, with this run's own PUTs over it.
+    gets: Vec<Get>,
 }
 
 impl Recording<'_> {
@@ -185,6 +207,8 @@ impl Mfc for Recording<'_> {
         self.inner.dma(ls, lsa, eal, size, tag, c);
         for (at, ea, n) in brought {
             self.lay_over(at, ea, n);
+            let done = self.puts.len();
+            self.gets.push(((ea, ls.bytes_at(at, n as usize)), done));
         }
     }
     fn wait_all(&mut self, mask: u32) {
@@ -213,7 +237,7 @@ pub(super) type Regs = [[u32; 4]; 128];
 /// One kernel: its switch, its counters and the function itself.
 pub(super) struct Kernel {
     pub(super) name: &'static str,
-    var: &'static str,
+    pub(super) var: &'static str,
     /// How it runs when its switch is unset or set to anything but `0`, `1` or `check`.
     default: Mode,
     /// When this says so, the kernel runs lifted whatever its switch says: another check
@@ -225,12 +249,15 @@ pub(super) struct Kernel {
     kept: u128,
     /// The part of local store the kernel leaves as it was, for the entry registers: check mode
     /// doesn't compare it.
-    dead: fn(&Regs) -> std::ops::Range<u32>,
+    dead: fn(&Regs) -> Dead,
     /// A word that says how long the run took: its local store address, and where it is in the
     /// last PUT. Check mode takes the lifted run's.
     time: Option<(u32, usize)>,
     /// Whether that word is in every PUT of a line instead: a job that times each thing it does.
     each_timed: bool,
+    /// A program of the sound's job manager, which keeps no guard windows and lets the SPU's
+    /// interrupts on: a kernel has nothing they could stop partway.
+    sound: bool,
     // Statistics only: nothing else is ordered by them, so they're Relaxed, and a log line
     // may pair counts read a moment apart.
     checked: AtomicU64,
@@ -319,7 +346,8 @@ impl Kernel {
             name,
             var,
             kept,
-            dead: |_| 0..0,
+            dead: |_| Dead::default(),
+            sound: false,
             time: None,
             each_timed: false,
             default: Mode::Native,
@@ -340,9 +368,8 @@ impl Kernel {
         self
     }
 
-    /// For now, a kernel that is off by default on x86-64: there [`Fpu`] has no host form yet and
-    /// works its floats out with integers, which made the lifted code much quicker. To go once
-    /// [`Fpu`] has one and the kernel beats the lifted code there too.
+    /// For now, a kernel that is off by default on x86-64: the render matrices, which have not been
+    /// timed there yet.
     pub(super) const fn lifted_on_x86(self) -> Self {
         if cfg!(target_arch = "x86_64") {
             self.off_by_default()
@@ -352,8 +379,14 @@ impl Kernel {
     }
 
     /// A kernel that doesn't write the lifted function's own stack frame.
-    pub(super) const fn without(mut self, dead: fn(&Regs) -> std::ops::Range<u32>) -> Self {
+    pub(super) const fn without(mut self, dead: fn(&Regs) -> Dead) -> Self {
         self.dead = dead;
+        self
+    }
+
+    /// A program of the sound's job manager ([`Kernel::sound`]).
+    pub(super) const fn of_the_sound(mut self) -> Self {
+        self.sound = true;
         self
     }
 
@@ -393,8 +426,7 @@ impl Kernel {
 pub(super) static BOUNDS: Kernel =
     Kernel::new("aph-bounds", "APH_NATIVE_BOUNDS", KEPT, |ls, gpr, mfc| {
         moby_bounds::batch(ls, gpr, mfc, Fpu::current())
-    })
-    .lifted_on_x86();
+    });
 // The transform job also leaves its last tag status in r2. With `APH_INLINE_XFORM=check` the
 // queued job always runs the lifted code, so that check compares the Rust kernel (inline) with
 // the lifted SPU code rather than with itself.
@@ -410,8 +442,7 @@ pub(super) static XFORM: Kernel = Kernel::new(
 pub(super) static COLLIDE: Kernel =
     Kernel::new("aph-collide", "APH_NATIVE_COLLIDE", KEPT, |ls, gpr, mfc| {
         broad_static::query(ls, gpr, mfc, Fpu::current())
-    })
-    .lifted_on_x86();
+    });
 
 // The render-matrix job, like the transform job, leaves its last tag status in r2. On by
 // default since 2026-12-04: the main thread waits for moby prerender and then this job (a
@@ -430,8 +461,7 @@ pub(super) static MATS: Kernel = Kernel::new(
 pub(super) static TIE: Kernel = Kernel::new("aph-tie", "APH_NATIVE_TIE", KEPT, |ls, gpr, mfc| {
     tie_render::run(ls, gpr, mfc, Fpu::current());
 })
-.without(|r| tie_render::dead(r[1][0]))
-.lifted_on_x86();
+.without(|r| tie_render::dead(r[1][0]).into());
 
 /// Moby prerender, whole.
 pub(super) static PRERENDER: Kernel = Kernel::new(
@@ -440,14 +470,13 @@ pub(super) static PRERENDER: Kernel = Kernel::new(
     KEPT,
     |ls, gpr, mfc| moby_prerender::run(ls, gpr, mfc, Fpu::current()),
 )
-.without(|r| moby_prerender::dead(r[1][0]))
-.lifted_on_x86();
+.without(|r| moby_prerender::dead(r[1][0]).into());
 
 /// Vertex transform, whole.
 pub(super) static VTX: Kernel = Kernel::new("aph-vtx", "APH_NATIVE_VTX", KEPT, |ls, gpr, mfc| {
     vtx_job::run(ls, gpr, mfc, Fpu::current());
 })
-.without(|r| vtx_job::dead(r[1][0]))
+.without(|r| vtx_job::dead(r[1][0]).into())
 .timing(vtx_job::TIME, 0x24);
 
 /// The record sort, whole.
@@ -459,7 +488,7 @@ pub(super) static SORT: Kernel = Kernel::new(
         record_sort::run(ls, gpr, mfc);
     },
 )
-.without(|r| record_sort::dead(r[1][0]));
+.without(|r| record_sort::dead(r[1][0]).into());
 
 /// Water caustics, whole.
 pub(super) static CAUSTICS: Kernel = Kernel::new(
@@ -470,41 +499,194 @@ pub(super) static CAUSTICS: Kernel = Kernel::new(
         caustics::run(ls, gpr, mfc, Fpu::current());
     },
 )
-.without(|r| caustics::dead(r[1][0]));
+.without(|r| caustics::dead(r[1][0]).into());
 
 /// Wavy meshes, whole.
 pub(super) static WAVY: Kernel =
     Kernel::new("aph-wavy-mesh", "APH_NATIVE_WAVY", KEPT, |ls, gpr, mfc| {
         wavy_mesh::run(ls, gpr, mfc, Fpu::current());
     })
-    .without(|r| wavy_mesh::dead(r[1][0]));
+    .without(|r| wavy_mesh::dead(r[1][0]).into());
 
 /// Particles, whole. `APH_NATIVE_PARTICLES=0` runs it lifted, its modules included.
 pub(super) static PARTICLES: Kernel = Kernel::new(
     "aph-particles",
     "APH_NATIVE_PARTICLES",
-    // The job returns nothing: the lifted code leaves its last tags' mask in r3.
-    KEPT & !0b1000,
+    KEPT,
     |ls, gpr, mfc| {
         jobs::particles::whole::run(ls, gpr, mfc, Fpu::current());
     },
 )
-.without(|r| jobs::particles::whole::dead(r[1][0]))
+.without(|r| jobs::particles::whole::dead(r[1][0]).into())
 .timing_lines(jobs::particles::whole::TIME, 0x28);
 
-/// Every job kernel, for comparing their lanes' guard windows.
-pub(super) static KERNELS: [&Kernel; 11] = [
+/// Physics, whole, its modules included. Lifted for now: with contacts the Rust job leaves other
+/// numbers than the lifted one, which no recorded run shows. `APH_NATIVE_PHYSICS=1` runs it in Rust.
+pub(super) static PHYSICS: Kernel = Kernel::new(
+    "aph-physics",
+    "APH_NATIVE_PHYSICS",
+    // The job returns nothing.
+    KEPT & !0b1000,
+    |ls, gpr, mfc| {
+        jobs::physics::native::run(ls, gpr, mfc, Fpu::current(), &mut log_first_contact);
+    },
+)
+.without(|r| jobs::physics::native::dead(r[1][0]).into())
+.off_by_default();
+
+/// Says once in which level a physics step first had contacts, and how many: no recorded run has
+/// any, so this is how a place to record one is found.
+fn log_first_contact(contacts: u32) {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    if contacts == 0 {
+        return;
+    }
+    ONCE.call_once(|| {
+        let level = crate::discord::current_level();
+        let name = crate::discord::LEVELS[level as usize].name;
+        let _ = writeln!(
+            std::io::stderr(),
+            "[aph-physics] first contacts: {contacts} in a step, level {level} ({})",
+            name.unwrap_or("none")
+        );
+    });
+}
+
+/// Moving parts, whole.
+pub(super) static JOINTS: Kernel =
+    Kernel::new("aph-joints", "APH_NATIVE_JOINTS", KEPT, |ls, gpr, mfc| {
+        joints::run(ls, gpr, mfc, Fpu::current());
+    })
+    .without(|r| joints::dead(r[1][0]).into());
+
+/// Dust in the air, whole.
+pub(super) static DUST: Kernel =
+    Kernel::new("aph-dust", "APH_NATIVE_DUST", KEPT, |ls, gpr, mfc| {
+        dust::run(ls, gpr, mfc, Fpu::current());
+    })
+    .without(|r| dust::dead(r[1][0]).into());
+
+/// Animation of characters and objects, whole.
+pub(super) static SKELETON: Kernel = Kernel::new(
+    "aph-skeleton",
+    "APH_NATIVE_SKELETON",
+    KEPT,
+    |ls, gpr, mfc| {
+        skeleton::run(ls, gpr, mfc, Fpu::current());
+    },
+)
+.without(|r| skeleton::dead(r[1][0]).into());
+
+/// Cloth and other loose parts, whole.
+pub(super) static CLOTH: Kernel =
+    Kernel::new("aph-cloth", "APH_NATIVE_CLOTH", KEPT, |ls, gpr, mfc| {
+        cloth::run(ls, gpr, mfc, Fpu::current());
+    })
+    .without(|r| cloth::dead(r[1][0]).into());
+
+/// Blended shapes and moving textures, whole.
+pub(super) static SHAPES: Kernel =
+    Kernel::new("aph-shapes", "APH_NATIVE_SHAPES", KEPT, |ls, gpr, mfc| {
+        shapes::run(ls, gpr, mfc, Fpu::current());
+    })
+    .without(|r| shapes::dead(r[1][0]).into());
+
+/// Effects with programs of their own, whole.
+pub(super) static EFFECTS: Kernel = Kernel::new(
+    "aph-effects",
+    "APH_NATIVE_EFFECTS",
+    // The job returns nothing.
+    KEPT & !0b1000,
+    |ls, gpr, mfc| {
+        effects::run(ls, gpr, mfc, Fpu::current());
+    },
+)
+.without(|r| effects::dead(r[1][0]).into());
+
+/// Which ragdolls and objects physics works out together, whole.
+pub(super) static GROUPS: Kernel = Kernel::new(
+    "aph-groups",
+    "APH_NATIVE_GROUPS",
+    // The job returns nothing.
+    KEPT & !0b1000,
+    |ls, gpr, mfc| {
+        groups::run(ls, gpr, mfc, Fpu::current());
+    },
+)
+.without(|r| groups::dead(r[1][0]).into());
+
+/// Which way the things that walk go, whole.
+pub(super) static WALKERS: Kernel = Kernel::new(
+    "aph-walkers",
+    "APH_NATIVE_WALKERS",
+    // The job returns nothing.
+    KEPT & !0b1000,
+    |ls, gpr, mfc| {
+        walkers::run(ls, gpr, mfc, Fpu::current());
+    },
+)
+.without(|r| walkers::dead(r[1][0]).into());
+pub(super) static SEA: Kernel = Kernel::new(
+    "aph-sea",
+    "APH_NATIVE_SEA",
+    // The job returns nothing.
+    KEPT & !0b1000,
+    |ls, gpr, mfc| {
+        sea::run(ls, gpr, mfc, Fpu::current());
+    },
+)
+.without(|r| sea::dead(r[1][0]).into())
+.timing(sea::TIME.0, sea::TIME.1);
+
+/// The sound's voices (nextsynth): a run of up to eight.
+pub(super) static VOICES: Kernel = Kernel::new(
+    "aph-voices",
+    "APH_NATIVE_SOUND",
+    // Neither step of the program returns anything.
+    KEPT & !0b1000,
+    |ls, gpr, mfc| synth::voices(ls, gpr, mfc, Fpu::current()),
+)
+.without(|r| synth::dead(r[1][0]))
+.of_the_sound();
+
+/// The sound's last step, the same program's: the output filtered and measured.
+pub(super) static OUTPUT: Kernel = Kernel::new(
+    "aph-output",
+    "APH_NATIVE_SOUND",
+    KEPT & !0b1000,
+    |ls, gpr, mfc| synth::output(ls, gpr, mfc, Fpu::current()),
+)
+.without(|r| synth::dead(r[1][0]))
+.of_the_sound();
+
+/// The sound's reverb: the one step its program has.
+pub(super) static REVERB: Kernel = Kernel::new(
+    "aph-reverb",
+    "APH_NATIVE_SOUND",
+    // It returns that it went well, which its caller doesn't look at.
+    KEPT & !0b1000,
+    |ls, gpr, mfc| reverb::reverb(ls, gpr, mfc, Fpu::current()),
+)
+.without(|r| reverb::reverb_dead(r[1][0]))
+.of_the_sound();
+
+/// Every job kernel but the sound's, for comparing their lanes' guard windows.
+pub(super) static KERNELS: [&Kernel; 21] = [
     &BOUNDS, &XFORM, &COLLIDE, &MATS, &TIE, &PRERENDER, &VTX, &SORT, &CAUSTICS, &WAVY, &PARTICLES,
+    &PHYSICS, &JOINTS, &DUST, &SKELETON, &CLOTH, &SHAPES, &EFFECTS, &GROUPS, &WALKERS, &SEA,
 ];
 
 /// What a native run left, for the comparison after the lifted run.
 pub(super) struct Pending {
+    /// The local store and registers both runs started with.
+    entry: (Box<[u8; LS_SIZE]>, Regs),
     /// Which of `puts` are lock lines.
     lines: Vec<usize>,
+    gets: Vec<Get>,
     ls: Box<[u8; LS_SIZE]>,
     gpr: Regs,
     puts: Vec<Put>,
-    dead: std::ops::Range<u32>,
+    dead: Dead,
 }
 
 thread_local! {
@@ -536,6 +718,13 @@ impl<M: Mfc + ?Sized> Mfc for Guarded<'_, M> {
     fn wait_all(&mut self, mask: u32) {
         self.0.wait_all(mask);
     }
+    fn view(&mut self, ls: &Ls, ea: u32, size: u32) -> Option<View> {
+        // The guard is on the GET this is in place of.
+        if !jobs::window_clear(ls, GUARD, ea, size) {
+            jobs::stop();
+        }
+        self.0.view(ls, ea, size)
+    }
 }
 
 impl<M: LockMfc + ?Sized> LockMfc for Guarded<'_, M> {
@@ -549,10 +738,18 @@ impl<M: LockMfc + ?Sized> LockMfc for Guarded<'_, M> {
 
 /// Runs a kernel behind the jobs' DMA guard: false when the guard tripped.
 pub(super) fn run_guarded(k: &Kernel, ls: &mut Ls, regs: &mut Regs, mfc: &mut dyn LockMfc) -> bool {
-    let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        (k.run)(ls, regs, &mut Guarded(mfc))
-    }));
-    match run {
+    not_stopped(|| {
+        if k.sound {
+            (k.run)(ls, regs, mfc);
+        } else {
+            (k.run)(ls, regs, &mut Guarded(mfc));
+        }
+    })
+}
+
+/// Runs a job; false when it stopped the SPU ([`jobs::stop`]).
+fn not_stopped(run: impl FnOnce()) -> bool {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)) {
         Ok(()) => true,
         Err(p) if p.is::<jobs::Stop>() => false,
         Err(p) => std::panic::resume_unwind(p),
@@ -567,6 +764,41 @@ pub(super) fn guarded<T>(k: &Kernel, f: impl FnOnce() -> T) -> T {
             std::process::abort()
         }
     }
+}
+
+/// Says once, from the first SPU thread that gets here, how the kernels' floats are worked out:
+/// with the processor's float ops, or with integers where the thread's float mode isn't the SPU's.
+fn log_float_form() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let form = |host| if host { "the processor's" } else { "integer" };
+        let _ = writeln!(
+            std::io::stderr(),
+            "[spu-float] on an SPU thread Fpu::current() uses {} ops, vector blocks {} ops",
+            form(perihelion_runtime::spu::float::host_truncates()),
+            form(jobs::simd::truncates()),
+        );
+    });
+}
+
+/// Notes what the log and the inline runner want of a job about to run.
+fn begins(k: &Kernel, ls: &Ls) {
+    log_float_form();
+    if !k.sound && inline_mode() != Inline::Off && k.guard.note(ls) {
+        log_guard_mismatch(k);
+    }
+}
+
+/// Runs a job in Rust that the job manager calls itself, behind the DMA guard, as [`enter`] runs
+/// one its program calls. False when the SPU stops there.
+pub(super) fn call(
+    k: &Kernel,
+    ls: &mut Ls,
+    mfc: &mut CtxMfc,
+    run: impl FnOnce(&mut Ls, &mut dyn LockMfc),
+) -> bool {
+    begins(k, ls);
+    guarded(k, || not_stopped(|| run(ls, &mut Guarded(mfc))))
 }
 
 /// Returns 1 when the function ran in Rust (the lifted code returns at once), 0 when the
@@ -593,15 +825,11 @@ pub(super) unsafe fn enter(
     gpr: *mut [u32; 4],
     int_enable: u32,
 ) -> i32 {
-    if inline_mode() != Inline::Off {
-        // SAFETY: the caller's contract; read only, and dropped before anything else uses it.
-        if k.guard.note(&unsafe { Ls::from_ptr(ls) }) {
-            log_guard_mismatch(k);
-        }
-    }
+    // SAFETY: the caller's contract; read only, and dropped before anything else uses it.
+    begins(k, &unsafe { Ls::from_ptr(ls) });
     let m = k.mode();
     // With SPU interrupts on, the lifted code can stop partway: leave those to it.
-    if m == Mode::Lifted || int_enable != 0 {
+    if m == Mode::Lifted || int_enable != 0 && !k.sound {
         return 0;
     }
     guarded(k, || {
@@ -619,6 +847,7 @@ pub(super) unsafe fn enter(
         }
         let dead = (k.dead)(regs);
         let before_ls = lsv.snapshot();
+        let entry_regs = *regs;
         let mut puts = Vec::new();
         let mut rec = Recording {
             inner: CtxMfc(ctx),
@@ -626,6 +855,7 @@ pub(super) unsafe fn enter(
             ls: lsv.as_ptr() as *mut u8,
             stat: 0,
             lines: Vec::new(),
+            gets: Vec::new(),
         };
         if !run_guarded(k, &mut lsv, regs, &mut rec) {
             // The native run would stop the SPU: let the lifted code run alone and stop it.
@@ -638,21 +868,24 @@ pub(super) unsafe fn enter(
             );
             return 0;
         }
-        let lines = rec.lines;
+        let (lines, gets) = (rec.lines, rec.gets);
+        let after_ls = lsv.snapshot();
+        // Put the local store back for the lifted run (the registers were never touched).
+        // SAFETY: the caller's contract.
+        unsafe { std::ptr::copy_nonoverlapping(before_ls.as_ptr(), ls, LS_SIZE) };
         let after = Pending {
+            entry: (before_ls, entry_regs),
             lines,
-            ls: lsv.snapshot(),
+            gets,
+            ls: after_ls,
             gpr: *regs,
             puts,
             dead,
         };
-        // Put the local store back for the lifted run (the registers were never touched).
-        // SAFETY: the caller's contract.
-        unsafe { std::ptr::copy_nonoverlapping(before_ls.as_ptr(), ls, LS_SIZE) };
         PENDING.with(|p| *p.borrow_mut() = Some(after));
-        // Record the lifted run's PUTs, to compare with the native run's one by one.
-        chain_put_hook();
-        LIFTED_PUTS.with(|l| *l.borrow_mut() = Some(Vec::new()));
+        // Record the lifted run's transfers, to compare with the native run's one by one.
+        chain_xfer_hook();
+        LIFTED_XFERS.with(|l| *l.borrow_mut() = Some((ls.cast_const(), Vec::new())));
         2
     })
 }
@@ -664,12 +897,19 @@ pub(super) unsafe fn enter(
 pub(super) unsafe fn check(k: &Kernel, ls: *const u8, gpr: *const [u32; 4]) {
     guarded(k, || {
         // Stop recording first, whatever happens next.
-        let lifted_puts = LIFTED_PUTS
+        let lifted_xfers = LIFTED_XFERS
             .with(|l| l.borrow_mut().take())
-            .unwrap_or_default();
+            .unwrap_or((std::ptr::null(), Vec::new()))
+            .1;
         let Some(mut n) = PENDING.with(|p| p.borrow_mut().take()) else {
             return;
         };
+        // Lock lines are compared by what they leave in local store, below.
+        let lifted = |lines: bool| -> Vec<Put> {
+            let puts = lifted_xfers.iter().filter(|(l, x)| x.put && (lines || !l));
+            puts.map(|(_, x)| (x.ea, x.data.to_vec())).collect()
+        };
+        let lifted_puts = lifted(false);
         // SAFETY: the caller's contract.
         let (ls, gpr) = unsafe {
             (
@@ -696,7 +936,7 @@ pub(super) unsafe fn check(k: &Kernel, ls: *const u8, gpr: *const [u32; 4]) {
             }
         }
         let mut why = String::new();
-        let differs = |i: &usize| ls[*i] != n.ls[*i] && !n.dead.contains(&(*i as u32));
+        let differs = |i: &usize| ls[*i] != n.ls[*i] && !n.dead.contains(*i);
         if let Some(a) = (0..LS_SIZE).find(differs) {
             let diff = (a..LS_SIZE).filter(differs).count();
             why += &format!(
@@ -748,10 +988,45 @@ pub(super) unsafe fn check(k: &Kernel, ls: *const u8, gpr: *const [u32; 4]) {
         // the lifted run left there what the native run would have. A run where it didn't can't
         // be compared, and is counted by itself. A mistake in what this kernel writes to a line
         // would show as a race in every run, not in some.
-        let raced = !why.is_empty() && !lines_as_left(&n);
+        // The game's main thread can also move on what a GET brought (a model's animation time).
+        let moved = if why.is_empty() {
+            None
+        } else {
+            let all_puts = lifted(true);
+            let mut done = 0;
+            let mut gets: Vec<Get> = Vec::new();
+            for (line, x) in &lifted_xfers {
+                if x.put {
+                    done += 1;
+                } else if !line {
+                    gets.push(((x.ea, x.data.to_vec()), done));
+                }
+            }
+            // Whether either run had itself written that byte when it read it.
+            let own = |ea: u32, [native, lifted]: [usize; 2]| {
+                let within = |p: &Put| ea.wrapping_sub(p.0) < p.1.len() as u32;
+                n.puts[..native].iter().any(within) || all_puts[..lifted].iter().any(within)
+            };
+            if let Some(back) = input_moved(&n.gets, &gets, |ea, done| !own(ea, done)) {
+                why += &format!(" its own writes read back: {back};");
+            }
+            let alone = unmatched(&n.gets, &gets) + unmatched(&gets, &n.gets);
+            if alone != 0 {
+                why += &format!(" {alone} reads by one run only;");
+            }
+            input_moved(&n.gets, &gets, own)
+        };
+        let raced = moved.is_some() || !why.is_empty() && !lines_as_left(&n);
         if raced {
-            k.raced.fetch_add(1, Ordering::Relaxed);
+            if k.raced.fetch_add(1, Ordering::Relaxed) < 6
+                && let Some(moved) = moved
+            {
+                let _ = writeln!(std::io::stderr(), "[{}] raced: {moved}", k.name);
+            }
             why.clear();
+        }
+        if !why.is_empty() {
+            save(k, &n, &lifted_xfers, ls, gpr);
         }
         let raced = k.raced.load(Ordering::Relaxed);
         tally(k.name, &k.checked, &k.different, raced, 20, &why);
@@ -776,25 +1051,97 @@ fn where_apart(lifted: &[u8], native: &[u8]) -> String {
     format!(" {} words apart: {};", apart().count(), few.join(", "))
 }
 
-/// Whether main memory holds, in each lock line the native run wrote, what it last wrote there.
-fn lines_as_left(n: &Pending) -> bool {
+/// With `APH_CHECK_SAVE=DIR`, writes a run that differs as a recording of its own (the first
+/// few), `DIR/N/JOB.aphrec`, so it can be replayed outside the game.
+fn save(k: &Kernel, n: &Pending, xfers: &[Seen], ls: &[u8], gpr: &Regs) {
+    static SAVED: AtomicU32 = AtomicU32::new(0);
+    let Some(dir) = std::env::var_os("APH_CHECK_SAVE") else {
+        return;
+    };
+    let Some(job) = Job::ALL
+        .into_iter()
+        .find(|j| k.name.strip_prefix("aph-") == Some(j.name()))
+    else {
+        return;
+    };
+    let i = SAVED.fetch_add(1, Ordering::Relaxed);
+    if i >= 16 {
+        return;
+    }
+    let mut out = replay::header(job);
+    out.extend(replay::encode(
+        0,
+        &replay::zeroed_ls(),
+        &n.entry.1,
+        &n.entry.0,
+        &xfers.iter().map(|(_, x)| x.clone()).collect::<Vec<_>>(),
+        &[],
+        gpr,
+        ls.try_into().unwrap(),
+    ));
+    let dir = std::path::Path::new(&dir).join(i.to_string());
+    let written = std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(job.file(&dir), out));
+    if let Err(e) = written {
+        let _ = writeln!(std::io::stderr(), "[{}] {}: {e}", k.name, dir.display());
+    }
+}
+
+/// How many of `a`'s GETs have none in `b` with the same address and size.
+fn unmatched(a: &[Get], b: &[Get]) -> usize {
+    let mut taken = vec![false; b.len()];
+    a.iter()
+        .filter(|(x, _)| {
+            let same = |p: &Put| p.0 == x.0 && p.1.len() == x.1.len();
+            let k = (0..b.len()).find(|&k| !taken[k] && same(&b[k].0));
+            k.map(|k| taken[k] = true).is_none()
+        })
+        .count()
+}
+
+/// The first GET that brought the lifted run something else than the native one: they had
+/// different inputs. Bytes either run had written itself by then (`own`, from the address and how
+/// many PUTs each had done) don't count, so that a wrong write read back isn't taken for an input.
+/// GETs go together by address, size and turn.
+fn input_moved(
+    native: &[Get],
+    lifted: &[Get],
+    own: impl Fn(u32, [usize; 2]) -> bool,
+) -> Option<String> {
+    let mut taken = vec![false; lifted.len()];
+    native.iter().find_map(|((ea, bytes), done)| {
+        let same = |p: &Put| p.0 == *ea && p.1.len() == bytes.len();
+        let k = (0..lifted.len()).find(|&k| !taken[k] && same(&lifted[k].0))?;
+        let done = [*done, lifted[k].1];
+        taken[k] = true;
+        let (i, _) = (0..)
+            .zip(bytes.iter().zip(&lifted[k].0.1))
+            .find(|(i, (a, b))| a != b && !own(ea.wrapping_add(*i), done))?;
+        Some(format!("{ea:08X}+{} changed at +{i:X}", bytes.len()))
+    })
+}
+
+/// A byte of main memory as it is now.
+fn guest_byte(ea: u32) -> u8 {
     unsafe extern "C" {
         /// The guest space's host address, set by the port before guest code runs.
         static vm_base: *mut u8;
     }
-    // SAFETY: a pointer the port writes once before any guest code runs.
-    let base = unsafe { std::ptr::read_volatile(&raw const vm_base) }.cast_const();
+    // SAFETY: a pointer the port writes once before any guest code runs, and an address a transfer
+    // of this run used; a racing store only gives a newer byte.
+    unsafe { std::ptr::read_volatile(std::ptr::read_volatile(&raw const vm_base).add(ea as usize)) }
+}
+
+/// Whether main memory holds, in each lock line the native run wrote, what it last wrote there.
+fn lines_as_left(n: &Pending) -> bool {
     let last = |i: &usize| {
         let later = |l: &usize| l > i && n.puts[*l].0 == n.puts[*i].0;
         !n.lines.iter().any(later)
     };
     n.lines.iter().filter(|i| last(i)).all(|&i| {
         let (ea, bytes) = &n.puts[i];
-        (0..).zip(bytes).all(|(j, b)| {
-            // SAFETY: the lifted run just wrote this line of the guest space; a racing store only
-            // gives a newer byte, which is what this looks for.
-            *b == unsafe { std::ptr::read_volatile(base.add(*ea as usize + j)) }
-        })
+        (0..)
+            .zip(bytes)
+            .all(|(j, b)| *b == guest_byte(ea.wrapping_add(j)))
     })
 }
 
@@ -829,7 +1176,7 @@ fn tally(
 /// and `$check` after it in check mode ([`check`]). With a gate, calls it turns down (given
 /// the 128 registers) run lifted.
 macro_rules! entry {
-    ($batch:ident, $check:ident, $k:expr $(, |$r:ident| $gate:expr)?) => {
+    ($batch:ident, $check:ident, $k:expr $(, |$r:ident $(, $ls:ident)?| $gate:expr)?) => {
         /// # Safety
         /// See [`enter`].
         #[unsafe(no_mangle)]
@@ -842,6 +1189,10 @@ macro_rules! entry {
             $(
                 // SAFETY: the caller's contract: 128 registers behind `gpr`, read here only.
                 let $r = unsafe { &*gpr.cast::<Regs>() };
+                $(
+                    // SAFETY: the caller's contract: the context's local store, read here only.
+                    let $ls = &unsafe { Ls::from_ptr(ls) };
+                )?
                 if !$gate {
                     return 0;
                 }
@@ -878,13 +1229,9 @@ entry!(
 // as it goes, so it can't run twice: the replay (crates/lifted-replay `broad`) is its check.
 
 impl broad_cmd::Lane for CtxMfc {
-    fn atomic_status(&mut self) -> u32 {
-        // SAFETY: the context the lifted code was called with, on its own thread.
-        unsafe { aph_spu_rdch(self.0, RD_ATOMIC_STAT) }
-    }
     fn wait_for_line(&mut self) {
         const LINE_CHANGED: u32 = 0x400;
-        // SAFETY: as above.
+        // SAFETY: the context the lifted code was called with, on its own thread.
         unsafe {
             aph_spu_rdch(self.0, RD_EVENT_STAT);
             aph_spu_wrch(self.0, WR_EVENT_ACK, LINE_CHANGED);
@@ -904,10 +1251,16 @@ impl Mfc for GuardedLane {
     }
 }
 
-impl broad_cmd::Lane for GuardedLane {
-    fn atomic_status(&mut self) -> u32 {
-        self.0.atomic_status()
+impl LockMfc for GuardedLane {
+    fn atomic_stat(&mut self) -> u32 {
+        self.0.atomic_stat()
     }
+    fn clock(&mut self) -> u32 {
+        self.0.clock()
+    }
+}
+
+impl broad_cmd::Lane for GuardedLane {
     fn wait_for_line(&mut self) {
         self.0.wait_for_line();
     }
@@ -1099,6 +1452,91 @@ entry!(aph_record_sort_batch, aph_record_sort_check, SORT, |r| {
     record_sort::supported(r[1][0])
 });
 
+// Moving parts (lifted job_B87D00 function 0x1380), the whole job.
+entry!(aph_joints_batch, aph_joints_check, JOINTS, |r| {
+    joints::supported(r[1][0])
+});
+
+// Dust in the air (lifted job_B5E400 function 0xE50), the whole job.
+entry!(aph_dust_batch, aph_dust_check, DUST, |r| {
+    dust::supported(r[1][0])
+});
+
+// Animation (lifted job_BB3980 function 0x3078), the whole job. A list with a model that has code
+// of its own runs lifted.
+entry!(aph_skeleton_batch, aph_skeleton_check, SKELETON, |r| {
+    skeleton::supported(r[1][0])
+        && !skeleton::has_code(r[4][0], r[5][0], |ea| {
+            // SAFETY: the job itself reads these entries from the same place.
+            unsafe { crate::bridge::aph_vm_read32(ea) }
+        })
+});
+
+// Cloth and other loose parts (lifted job_B55980 function 0x3778), the whole job.
+entry!(aph_cloth_batch, aph_cloth_check, CLOTH, |r| {
+    cloth::supported(r[1][0])
+});
+
+// Blended shapes and moving textures (lifted job_BAEB80 function 0x1DC8), the whole job. A list
+// with a model that has code of its own runs lifted.
+entry!(aph_shapes_batch, aph_shapes_check, SHAPES, |r| {
+    shapes::supported(r[1][0])
+        && !shapes::has_code(r[3][0], r[4][0], |ea| {
+            // SAFETY: the job itself reads these entries from the same place.
+            unsafe { crate::bridge::aph_vm_read32(ea) }
+        })
+});
+
+// Effects with programs of their own (lifted job_BA9700 function 0x1E8), the whole job. A list that
+// names a program there is no Rust for runs lifted.
+entry!(aph_effects_batch, aph_effects_check, EFFECTS, |r| {
+    effects::supported(r, |ea| {
+        // SAFETY: the job itself reads its list and the programs from there.
+        unsafe { crate::bridge::aph_vm_read32(ea) }
+    })
+});
+
+// Which ragdolls and objects physics works out together (lifted job_B25480 function 0x5610), the
+// whole job.
+entry!(aph_groups_batch, aph_groups_check, GROUPS, |r| {
+    groups::supported(r, |ea| {
+        // SAFETY: the job itself reads the program from there.
+        unsafe { crate::bridge::aph_vm_read32(ea) }
+    })
+});
+
+// Which way the things that walk go (lifted job_B18180 function 0x4B58), the whole job. With things
+// that fly it runs lifted.
+entry!(aph_walkers_batch, aph_walkers_check, WALKERS, |r| {
+    walkers::supported(r, |ea| {
+        // SAFETY: the job itself reads its data from there.
+        unsafe { crate::bridge::aph_vm_read32(ea) }
+    })
+});
+
+// The sound's voices (lifted nextsynth function 0x83F8) and its last step (0x8960). What the game
+// was never seen to ask of either runs lifted.
+entry!(aph_voices_batch, aph_voices_check, VOICES, |r, ls| {
+    synth::voices_supported(ls, r)
+});
+entry!(aph_output_batch, aph_output_check, OUTPUT, |_r, ls| {
+    synth::output_supported(ls)
+});
+
+// The reverb (its program's lifted function 0xC3E0), under the same rule.
+entry!(aph_reverb_batch, aph_reverb_check, REVERB, |r, ls| {
+    reverb::reverb_supported(ls, r)
+});
+
+// The sea (lifted job_B04E80 function 0x11E78), the whole job. With rings on the water, or when the
+// game asks how high the water is, it runs lifted.
+entry!(aph_sea_batch, aph_sea_check, SEA, |r| {
+    sea::supported(r, |ea| {
+        // SAFETY: the job runs, so the VM is up, and its data stays mapped while it does.
+        unsafe { crate::bridge::aph_vm_read32(ea) }
+    })
+});
+
 // Water caustics (lifted job_BA7C00 function 0x818), the whole job.
 entry!(aph_caustics_batch, aph_caustics_check, CAUSTICS, |r| {
     caustics::supported(r[1][0])
@@ -1114,11 +1552,15 @@ entry!(aph_particles_batch, aph_particles_check, PARTICLES, |r| {
     jobs::particles::whole::supported(r[1][0])
 });
 
+// Physics (lifted job_B39700 function 0xB288), the whole job.
+entry!(aph_physics_batch, aph_physics_check, PHYSICS, |r| {
+    jobs::physics::native::supported(r[1][0])
+});
+
 // ---- Tie render's hot loops ------------------------------------------------------------------
 //
 // `APH_NATIVE_TIE` picks how tie render's (42F58202, job_B5A280) list, filter and cull loops
-// run: in Rust (jobs::tie_loops, jobs::tie_cull), or as the lifted SPU code with `0` and, for
-// now, by default on x86-64 ([`Kernel::lifted_on_x86`]).
+// run: in Rust (jobs::tie_loops, jobs::tie_cull), or as the lifted SPU code with `0`.
 // The lift calls the list and filter kernels at each loop's preheader and the cull kernel at
 // the top of every trip; 1 means the loop ran and the lifted code goes on after it, 0 that it
 // runs the lifted loop (switch off, SPU interrupts on, or the kernel's preconditions unmet). The replay benchmark checks them on recorded runs of the whole job.
@@ -1210,69 +1652,6 @@ unsafe fn narrow_leaf(
     // SAFETY: the caller's contract.
     let gpr = unsafe { &mut *gpr.cast::<jobs::spu_ops::Regs>() };
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(ls, gpr))).map_or(0, i32::from)
-}
-
-/// `APH_NATIVE_PARTICLES=list`: each module says so on stderr the first time it runs, whether
-/// here or lifted, and if it isn't the one the game's number for it means.
-fn list_module(module: u32, here: bool, placing: u32) {
-    static LIST: OnceLock<bool> = OnceLock::new();
-    static SEEN: Mutex<Vec<(u32, bool)>> = Mutex::new(Vec::new());
-    if !*LIST.get_or_init(|| std::env::var("APH_NATIVE_PARTICLES").as_deref() == Ok("list")) {
-        return;
-    }
-    let mut seen = SEEN.lock().unwrap_or_else(PoisonError::into_inner);
-    if !seen.contains(&(module, here)) {
-        seen.push((module, here));
-        let how = if here { "in Rust" } else { "lifted" };
-        // A placing module that isn't where its number says would place the wrong shape.
-        let numbered = &jobs::particles::place::NUMBERED;
-        let wrong = if numbered.contains(&module) && numbered.get(placing as usize) != Some(&module)
-        {
-            format!(", BAD number {placing}")
-        } else {
-            String::new()
-        };
-        let _ = writeln!(
-            std::io::stderr(),
-            "[aph-particles] {module:06X} {how}{wrong}"
-        );
-    }
-}
-
-/// `APH_NATIVE_PARTICLES=0`: the particle job's modules run lifted. With `check` they do too: only
-/// the lifted job comes here then, and it's what the Rust one is compared with.
-fn particles_on() -> bool {
-    PARTICLES.mode() == Mode::Native
-}
-
-/// The particle job's module that is at `module` in the executable, whole
-/// ([`jobs::particles::place`], [`jobs::particles::draw`], [`jobs::particles::update`] and
-/// [`jobs::particles::live`]). 1 means it ran, 0 that the lifted code runs.
-///
-/// # Safety
-/// See [`tie_loop`].
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn aph_particle_module_batch(
-    ctx: *mut c_void,
-    ls: *mut u8,
-    gpr: *mut [u32; 4],
-    module: u32,
-) -> i32 {
-    if !particles_on() {
-        return 0;
-    }
-    // SAFETY: the caller's contract.
-    let (ls, gpr) = unsafe { (&mut Ls::from_ptr(ls), &*gpr.cast::<jobs::spu_ops::Regs>()) };
-    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let fpu = Fpu::current();
-        jobs::particles::place::call(ls, gpr, fpu, module)
-            || jobs::particles::draw::call(ls, &mut CtxMfc(ctx), gpr, fpu, module)
-            || jobs::particles::update::call(ls, &mut CtxMfc(ctx), gpr, fpu, module)
-            || jobs::particles::live::call(ls, &mut CtxMfc(ctx), gpr, fpu, module)
-    }))
-    .unwrap_or(false);
-    list_module(module, ran, ls.w(jobs::particles::place::LOADED));
-    i32::from(ran)
 }
 
 /// The narrow-phase collision job's vertex transform (lifted job_B8A980 function 0x120), whole
@@ -1585,7 +1964,51 @@ pub unsafe extern "C" fn aph_vtx_cull(ls: *mut u8, gpr: *mut [u32; 4], int_enabl
 
 #[cfg(test)]
 mod tests {
-    use super::{CtxMfc, KERNELS, LS_SIZE, Mode, Recording, narrow_from};
+    use super::{
+        CtxMfc, GETLLAR, KERNELS, LIFTED_XFERS, LS_SIZE, Mode, PUTLLC, Recording, input_moved,
+        narrow_from, xfer_seen,
+    };
+
+    /// The bytes are the local store's: main memory (here there is none) can change once written.
+    #[test]
+    fn a_transfer_is_noted_from_local_store() {
+        let mut ls = vec![0u8; LS_SIZE];
+        ls[0x100..0x104].copy_from_slice(&[1, 2, 3, 4]);
+        LIFTED_XFERS.with(|l| *l.borrow_mut() = Some((ls.as_ptr(), Vec::new())));
+        xfer_seen(std::ptr::null(), 0x20, 0x100, 0x5000, 4);
+        xfer_seen(std::ptr::null(), 0x40, 0x102, 0x6000, 2);
+        // A lock line read, and written if nobody else did.
+        xfer_seen(std::ptr::null(), GETLLAR, 0x80, 0x7000, 128);
+        xfer_seen(std::ptr::null(), PUTLLC, 0x80, 0x7000, 128);
+        let (_, xfers) = LIFTED_XFERS.with(|l| l.borrow_mut().take()).unwrap();
+        let lines: Vec<_> = xfers.iter().map(|(line, x)| (*line, x.put)).collect();
+        assert_eq!(
+            lines,
+            [(false, true), (false, false), (true, false), (true, true)]
+        );
+        assert_eq!(xfers[0].1.data.to_vec(), [1, 2, 3, 4]);
+        assert_eq!(xfers[1].1.data.to_vec(), [3, 4]);
+    }
+
+    /// Two runs that read the same place twice, with a change before the second time.
+    #[test]
+    fn a_changed_input_is_found_unless_the_run_wrote_it() {
+        let native = [
+            ((0x1000, vec![1; 8]), 0),
+            ((0x2000, vec![5]), 0),
+            ((0x1000, vec![1; 8]), 1),
+        ];
+        let mut lifted = [native[1].clone(), native[0].clone(), native[2].clone()];
+        assert_eq!(input_moved(&native, &lifted, |_, _| false), None);
+        lifted[2].0.1[6] = 2;
+        let moved = input_moved(&native, &lifted, |_, _| false).unwrap();
+        assert_eq!(moved, "00001000+8 changed at +6");
+        // Written by the first of the run's PUTs, after its first read.
+        let own = |ea, [native, _]: [usize; 2]| ea == 0x1006 && native > 0;
+        assert_eq!(input_moved(&native, &lifted, own), None);
+        lifted[1].0.1[6] = 3;
+        assert!(input_moved(&native, &lifted, own).is_some());
+    }
 
     /// A read gets what the run wrote there before it: the newest of two writes, the part that
     /// overlaps, and round the end of local store.
@@ -1599,6 +2022,7 @@ mod tests {
             ls: ls.as_mut_ptr(),
             stat: 0,
             lines: Vec::new(),
+            gets: Vec::new(),
         };
         rec.lay_over(LS_SIZE as u32 - 4, 0x0FFE, 12);
         assert_eq!(ls[LS_SIZE - 4..], [0, 0, 1, 1]);
@@ -1606,20 +2030,14 @@ mod tests {
     }
 
     #[test]
-    fn some_kernels_run_lifted_on_x86_for_now() {
+    fn some_kernels_run_lifted_for_now() {
         let lifted = KERNELS.iter().filter(|k| k.default == Mode::Lifted);
         let names: Vec<_> = lifted.map(|k| k.name).collect();
-        let on_x86 = [
-            "aph-bounds",
-            "aph-collide",
-            "aph-mats",
-            "aph-tie",
-            "aph-prerender",
-        ];
+        let on_x86 = ["aph-mats", "aph-physics"];
         let expected: &[&str] = if cfg!(target_arch = "x86_64") {
             &on_x86
         } else {
-            &[]
+            &["aph-physics"]
         };
         assert_eq!(names, expected);
     }

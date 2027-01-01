@@ -2,16 +2,26 @@
 //! editing that behaves like the Python str methods the tools were first written with, and
 //! the game profiles (versions/profiles.json).
 
+pub mod boots_steer;
+pub mod code_number;
 pub mod ctxpass;
 pub mod drain;
+mod frame_count;
+pub mod game;
+pub mod game_ppu;
+mod half_step;
+mod half_step_apart;
 pub mod host;
 pub mod package;
 pub mod profile;
 pub mod reg_locals;
+pub mod release;
 pub mod spu;
 pub mod symbols;
+pub mod toc_stubs;
 pub mod update120;
 pub mod vmx;
+mod wind_up;
 
 use std::env;
 use std::fs;
@@ -271,6 +281,16 @@ pub fn tsv_rows(root: &Path, name: &str) -> Result<Vec<std::collections::HashMap
 /// `ppu_context* PPU_NOALIAS ctx`; lifts from before PPU_NOALIAS, and the tests' small
 /// lifts, have plain `ppu_context* ctx`.
 pub const LIFTED_PARAMS: [&str; 2] = ["(ppu_context* PPU_NOALIAS ctx)", "(ppu_context* ctx)"];
+
+/// What a lifted file needs to protect a guest setjmp (patch-lift step 1, game_ppu.rs).
+pub const SETJMP_DECLS: &str = "
+/* acit: guest setjmp/longjmp support (scripts/patch_lift.py) */
+#include \"ps3_setjmp.h\"   /* non-unwinding on Windows (tools/ps3recomp/runtime/platform) */
+typedef struct RacJbFrame { jmp_buf env; uint32_t guest_buf; struct RacJbFrame* prev; } RacJbFrame;
+extern \"C\" void acit_jb_push(RacJbFrame* f, uint32_t guest_buf);
+extern \"C\" void acit_jb_pop(RacJbFrame* f);
+extern \"C\" void acit_longjmp(uint32_t guest_buf);
+";
 
 /// The menus' keycap hook (crates/engine menu_keycaps.rs), declared in the lifted files that
 /// call it (patch-lift step 23, the 1.20 recipe). Spelt with PPU_NOESC already, so the

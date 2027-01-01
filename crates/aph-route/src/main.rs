@@ -15,7 +15,7 @@ mod ab_state;
 mod ab_stats;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod audio;
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg(target_os = "macos")]
 mod bisect;
 #[cfg(target_os = "macos")]
 mod contention;
@@ -34,6 +34,8 @@ mod phases;
 #[cfg(target_os = "macos")]
 mod playcheck;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod power;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod preflight;
 #[cfg(target_os = "macos")]
 mod runner;
@@ -41,10 +43,11 @@ mod runner;
 mod shared_base;
 #[cfg(target_os = "macos")]
 mod sys;
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg(target_os = "macos")]
 mod tour;
 #[cfg(target_os = "macos")]
 mod versions;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod visual;
 
 #[cfg(not(target_os = "macos"))]
@@ -98,6 +101,7 @@ aph-route [--stack DIR] [--scratch DIR] [--project DIR] [--res-scale N] COMMAND
                                   Remastered looks: full-size captures, side-by-side pairs and sheet.png in OUT;
                                   LEVELS like 2,7,11 (default all), WAIT_S after Cross (default 45);
                                   APH_TOUR_ENV adds game env to the Remastered run;
+                                  APH_TOUR_LOOKS=remastered takes that look alone (default both);
                                   APH_TOUR_SEEDS is another folder of warp-NN-slug seeds;
                                   APH_TOUR_STEPS pad inputs after Cross (tour.rs parse_steps)
   bisect BINARY OUT [LEVELS] [WAIT_S]  leave-one-out Remastered effect bisect on each level's warp test save:
@@ -402,6 +406,13 @@ the builds and their logs, scratch/ the game image and runs, test-saves/ the tou
             scale: paths.scale,
             levels,
             remaster_env: env::var("APH_TOUR_ENV").unwrap_or_default(),
+            looks: match crate::tour::parse_looks(&env::var("APH_TOUR_LOOKS").unwrap_or_default()) {
+                Ok(l) => l,
+                Err(e) => {
+                    eprintln!("APH_TOUR_LOOKS: {e}");
+                    std::process::exit(2);
+                }
+            },
             steps: match crate::tour::parse_steps(&env::var("APH_TOUR_STEPS").unwrap_or_default()) {
                 Ok(s) => s,
                 Err(e) => {
@@ -739,7 +750,7 @@ the builds and their logs, scratch/ the game image and runs, test-saves/ the tou
             }
             let gpu = gpu.unwrap_or(0);
             let call = sys::av_busy();
-            let game = sys::pgrep_exact(GAME_PROCS);
+            let game = sys::game_running(GAME_PROCS);
             // Without the tick counters, fall back on the load average.
             let load = busy_cores.unwrap_or_else(load1);
             let busy = load > max_load();
@@ -859,9 +870,12 @@ the builds and their logs, scratch/ the game image and runs, test-saves/ the tou
 
     /// A side's spec as part of a run name: anything but letters, digits, `-` and `.`
     /// becomes `_`, so env values with paths (`APH_SPIKE_SAMPLES=/x/y`) still make one plain
-    /// path component.
+    /// path component. A name longer than [`RUN_NAME_MAX`] keeps its start and ends in a hash
+    /// of the whole spec: a preset's env plus a variant's (Battery saver's is 150 bytes) went
+    /// past the 255-byte file name limit in the runner's `acit-headless-stk-NAME.route.txt`.
     pub(super) fn run_name(spec: &str) -> String {
-        spec.chars()
+        let plain: String = spec
+            .chars()
             .map(|c| {
                 if c.is_ascii_alphanumeric() || c == '-' || c == '.' {
                     c
@@ -869,8 +883,19 @@ the builds and their logs, scratch/ the game image and runs, test-saves/ the tou
                     '_'
                 }
             })
-            .collect()
+            .collect();
+        if plain.len() <= RUN_NAME_MAX {
+            return plain;
+        }
+        use sha2::{Digest, Sha256};
+        let hash = Sha256::digest(spec.as_bytes());
+        let hex: String = hash[..8].iter().map(|b| format!("{b:02x}")).collect();
+        format!("{}-h{hex}", &plain[..RUN_NAME_MAX - 18])
     }
+
+    /// The longest run name part from a spec: room for `acit-headless-stk-abNN-sN-` and
+    /// `.route.txt` around it in a 255-byte file name.
+    pub(super) const RUN_NAME_MAX: usize = 200;
 
     /// `BIN%K=V,K=V` -> (BIN, ",K=V,K=V"); a plain BIN has no extra env.
     pub(super) fn split_env(spec: &str) -> (&str, String) {
@@ -1126,6 +1151,7 @@ the builds and their logs, scratch/ the game image and runs, test-saves/ the tou
                         &[
                             "===",
                             "metrics:",
+                            "power:",
                             "audio:",
                             "binary:",
                             "contention:",
@@ -1378,7 +1404,7 @@ the builds and their logs, scratch/ the game image and runs, test-saves/ the tou
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::harness::{
-        check_line, has_load_warning, idle_wait_s, plain_name, run_name, split_env,
+        RUN_NAME_MAX, check_line, has_load_warning, idle_wait_s, plain_name, run_name, split_env,
     };
 
     #[test]
@@ -1426,6 +1452,20 @@ mod tests {
         );
         assert_eq!(n, "ab1-pgu-120_APH_SPIKE_SAMPLES__x_y_s-pgu_K_1");
         plain_name(&n);
+    }
+
+    #[test]
+    fn long_run_names_end_in_a_hash() {
+        let base = format!("b-120%{}", "APH_K=1,".repeat(40));
+        let (a, b) = (
+            run_name(&format!("{base}X=1")),
+            run_name(&format!("{base}X=2")),
+        );
+        assert_eq!(a.len(), RUN_NAME_MAX);
+        assert_ne!(a, b);
+        assert_eq!(a, run_name(&format!("{base}X=1")));
+        assert!(a.starts_with("b-120_APH_K_1_"));
+        plain_name(&a);
     }
 
     #[test]

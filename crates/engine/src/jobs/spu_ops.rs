@@ -46,7 +46,7 @@ fn of_u128(x: u128) -> W {
 #[inline]
 pub fn shufb(a: W, b: W, c: W) -> W {
     use simd::{v, w};
-    simd::wide(|| w(shufb_v(v(a), v(b), v(c))))
+    simd::wide!(w(shufb_v(v(a), v(b), v(c))))
 }
 
 /// shufb on vector registers ([`simd`]), with no byte reversals ([`simd::plain_index`]).
@@ -179,7 +179,7 @@ pub fn shufb_bytes(a: W, b: W, c: W) -> W {
     }))
 }
 
-#[cfg(any(test, not(any(target_arch = "aarch64", target_arch = "x86_64"))))]
+/// The bytes of a register, first to last.
 #[inline]
 pub fn bytes(w: W) -> [u8; 16] {
     u128_of(w).to_be_bytes()

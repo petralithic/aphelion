@@ -6,6 +6,7 @@
 //! is on one platform without saying why.
 
 pub mod menu;
+pub mod suits;
 mod table;
 pub mod words;
 pub use table::SETTINGS;
@@ -73,9 +74,15 @@ pub const HIDDEN_IN_RELEASE: &[(&str, &str)] = &[
     ("APH_HDR_PEAK", "HDR output: draft"),
     ("APH_COLL_FIBER", "labelled experimental"),
     (
+        "APH_UPSCALER",
+        "the makers' upscalers: the game's Perihelion can't use them yet",
+    ),
+    (
         "APH_SKIP_CLANK",
         "a replay and testing aid (the in-game row says testing)",
     ),
+    ("APH_SPRINT", "nothing calls the engine's sprint yet"),
+    ("APH_SPRINT_MODE", "nothing calls the engine's sprint yet"),
 ];
 
 /// Key prefixes [`HIDE_UNFINISHED`] hides: each Remastered effect's own switch.
@@ -92,6 +99,88 @@ pub fn hidden(key: &str) -> bool {
 /// The settings the launchers show: [`SETTINGS`] without the [`hidden`] ones.
 pub fn shown() -> impl Iterator<Item = &'static Setting> {
     SETTINGS.iter().filter(|s| !hidden(s.key))
+}
+
+/// The settings every game reads: the runtime's, and the parts of the engine all games share.
+///
+/// Every other setting is A Crack in Time's alone. A new setting is too until it is added here, so
+/// forgetting one hides a row and never shows a dead one.
+pub const SHARED: &[&str] = &[
+    "APH_PRESENT_MODE",
+    "APH_REFRESH",
+    "APH_FPS",
+    "APH_DISPLAY_MODE",
+    "APH_WINDOW_SIZE",
+    "APH_MONITOR",
+    "APH_BEST_MODE",
+    "APH_RES_SCALE",
+    "APH_UPSCALE",
+    "APH_SHARPNESS",
+    "APH_HDR",
+    "APH_HDR_PAPER_WHITE",
+    "APH_HDR_PEAK",
+    "APH_TEX_QUALITY",
+    "APH_ANISO",
+    "APH_TRILINEAR",
+    "APH_SHADOW_RES",
+    "APH_SHADOW_MB",
+    "APH_PRESENT_PACE",
+    "APH_CPU_MODE",
+    "APH_GPU_SUBMIT_DRAWS",
+    "APH_FPS_CAP",
+    "APH_GAME_BUILD",
+    "RSX_ENG_TEX_MB",
+    "RSX_ENG_RT_MB",
+    "RSX_ENG_Z_MB",
+    "APH_DS_SWAP",
+    "APH_DS_RUMBLE",
+    "APH_KBM",
+    "APH_TRACKPAD",
+    "APH_MOUSE_SENS",
+    "APH_MOUSE_INVERT_Y",
+    "APH_TOUCH",
+    "APH_TOUCH_FIRE",
+    "APH_TOUCH_LSTICK",
+    "APH_TOUCH_RSTICK",
+    "APH_TOUCH_DPAD",
+    "APH_TOUCH_SHOULDERS",
+    "APH_TOUCH_TRIGGERS_TOP",
+    "APH_TOUCH_CLICKS",
+    "APH_TOUCH_MENU",
+    "APH_TOUCH_INSET",
+    "APH_TOUCH_RAISE",
+    "APH_TOUCH_SIZE",
+    "APH_TOUCH_OPACITY",
+    "APH_TOUCH_CAM_SENS",
+    "APH_SWAP_SHOULDERS",
+    "APH_AIM_MODE",
+    "APH_L1_MODE",
+    "APH_R1_MODE",
+    "APH_R2_MODE",
+];
+
+/// Whether every game reads setting `key` ([`SHARED`]).
+#[must_use]
+pub fn shared(key: &str) -> bool {
+    SHARED.contains(&key)
+}
+
+/// The settings the launchers keep, in the order they show: what has to be right before the game
+/// has a picture. Every other setting is in the game's own Settings menu.
+pub const IN_LAUNCHER: &[&str] = &["APH_MONITOR", "APH_DISPLAY_MODE"];
+
+/// The settings a launcher shows, `android` or desktop. The other keys in a player's
+/// settings.txt are the game's: a launcher leaves them as they are.
+pub fn in_launcher(android: bool) -> impl Iterator<Item = &'static Setting> {
+    let other = if android {
+        Only::Desktop
+    } else {
+        Only::Android
+    };
+    IN_LAUNCHER
+        .iter()
+        .filter_map(|k| shown().find(|s| s.key == *k))
+        .filter(move |s| s.only != other)
 }
 
 /// A saved value as the game takes it: `None` (the default) for a [`hidden`] setting.
@@ -113,13 +202,12 @@ pub fn env(key: &str) -> Option<String> {
 
 /// Battery saver's power preset (`APH_BATTERY_SAVER=1`).
 ///
-/// What each launcher sets in the game's environment over the player's own values. Cap at 60 with even pacing (the GPU idles between
-/// frames instead of drawing ahead), the PS3's own resolution with plain upscaling and 1x
+/// What the engine sets over the player's own values as it starts, whichever launcher or restart
+/// started it: even pacing (the GPU idles between frames instead of drawing ahead), the PS3's own resolution with plain upscaling and 1x
 /// shadows, resting SPU workers, and one thread each for shader keys and pipeline prewarm. The
-/// remaster effects it turns off are the engine's (`remaster::BATTERY_SAVER_OFF`), which reads
-/// `APH_BATTERY_SAVER` itself, so every launcher gets them.
+/// remaster effects it turns off are `remaster::BATTERY_SAVER_OFF`. The frame rate is the
+/// player's own: [`saver_cap`].
 pub const BATTERY_SAVER: &[(&str, &str)] = &[
-    ("APH_FPS_CAP", "60"),
     ("APH_PRESENT_PACE", "1"),
     ("APH_RES_SCALE", "1"),
     ("APH_SMOOTH_EDGES", "off"),
@@ -129,6 +217,19 @@ pub const BATTERY_SAVER: &[(&str, &str)] = &[
     ("RSX_SHADER_KEYS_THREADS", "1"),
     ("RSX_PIPELINE_PREWARM_THREADS", "1"),
 ];
+
+/// The frame rate (`APH_FPS_CAP`'s text) with Battery saver on: the one the player `chose`, and
+/// Automatic for none (No limit is none).
+#[must_use]
+pub fn saver_cap(chose: &str) -> &str {
+    let t = chose.trim();
+    let none = ["", "0", "unlocked", "off"];
+    if none.iter().any(|n| t.eq_ignore_ascii_case(n)) {
+        "auto"
+    } else {
+        t
+    }
+}
 
 /// Whether a saved `APH_BATTERY_SAVER` value turns Battery saver on.
 #[must_use]
@@ -183,13 +284,17 @@ pub fn kotlin() -> String {
         args.extend(s.choices.iter().map(|(v, l)| kt_str(&format!("{v}={l}"))));
         let _ = writeln!(o, "        LauncherActivity.Def({}),", args.join(", "));
     }
-    o.push_str("    )\n\n    /** Battery saver's power preset, set over the player's values (crates/settings BATTERY_SAVER). */\n    val BATTERY_SAVER = arrayOf(\n");
-    for (k, v) in BATTERY_SAVER {
-        let _ = writeln!(o, "        {} to {},", kt_str(k), kt_str(v));
-    }
     o.push_str("    )\n\n    /** Settings hidden in this release (crates/settings HIDDEN_IN_RELEASE): no row, read as unset. */\n    val HIDDEN: Set<String> = setOf(\n");
     for (k, _) in HIDDEN_IN_RELEASE.iter().filter(|_| HIDE_UNFINISHED) {
         let _ = writeln!(o, "        {},", kt_str(k));
+    }
+    o.push_str("    )\n\n    /** The settings the launcher shows, in order (crates/settings IN_LAUNCHER); the rest are in the game's menu. */\n    val IN_LAUNCHER: List<String> = listOf(\n");
+    for s in in_launcher(true) {
+        let _ = writeln!(o, "        {},", kt_str(s.key));
+    }
+    o.push_str("    )\n\n    /** The settings every game reads (crates/settings SHARED); the others are A Crack in Time's alone. */\n    val SHARED: Set<String> = setOf(\n");
+    for s in shown().filter(|s| s.only != Only::Desktop && shared(s.key)) {
+        let _ = writeln!(o, "        {},", kt_str(s.key));
     }
     o.push_str("    )\n    val HIDDEN_PREFIXES: Array<String> = arrayOf(\n");
     for p in HIDDEN_PREFIXES.iter().filter(|_| HIDE_UNFINISHED) {
@@ -204,8 +309,9 @@ pub fn kotlin() -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        BATTERY_SAVER, GROUPS, HIDDEN_IN_RELEASE, HIDE_UNFINISHED, KOTLIN_PATH, Only, SETTINGS,
-        battery_saver_on, hidden, kotlin, release_value, root, shown,
+        BATTERY_SAVER, GROUPS, HIDDEN_IN_RELEASE, HIDE_UNFINISHED, IN_LAUNCHER, KOTLIN_PATH, Only,
+        SETTINGS, SHARED, battery_saver_on, hidden, in_launcher, kotlin, release_value, root,
+        shown,
     };
     use std::collections::HashSet;
     use std::fs;
@@ -214,7 +320,10 @@ mod tests {
 
     #[test]
     fn generated_files_match_the_table() {
-        let have = fs::read_to_string(root().join(KOTLIN_PATH)).unwrap_or_default();
+        // Git may check the file out with Windows line endings.
+        let have = fs::read_to_string(root().join(KOTLIN_PATH))
+            .unwrap_or_default()
+            .replace("\r\n", "\n");
         assert!(
             have == kotlin(),
             "{KOTLIN_PATH} is out of date: run `cargo run -p aphelion-settings --bin gen-settings`"
@@ -237,6 +346,34 @@ mod tests {
                 None => assert!(k.starts_with("RSX_") && k.ends_with("_THREADS"), "{k}"),
             }
         }
+    }
+
+    /// Each choice of the menu's row for heat is told apart from the others.
+    #[test]
+    fn the_heat_row_tells_its_choices_apart() {
+        let row = crate::menu::MENU.iter().find(|r| r.key == "heat").unwrap();
+        let shown = |have: &[(&str, &str)]| {
+            let is = |(k, v): &(&str, &str)| have.iter().any(|h| h == &(*k, *v));
+            row.bundle.iter().find(|b| b.1.iter().all(is)).map(|b| b.0)
+        };
+        let of = |saver, cap| {
+            shown(&[
+                ("APH_BATTERY_SAVER", saver),
+                ("APH_FPS_CAP", cap),
+                ("APH_CPU_MODE", "efficient"),
+            ])
+        };
+        assert_eq!(of("0", "unlocked"), Some("full"));
+        assert_eq!(of("0", "auto"), Some("cool"));
+        assert_eq!(of("1", "40"), Some("cooler"));
+        assert_eq!(of("1", "30"), Some("coolest"));
+        // Battery saver from before the steps, with no rate of its own: Automatic, as it was.
+        assert_eq!(of("1", "unlocked"), None);
+        assert_eq!(super::saver_cap("unlocked"), "auto");
+        assert_eq!(super::saver_cap(""), "auto");
+        assert_eq!(super::saver_cap("40"), "40");
+        assert_eq!(super::saver_cap("display"), "display");
+        assert_eq!(of("0", "120"), None);
     }
 
     /// Ray-traced lighting: opt-in (`0` default, `1` on) while round 6.11's black ray-traced
@@ -306,6 +443,24 @@ mod tests {
                 "{k}"
             );
         }
+    }
+
+    /// The other games' settings are all in the table, each once.
+    #[test]
+    fn the_shared_settings_are_in_the_table() {
+        let mut seen = HashSet::new();
+        for k in SHARED {
+            assert!(SETTINGS.iter().any(|s| s.key == *k), "{k} isn't a setting");
+            assert!(seen.insert(k), "{k} twice");
+        }
+    }
+
+    /// What the launchers keep: each a shown setting, and a phone has no window to choose.
+    #[test]
+    fn the_launchers_keep_what_comes_before_the_picture() {
+        let keys = |android| in_launcher(android).map(|s| s.key).collect::<Vec<_>>();
+        assert_eq!(keys(false), IN_LAUNCHER);
+        assert_eq!(keys(true), ["APH_MONITOR"]);
     }
 
     #[test]

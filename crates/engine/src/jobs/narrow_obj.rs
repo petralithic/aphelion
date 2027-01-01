@@ -98,7 +98,7 @@ struct Exact(Fpu);
 /// a result left the range.
 macro_rules! fast_or_exact {
     ($f:expr, |$o:ident| $e:expr) => {{
-        let fast = simd::wide(|| {
+        let fast = simd::wide!({
             let $o = &mut Fast(Loose::new());
             let x = $e;
             $o.0.in_range().then_some(x)
@@ -122,14 +122,14 @@ enum By {
 /// 0x97C0's mesh path, 0x9948 up to the overlay call at 0x9BC0, from the registers at
 /// 0x9948. False when it isn't taken (the lifted code runs from 0x9948).
 pub fn mesh(ls: *mut u8, r: &mut Regs) -> bool {
-    simd::wide(|| object(ls, r, By::Segment))
+    simd::wide!(object(ls, r, By::Segment))
 }
 
 /// 0xC6E0's mesh path, 0xC888 up to the overlay call after 0xCB10, from the registers at
 /// 0xC888: [`mesh`] with the sphere's radius in the transform's bounds, its values one or two
 /// registers further on. False when it isn't taken (the lifted code runs from 0xC888).
 pub fn sweep(ls: *mut u8, r: &mut Regs) -> bool {
-    simd::wide(|| object(ls, r, By::Sphere))
+    simd::wide!(object(ls, r, By::Sphere))
 }
 
 /// [`mesh`] and [`sweep`]; the names are 0x9948's registers.

@@ -5,8 +5,9 @@
 use super::Lifted;
 use super::here::Reads;
 use aphelion_engine::jobs::broad_cmd::Contacts;
+use aphelion_engine::jobs::fields::LockMfc;
 use aphelion_engine::jobs::{broad_cmd, broad_dyn, broad_query};
-use aphelion_engine::replay::{Bench, Job, Recording, Regs, ReplayMfc, Run, default_dir, load_job};
+use aphelion_engine::replay::{Bench, Job, Recording, Regs, ReplayMfc, Run};
 use perihelion_runtime::spu::float::Fpu;
 use perihelion_runtime::spu::{
     Q,
@@ -54,10 +55,7 @@ struct Pair {
 impl Pair {
     fn new() -> Option<Self> {
         let mut lifted = Lifted::new()?;
-        let rec = load_job(&default_dir(), Job::BpCmd).or_else(|| {
-            eprintln!("no bp-cmd recording: skipped");
-            None
-        })?;
+        let rec = crate::recorded(Job::BpCmd)?;
         // SAFETY: the context's own local store, which outlives the bench.
         let mut b = unsafe { Bench::over(lifted.ls()) };
         let regs = b.prepare(&rec, &rec.runs[0]);
@@ -249,7 +247,7 @@ fn searched_ahead(run: &Run) -> bool {
 /// this does. [`a_search_ahead_finds_the_same`] covers that order.
 #[test]
 fn a_command_does_what_the_recorded_one_did() {
-    let Some(rec) = load_job(&default_dir(), Job::BpCmd) else {
+    let Some(rec) = crate::recorded(Job::BpCmd) else {
         eprintln!("no bp-cmd recording: skipped");
         return;
     };
@@ -373,10 +371,16 @@ impl Mfc for Memory {
     fn wait_all(&mut self, _: u32) {}
 }
 
-impl broad_cmd::Lane for Memory {
-    fn atomic_status(&mut self) -> u32 {
+impl LockMfc for Memory {
+    fn atomic_stat(&mut self) -> u32 {
         self.status
     }
+    fn clock(&mut self) -> u32 {
+        unreachable!("the job has no use for the clock")
+    }
+}
+
+impl broad_cmd::Lane for Memory {
     fn wait_for_line(&mut self) {
         let low = self.bytes.get_mut(&(self.line + 3)).expect("a line");
         assert_ne!(*low & 0x20, 0, "waits for a lane that is free");
@@ -388,7 +392,7 @@ impl broad_cmd::Lane for Memory {
 /// searching after it does.
 #[test]
 fn a_search_ahead_finds_the_same() {
-    let Some(rec) = load_job(&default_dir(), Job::BpCmd) else {
+    let Some(rec) = crate::recorded(Job::BpCmd) else {
         eprintln!("no bp-cmd recording: skipped");
         return;
     };

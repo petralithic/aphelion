@@ -69,6 +69,30 @@ pub mod ffi {
     }
 }
 
+/// Asks the screen for a refresh rate that shows `cap` evenly (`RecompActivity.fitScreen`; a cap as
+/// [`crate::fps_cap`] has it) and gives the rate it runs at now, in Hz.
+pub fn fit_screen(cap: i32) -> Option<i32> {
+    let (get_env, get_activity) = sdl_env_activity()?;
+    // SAFETY: SDL's own accessors, called on a thread SDL attached (the game's main loop).
+    let (env, activity) = unsafe { (get_env(), get_activity()) };
+    if env.is_null() || activity.is_null() {
+        return None;
+    }
+    // SAFETY: SDL returns this thread's attached JNIEnv; the activity is a local reference.
+    let mut unowned = unsafe { EnvUnowned::from_raw(env.cast()) };
+    unowned
+        .with_env(|env| -> jni::errors::Result<Option<i32>> {
+            // SAFETY: SDL's activity accessor returns a local reference, valid on this thread.
+            let act = unsafe { JObject::from_raw(env, activity.cast()) };
+            let hz = env
+                .call_method(&act, jni_str!("fitScreen"), jni_sig!("(I)I"), &[cap.into()])?
+                .i()?;
+            env.delete_local_ref(act);
+            Ok((hz > 0).then_some(hz))
+        })
+        .resolve::<jni::errors::LogErrorAndDefault>()
+}
+
 /// `PowerManager.getCurrentThermalStatus()` (Android 10 and later; 0 none to 6 shutdown), for
 /// Automatic (cooler) ([`crate::thermal`]). None where it can't be read.
 pub fn thermal_status() -> Option<i32> {
@@ -110,6 +134,38 @@ pub fn thermal_status() -> Option<i32> {
             env.delete_local_ref(name);
             env.delete_local_ref(act);
             Ok(status)
+        })
+        .resolve::<jni::errors::LogErrorAndDefault>()
+}
+
+/// The battery as Android gives it (`RecompActivity.powerNow`), for the log's `[heat]` line
+/// ([`crate::boot::android::power`]). Any thread: SDL attaches it.
+pub fn power_now() -> Option<String> {
+    let (get_env, get_activity) = sdl_env_activity()?;
+    // SAFETY: SDL's own accessors; the first attaches a thread of ours.
+    let (env, activity) = unsafe { (get_env(), get_activity()) };
+    if env.is_null() || activity.is_null() {
+        return None;
+    }
+    // SAFETY: SDL returns this thread's attached JNIEnv; the activity is a local reference.
+    let mut unowned = unsafe { EnvUnowned::from_raw(env.cast()) };
+    unowned
+        .with_env(|env| -> jni::errors::Result<Option<String>> {
+            // SAFETY: SDL's activity accessor returns a local reference, valid on this thread.
+            let act = unsafe { JObject::from_raw(env, activity.cast()) };
+            let text = env
+                .call_method(
+                    &act,
+                    jni_str!("powerNow"),
+                    jni_sig!("()Ljava/lang/String;"),
+                    &[],
+                )?
+                .l()?;
+            let text = env.cast_local::<jni::objects::JString>(text)?;
+            let s = text.try_to_string(env)?;
+            env.delete_local_ref(text);
+            env.delete_local_ref(act);
+            Ok(Some(s))
         })
         .resolve::<jni::errors::LogErrorAndDefault>()
 }

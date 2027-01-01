@@ -12,6 +12,22 @@ project(acit
     LANGUAGES C CXX
     DESCRIPTION "Recompiled PS3 game project (ps3recomp)"
 )
+# CMake before 3.31 doesn't set this, and the Android SDK's is 3.22. The tools this build and the
+# runtime's run are the host's.
+if(NOT DEFINED CMAKE_HOST_EXECUTABLE_SUFFIX AND CMAKE_HOST_WIN32)
+    set(CMAKE_HOST_EXECUTABLE_SUFFIX ".exe")
+endif()
+# The game to build: its folder under games/. Everything A Crack in Time's addresses are in (its
+# hooks and the check for them, the hot code lists, the engine's own part) stays out of another
+# game's build, whose lift acit-lift's `pipeline --game` makes.
+set(APH_GAME "acit" CACHE STRING "The game to build: a folder under games/")
+if(APH_GAME STREQUAL "acit")
+    set(APH_ACIT ON)
+    set(APH_EXE_NAME ACIT)
+else()
+    set(APH_ACIT OFF)
+    string(TOUPPER "${APH_GAME}" APH_EXE_NAME)
+endif()
 
 # ---------------------------------------------------------------------------
 # Standards
@@ -32,7 +48,13 @@ if(APPLE)
     # APH_LTO_CACHE: the ThinLTO cache, by default in the build tree. A directory shared by
     # several build trees reuses the backend's work for modules whose bitcode is identical
     # (the same path, or objects sccache served from another worktree).
-    set(APH_LTO_CACHE "${CMAKE_BINARY_DIR}/lto-cache" CACHE PATH "ThinLTO cache directory")
+    # Relative: links run in the build tree, and libLTO takes a "%" in the path for its own
+    # placeholder and then finds no such folder.
+    set(APH_LTO_CACHE "lto-cache" CACHE STRING "ThinLTO cache directory")
+    # A build tree from before 1.1.0 remembers the whole path.
+    if(APH_LTO_CACHE STREQUAL "${CMAKE_BINARY_DIR}/lto-cache")
+        set(APH_LTO_CACHE "lto-cache")
+    endif()
     if(APH_MAC_THINLTO AND CMAKE_BUILD_TYPE STREQUAL "Release")
         add_compile_options(-flto=thin)
         # Pruned to entries used in the last two days and at most 5% of the free disk space:
@@ -200,7 +222,9 @@ endif()
 # mtxer; the lifts have some only in data decoded as code, and each checks at
 # run time, stopping the game with its address if one ever would), so the
 # compares copy a constant 0 into CR instead of loading XER (ppu_recomp.h, PPU_SO).
-list(APPEND APH_LIFTED_FLAGS "-DPPU_SO_ALWAYS_ZERO")
+if(APH_ACIT)
+    list(APPEND APH_LIFTED_FLAGS "-DPPU_SO_ALWAYS_ZERO")
+endif()
 # Lifted PPU functions take their context restrict and noescape (PPU_NOALIAS in
 # ppu_recomp.h), so guest registers stay in host registers across guest stores
 # and the slow-path calls that don't take ctx. LLVM's capture tracking gives up
@@ -256,7 +280,9 @@ endif()
 include("${CMAKE_CURRENT_LIST_DIR}/lifted_headers.cmake")
 set(APH_HOT_DIR "${CMAKE_BINARY_DIR}/lifted_headers")
 set(APH_HOT OFF)
-if(WIN32 AND NOT MSVC)
+if(NOT APH_ACIT)
+    # The lists are A Crack in Time's addresses.
+elseif(WIN32 AND NOT MSVC)
     set(APH_HOT ON)
     aph_hot_headers("${APH_HOT_DIR}" ".text$")
 elseif(ANDROID)
@@ -266,7 +292,7 @@ endif()
 # PPU fastmem on Android (Perihelion ppu/fastmem.rs): the lifted PPU code reads and writes guest
 # memory through a second mapping of it with no range test, as on Apple arm64. Set for the runtime
 # and the game alike: the memory is a memfd (crates/engine boot/guest_vm.rs), and the write watch
-# protects both mappings (patches/ps3recomp-android.patch).
+# protects both mappings.
 if(ANDROID AND CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64")
     add_compile_definitions(PPU_FASTMEM_LINUX=1)
 endif()
@@ -323,16 +349,6 @@ else()
 endif()
 
 # ---------------------------------------------------------------------------
-# The game executable
-# ---------------------------------------------------------------------------
-# The PPU boot scaffold is compiled here rather than taken from the runtime
-# library: every one of these files #includes the lifter's per-game
-# ppu_recomp.h, so they can only be built against a particular lift.
-set(PS3RECOMP_SCAFFOLD
-    "${PS3RECOMP_DIR}/runtime/ppu/ppu_loader.cpp"
-)
-
-# ---------------------------------------------------------------------------
 # Lifted SPU images (optional)
 # ---------------------------------------------------------------------------
 # A title that runs SPU work gets its images lifted into <SPU_DIR>/<image>/ by
@@ -358,7 +374,7 @@ if(PORT_ENABLE_SPU)
         list(APPEND SPU_SOURCES ${SPU_LIFTED})
         # Generated beside the lift; each is present only once its generator
         # has been run, so each is included only if it is actually here.
-        foreach(gen IN ITEMS spu_workloads.c policy_modules.c jobmods_register.c taskset_policy_bytes.c spu_jobs.c spu_extra.c spu_sub.c)
+        foreach(gen IN ITEMS spu_workloads.c policy_modules.c jobmods_register.c taskset_policy_bytes.c spu_jobs.c spu_extra.c spu_sub.c spu_raw.c)
             if(EXISTS "${SPU_DIR}/${gen}")
                 list(APPEND SPU_SOURCES "${SPU_DIR}/${gen}")
             else()
@@ -400,11 +416,15 @@ set(HOST_DIR "${CMAKE_CURRENT_SOURCE_DIR}" CACHE PATH
 target_sources(${PROJECT_NAME} PRIVATE
     ${ZLIB_SOURCES}
     ${LIBSRE_SOURCES}
-    ${PS3RECOMP_SCAFFOLD}
     ${HLE_NID_TABLE}
     ${RECOMP_SOURCES}
     ${SPU_SOURCES}
 )
+if(NOT APH_ACIT)
+    # The game's title and memory layout, which the engine reads (crates/engine boot/game.rs):
+    # one engine library serves every game but A Crack in Time.
+    target_sources(${PROJECT_NAME} PRIVATE "${HOST_DIR}/game_boot.c")
+endif()
 # Every hook on the lift. The lift is generated once and patched by patch-lift
 # (rust/acit-lift), so a lift patched before a hook was added would build without
 # it. Before the game compiles, check-lift-hooks (rust/acit-lift) re-runs the
@@ -424,7 +444,7 @@ endif()
 if(NOT _acit_profile)
     set(_acit_profile "BCUS98124-1.00")
 endif()
-if(APH_CHECK_HOOKS)
+if(APH_CHECK_HOOKS AND APH_ACIT)
     set(_acit_elf "${APH_ELF}")
     if(NOT _acit_elf AND _acit_profile STREQUAL "BCUS98124-1.00" AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../input/EBOOT.ELF")
         set(_acit_elf "${CMAKE_CURRENT_SOURCE_DIR}/../input/EBOOT.ELF")
@@ -536,8 +556,11 @@ if(SPU_SOURCES)
                 # -O3 as on x86-64 and Android: the broad-phase collision job
                 # (B9B580) and the PPU hand commands back and forth all frame.
                 set_source_files_properties(${SPU_SOURCES} PROPERTIES COMPILE_OPTIONS "-O3")
-                set_source_files_properties(${SPU_SOURCES} PROPERTIES
-                    COMPILE_DEFINITIONS "SPU_LS_DIAG=0;SPU_LS_IN_CONTEXT=1")
+                # A raw SPU's local store is its window in guest memory.
+                if(NOT EXISTS "${SPU_DIR}/spu_raw.c")
+                    set_source_files_properties(${SPU_SOURCES} PROPERTIES
+                        COMPILE_DEFINITIONS "SPU_LS_DIAG=0;SPU_LS_IN_CONTEXT=1")
+                endif()
             endif()
         endif()
     endif()
@@ -631,10 +654,18 @@ if(APHELION_ENGINE)
     # The process entry (boot/entry.rs): main, SDL_main on Android, aph_game_main for the iOS
     # shell, aph_entry on Windows. The older-CPU build's CPU check asks for x86-64-v2.
     list(APPEND _aph_cargo_args --features game-entry)
+    if(NOT APH_ACIT)
+        list(APPEND _aph_cargo_args --no-default-features)
+    endif()
     if(APH_CPU_COMPAT)
         list(APPEND _aph_cargo_args --features cpu-compat)
     elseif(PS3RECOMP_AVX2)
         list(APPEND _aph_cargo_args --features avx2)
+    endif()
+    # The runtime's shader translation, where its CMake found glslang to link.
+    get_directory_property(_aph_glslang DIRECTORY "${PS3RECOMP_DIR}" DEFINITION PS3RECOMP_SPIRV_TRANSLATION)
+    if(_aph_glslang)
+        list(APPEND _aph_cargo_args --features glslang)
     endif()
     # The touch controls (crates/touch/src/sdl.rs) where the runtime has SDL: not Windows.
     if(NOT WIN32)
@@ -679,6 +710,19 @@ if(APHELION_ENGINE)
         set(_aph_arch x86_64)
     else()
         set(_aph_arch "")
+    endif()
+    # The x86-64 level all of the Rust is built for, as APH_SIMD_FLAGS is the C and C++'s. The start-up
+    # check (crates/engine/src/cpu_check.rs) asks for the same, and a new level is one more name here,
+    # there and in package-pc. The target is always named then, or cargo would build its build scripts
+    # for the level too.
+    set(_aph_cpu "")
+    if(_aph_arch STREQUAL "x86_64" AND APH_CPU_COMPAT)
+        set(_aph_cpu x86-64-v2)
+    elseif(_aph_arch STREQUAL "x86_64" AND PS3RECOMP_AVX2)
+        set(_aph_cpu x86-64-v3)
+    endif()
+    if(_aph_cpu)
+        set(_aph_force_triple ON)
     endif()
     set(_aph_triple "")
     if(ANDROID)
@@ -759,10 +803,15 @@ if(APHELION_ENGINE)
         set(_aph_syslibs "-framework Security" "-framework SystemConfiguration" "-framework CoreGraphics" "-framework CoreFoundation")
     endif()
     set(_aph_env "")
+    if(_aph_cpu)
+        # Beside the environment's (a release hides its paths that way): cargo takes one RUSTFLAGS.
+        string(STRIP "$ENV{RUSTFLAGS} -Ctarget-cpu=${_aph_cpu}" _aph_rustflags)
+        list(APPEND _aph_env "RUSTFLAGS=${_aph_rustflags}")
+    endif()
     if(APPLE AND CMAKE_OSX_DEPLOYMENT_TARGET AND CMAKE_SYSTEM_NAME STREQUAL "iOS")
-        set(_aph_env "IPHONEOS_DEPLOYMENT_TARGET=${CMAKE_OSX_DEPLOYMENT_TARGET}")
+        list(APPEND _aph_env "IPHONEOS_DEPLOYMENT_TARGET=${CMAKE_OSX_DEPLOYMENT_TARGET}")
     elseif(APPLE AND CMAKE_OSX_DEPLOYMENT_TARGET)
-        set(_aph_env "MACOSX_DEPLOYMENT_TARGET=${CMAKE_OSX_DEPLOYMENT_TARGET}")
+        list(APPEND _aph_env "MACOSX_DEPLOYMENT_TARGET=${CMAKE_OSX_DEPLOYMENT_TARGET}")
     endif()
     # Crates with C or C++ inside (ring, blake3, meshopt) build it with the cc crate, which
     # looks for x86_64-w64-mingw32-clang on *-windows-gnullvm. Hand it the compilers and
@@ -863,7 +912,7 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     endif()
     # The game finds libSDL2 in its own folder first (a newer copy can be put
     # there on a distro whose SDL2 is older than 2.0.18), then the system's.
-    set_target_properties(${PROJECT_NAME} PROPERTIES OUTPUT_NAME ACIT
+    set_target_properties(${PROJECT_NAME} PROPERTIES OUTPUT_NAME ${APH_EXE_NAME}
         BUILD_WITH_INSTALL_RPATH TRUE INSTALL_RPATH "$ORIGIN")
 endif()
 
@@ -895,10 +944,13 @@ if(WIN32)
         # resolve with llvm-symbolizer --obj=ACIT.exe 0x140000000+off.
     endif()
     if(APH_CPU_COMPAT)
-        set_target_properties(${PROJECT_NAME} PROPERTIES OUTPUT_NAME ACIT_compat)
+        set_target_properties(${PROJECT_NAME} PROPERTIES OUTPUT_NAME ${APH_EXE_NAME}_compat)
     else()
-        set_target_properties(${PROJECT_NAME} PROPERTIES OUTPUT_NAME ACIT)
+        set_target_properties(${PROJECT_NAME} PROPERTIES OUTPUT_NAME ${APH_EXE_NAME})
     endif()
+endif()
+if(APPLE AND NOT APH_ACIT)
+    set_target_properties(${PROJECT_NAME} PROPERTIES OUTPUT_NAME ${APH_EXE_NAME})
 endif()
 
 # ---------------------------------------------------------------------------
@@ -950,7 +1002,7 @@ endif()
 # profile of the gameplay route sampled (lifted PPU and SPU code and the runtime
 # they call), hottest first; ld64 places them together. Names missing from a
 # build are skipped. Only where code sits changes.
-if(APPLE AND EXISTS "${CMAKE_CURRENT_LIST_DIR}/../mac/macos.order")
+if(APPLE AND APH_ACIT AND EXISTS "${CMAKE_CURRENT_LIST_DIR}/../mac/macos.order")
     target_link_options(${PROJECT_NAME} PRIVATE "LINKER:-order_file,${CMAKE_CURRENT_LIST_DIR}/../mac/macos.order")
 endif()
 # Code mods (crates/engine/src/acit/mods.rs, docs/MODDING.md): every lifted function gets a 16-byte hook
@@ -959,7 +1011,7 @@ endif()
 # mod_hookable.h (from versions/<profile>-mod-hookable.txt) keeps the functions mods hook from
 # being folded into their callers.
 set(APH_HOOK_FLAGS "")
-if(WIN32 AND NOT MSVC AND NOT ANDROID)
+if(APH_ACIT AND WIN32 AND NOT MSVC AND NOT ANDROID)
     aph_hookable_header("${APH_HOT_DIR}" "${_acit_profile}")
     # As the compiler front end's two flags: zig's driver (0.17) can't parse the "16,14" form.
     set(APH_HOOK_FLAGS "-Xclang;-fpatchable-function-entry=16;-Xclang;-fpatchable-function-entry-offset=14;-include;${APH_HOT_DIR}/mod_hookable.h")
@@ -970,6 +1022,12 @@ if(MSVC)
 else()
     set_source_files_properties(${RECOMP_SOURCES} PROPERTIES
         COMPILE_OPTIONS "-w;${APH_HOT_PPU};${APH_HOOK_FLAGS};-ffp-contract=off;${APH_SIMD_FLAGS};${APH_LIFTED_FLAGS}")
+endif()
+# APH_LIFTED_OPT: another optimization level for the lifted code, such as -O1 for a quick first
+# build of a new game. It comes last, so it wins.
+set(APH_LIFTED_OPT "" CACHE STRING "Optimization flag for the lifted code (empty: the build type's)")
+if(APH_LIFTED_OPT)
+    set_property(SOURCE ${RECOMP_SOURCES} ${SPU_SOURCES} APPEND PROPERTY COMPILE_OPTIONS "${APH_LIFTED_OPT}")
 endif()
 # Guest loads and stores of ordinary memory inlined into the lifted code
 # (ppu_recomp.h); the runtime keeps calling the out-of-line accessors.

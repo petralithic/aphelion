@@ -8,7 +8,12 @@
 //! savesync merge --from OTHER_SAVEDATA --into SAVEDATA --backups DIR [--dry-run]
 //! savesync acit-dump GAME.SAV...
 //! savesync acit-merge OURS.SAV THEIRS.SAV OUT.SAV
+//! savesync test-saves GAME BASE OUT_DIR [LEVEL]
+//! savesync test-saves --list GAME
+//! savesync test-saves --dump GAME SAVE
 //! ```
+//!
+//! `test-saves` makes a save for every level and area of a game (docs/test-saves.md).
 //!
 //! `acit-dump` lists the mapped fields of A Crack in Time saves (docs/save-format.md);
 //! `acit-merge` merges two of them field by field (docs/save-merge.md).
@@ -26,7 +31,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const USAGE: &str = "usage:\n  savesync status SAVEDATA\n  savesync sync SAVEDATA --backups DIR\n  savesync pair --home DIR [--ticket TICKET]\n  savesync serve --home DIR --seconds N\n  savesync merge --from OTHER_SAVEDATA --into SAVEDATA --backups DIR [--dry-run]\n  savesync acit-dump GAME.SAV...\n  savesync acit-merge OURS.SAV THEIRS.SAV OUT.SAV\n  savesync acit-warp IN.SAV OUT.SAV LEVEL (1-21 or a name)\n  savesync acit-warp --list\n  savesync acit-ammo IN.SAV OUT.SAV AMMO [HOLD_ID]";
+const USAGE: &str = "usage:\n  savesync status SAVEDATA\n  savesync sync SAVEDATA --backups DIR\n  savesync pair --home DIR [--ticket TICKET]\n  savesync serve --home DIR --seconds N\n  savesync merge --from OTHER_SAVEDATA --into SAVEDATA --backups DIR [--dry-run]\n  savesync acit-dump GAME.SAV...\n  savesync acit-merge OURS.SAV THEIRS.SAV OUT.SAV\n  savesync acit-warp IN.SAV OUT.SAV LEVEL (1-21 or a name)\n  savesync acit-warp --list\n  savesync acit-ammo IN.SAV OUT.SAV AMMO [HOLD_ID]\n  savesync acit-vars GAME.SAV\n  savesync acit-story IN.SAV OUT.SAV LEVEL (2-21 or a name)\n  savesync test-saves GAME BASE OUT_DIR [LEVEL]\n  savesync test-saves --list GAME\n  savesync test-saves --dump GAME SAVE";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -82,13 +87,9 @@ fn run(args: &[String]) -> Result<(), String> {
                     | Step::KeepOurs { ours: o, theirs: t }
                     | Step::Conflict { ours: o, theirs: t } = &step
                     {
-                        let read = |dir: &PathBuf, name: &str| {
-                            std::fs::read(dir.join(name).join("GAME.SAV")).unwrap_or_default()
-                        };
-                        if let Ok(m) = aphelion_savesync::acit::merge(
-                            &read(&into, &o.name),
-                            &read(&other.root, &t.name),
-                        ) {
+                        let game = aphelion_savesync::games::game_for(&o.name);
+                        if let Some(m) = game.merge(&into.join(&o.name), &other.root.join(&t.name))
+                        {
                             println!(
                                 "would: {}: merge field by field: {}",
                                 o.name,
@@ -117,6 +118,7 @@ fn run(args: &[String]) -> Result<(), String> {
                     run_dir.join("before").display()
                 );
             }
+            all_came_back(&into, &other.root)?;
             let steps =
                 pull(&into, &run_dir.join("replaced"), &other).map_err(|e| e.to_string())?;
             for step in &steps {
@@ -132,12 +134,17 @@ fn run(args: &[String]) -> Result<(), String> {
         Some("acit-dump") => dump(args),
         Some("acit-warp") => warp(args),
         Some("acit-ammo") => ammo(args),
+        Some("test-saves") => test_saves(&args[1..]),
+        Some("acit-vars") => list_vars(args),
+        Some("acit-story") => story(args),
         Some("acit-merge") => {
             let [_, ours, theirs, out] = args else {
                 return Err(USAGE.to_owned());
             };
             let read = |f: &String| std::fs::read(f).map_err(|e| format!("{f}: {e}"));
-            let m = aphelion_savesync::acit::merge(&read(ours)?, &read(theirs)?)
+            let saved = |f: &String| std::fs::metadata(f).and_then(|m| m.modified()).ok();
+            let order = saved(theirs).cmp(&saved(ours));
+            let m = aphelion_savesync::acit::merge(&read(ours)?, &read(theirs)?, order)
                 .map_err(|e| e.to_string())?;
             for n in &m.notes {
                 println!("{n}");
@@ -146,6 +153,15 @@ fn run(args: &[String]) -> Result<(), String> {
         }
         _ => Err(USAGE.to_owned()),
     }
+}
+
+/// A merge is asked for by hand, so a save deleted in `into` comes back too.
+fn all_came_back(into: &Path, from: &Path) -> Result<(), String> {
+    let theirs = read_savedata(from).map_err(|e| e.to_string())?;
+    let names: Vec<_> = theirs.into_iter().map(|s| s.name).collect();
+    std::fs::create_dir_all(into).map_err(|e| e.to_string())?;
+    let said = aphelion_savesync::host::came_back(into, &names.join("\n"));
+    if said.is_empty() { Ok(()) } else { Err(said) }
 }
 
 /// Pull, then push, with the store the environment sets up.
@@ -238,6 +254,36 @@ fn dump(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// Makes a game's test saves, or lists its places, or prints a save's mapped fields.
+fn test_saves(args: &[String]) -> Result<(), String> {
+    use aphelion_savesync::testsave::{game, write_set};
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    match args[..] {
+        ["--list", name] => {
+            for p in game(name)?.places() {
+                println!("{:2} {:36} {}", p.level, p.folder(), p.level_name);
+            }
+        }
+        ["--dump", name, file] => {
+            let g = game(name)?;
+            let b = std::fs::read(file).map_err(|e| format!("{file}: {e}"))?;
+            g.check(&b).map_err(|e| format!("{file}: {e}"))?;
+            println!("{}", g.dump(&b));
+        }
+        [name, base, out] | [name, base, out, _] if !name.starts_with("--") => {
+            let n = write_set(
+                game(name)?,
+                base.as_ref(),
+                out.as_ref(),
+                args.get(3).copied(),
+            )?;
+            println!("{n} test save(s) in {out}");
+        }
+        _ => return Err(USAGE.to_owned()),
+    }
+    Ok(())
+}
+
 fn ammo(args: &[String]) -> Result<(), String> {
     let (input, out, amount, hold) = match args {
         [_, i, o, a] => (i, o, a, None),
@@ -273,6 +319,37 @@ fn warp(args: &[String]) -> Result<(), String> {
     aphelion_savesync::warp::warp(&mut b, n)?;
     // Written beside OUT and renamed over it, so a full disk or a crash never leaves a cut save
     // (OUT may be IN, the only copy).
+    let tmp = format!("{out}.tmp");
+    std::fs::write(&tmp, &b).map_err(|e| format!("{tmp}: {e}"))?;
+    std::fs::rename(&tmp, out).map_err(|e| format!("{out}: {e}"))
+}
+
+fn list_vars(args: &[String]) -> Result<(), String> {
+    use aphelion_savesync::story::{Value, area_level, vars};
+    let file = args.get(1).ok_or(USAGE)?;
+    let b = std::fs::read(file).map_err(|e| format!("{file}: {e}"))?;
+    for v in vars(&b)? {
+        let value = match v.value {
+            Value::Byte(x) => x.to_string(),
+            Value::Float(x) => x.to_string(),
+            Value::Text(s) => format!("{:?}", String::from_utf8_lossy(&s)),
+        };
+        let level = area_level(&v.name).map_or_else(|| "-".to_owned(), |l| l.to_string());
+        println!("{level:>2}  {}  {value}", v.name);
+    }
+    Ok(())
+}
+
+fn story(args: &[String]) -> Result<(), String> {
+    let [_, input, out, level] = args else {
+        return Err(USAGE.to_owned());
+    };
+    let mut b = std::fs::read(input).map_err(|e| format!("{input}: {e}"))?;
+    let n = aphelion_savesync::warp::level_index(level)
+        .ok_or_else(|| format!("{level}: not a level (see acit-warp --list)"))?;
+    for note in aphelion_savesync::story::rollback(&mut b, n)? {
+        println!("{note}");
+    }
     let tmp = format!("{out}.tmp");
     std::fs::write(&tmp, &b).map_err(|e| format!("{tmp}: {e}"))?;
     std::fs::rename(&tmp, out).map_err(|e| format!("{out}: {e}"))

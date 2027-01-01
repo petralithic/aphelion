@@ -18,6 +18,8 @@ pub struct Run {
     pub hitches_2x_median: f64,
     /// Footprint growth over the second half of the timed window, MiB a minute.
     pub mem_growth: Option<f64>,
+    /// Mean CPU + GPU + ANE package power through the timed window, mW (power.rs).
+    pub power_mw: Option<f64>,
 }
 
 impl Run {
@@ -48,6 +50,7 @@ impl Run {
             hitches_33ms: f("hitches_over_33ms")?,
             hitches_2x_median: f("hitches_over_2x_median")?,
             mem_growth: f("memory_growth_mib_per_min"),
+            power_mw: f("package_power_mw"),
         })
     }
 }
@@ -55,7 +58,7 @@ impl Run {
 type Get = fn(&Run) -> Option<f64>;
 
 /// Name, unit and reader of each metric, in print order.
-const METRICS: [(&str, &str, Get); 9] = [
+const METRICS: [(&str, &str, Get); 10] = [
     ("avg FPS", "", |r| Some(r.fps)),
     ("1% low FPS", "", |r| Some(r.low_1pct_fps)),
     ("median frame", " ms", |r| Some(r.median_ms)),
@@ -65,6 +68,7 @@ const METRICS: [(&str, &str, Get); 9] = [
     ("hitches >33ms", "", |r| Some(r.hitches_33ms)),
     ("hitches >2x med", "", |r| Some(r.hitches_2x_median)),
     ("memory growth", " MiB/min", |r| r.mem_growth),
+    ("package power", " mW", |r| r.power_mw),
 ];
 
 /// Mean and sample standard deviation (`None` for fewer than two values).
@@ -201,6 +205,7 @@ mod tests {
             hitches_33ms: 1.0,
             hitches_2x_median: 0.0,
             mem_growth: None,
+            power_mw: None,
         }
     }
 
@@ -315,7 +320,8 @@ mod tests {
         let v = serde_json::json!({"average_fps": 80.0, "low_1pct_fps": 40.0,
             "median_frametime_ms": 12.0, "p99_frametime_ms": 20.0,
             "main_thread_cpu_ms_per_frame": 9.5, "main_thread_busy": 0.76,
-            "hitches_over_33ms": 2, "hitches_over_2x_median": 17, "memory_growth_mib_per_min": 1.5});
+            "hitches_over_33ms": 2, "hitches_over_2x_median": 17, "memory_growth_mib_per_min": 1.5,
+            "package_power_mw": 4200.5});
         let r = Run::from_json(&v).unwrap();
         assert_eq!((r.main_cpu_ms, r.fps), (Some(9.5), 80.0));
         assert_eq!(
@@ -323,6 +329,7 @@ mod tests {
             (2.0, 17.0, Some(1.5))
         );
         assert!((r.main_busy.unwrap() - 76.0).abs() < 1e-9);
+        assert_eq!(r.power_mw, Some(4200.5));
         let old = serde_json::json!({"average_fps": 80.0, "low_1pct_fps": 40.0});
         assert_eq!(Run::from_json(&old), None);
     }

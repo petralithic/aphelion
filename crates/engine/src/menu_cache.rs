@@ -150,11 +150,11 @@ pub fn check_all(hdd1: &Path, hdd0: Option<&Path>, served: impl Fn() -> std::pat
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A cache of `archive`'s pieces, the first slot another file's.
-    fn cache_of(folder: &Path, archive: &[u8]) {
+    pub fn cache_of(folder: &Path, archive: &[u8]) {
         let mut idx = vec![0u8; HEAD * 2];
         idx[..8].copy_from_slice(b"fioscach");
         idx[28..32].copy_from_slice(&(PIECE as u32).to_be_bytes());

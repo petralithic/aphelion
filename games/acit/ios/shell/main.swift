@@ -103,7 +103,6 @@ func configureGame(paths: Paths, program: String) {
         ("PS3RECOMP_VK_WINDOW", "1"),
         // SDL shows the status bar (time, battery) over a window that isn't full screen.
         ("PS3RECOMP_VK_FULLSCREEN", "1"),
-        ("PS3RECOMP_VK_GUEST_PROGRAMS", "1"),
         ("RSX_SHADER_CACHE", paths.caches.appendingPathComponent("shaders.bin").path),
         ("RSX_PIPELINE_CACHE", paths.caches.appendingPathComponent("pipelines.bin").path),
         ("RSX_PIPELINE_LIST", paths.caches.appendingPathComponent("pipeline-list.bin").path),

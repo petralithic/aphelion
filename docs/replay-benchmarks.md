@@ -34,6 +34,8 @@ By default 64 runs per job are replayed, checked and timed. `APH_REPLAY_FULL=1` 
 
 The second bench compiles the lifted jobs from a game build in the same checkout (`games/acit/out/BCUS98124-1.20/spu`); `APH_LIFTED_SPU` and `APH_PS3RECOMP` point elsewhere.
 
+**The tests** (`cargo test --release -p aphelion-lifted-replay --lib`) need a lift of their own, as the game runs the physics job in Rust and its lift lacks some modules the tests compare with. `cargo run --release --manifest-path games/acit/rust/acit-lift/Cargo.toml --bin lift-spu-jobs -- --replay DIR LIFT` copies the lift (`LIFT`, a build's `out/BCUS98124-1.20`) and adds them; then build and run the tests with `APH_LIFTED_SPU=DIR/spu`. The physics tests fail on a lift without them. With `APH_REPLAY_DIR` set, a test whose job has no recording there fails; without it, those tests are skipped. Each says how many recorded runs it had.
+
 **Add a job.** A new Rust version takes one line in `aphelion_engine::replay::rust_kernel`. A new job to record takes a line in the lifter's `RECORDED`, a `Job` in `replay.rs` and an entry in `JOBS` in `crates/lifted-replay/build.rs`.
 
 **A difference is a fault until shown otherwise.** The only bytes that may differ are the job's own dead stack (`Job::dead`) and registers its callers don't keep. What a job sends to main memory has to match in every byte, and that includes bytes that look unused. Replaying a command only from its own recorded store isn't enough where the game runs many on one copy: run them one after another as well. The one-lane contact tests (#922) differed in leftovers that a check had been written to accept, and the game read them (#935).

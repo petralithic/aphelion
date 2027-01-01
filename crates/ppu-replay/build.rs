@@ -36,6 +36,11 @@
 #[path = "src/lift.rs"]
 mod lift;
 
+/// The layout of the recorded calls, as the engine writes them.
+#[path = "../engine/src/ppu_record/format.rs"]
+#[allow(dead_code)]
+mod format;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -76,7 +81,7 @@ fn off(why: String) {
 /// The recorded functions and the indirect-call targets their calls took, from the
 /// records' headers.
 fn recorded(dir: &Path) -> BTreeMap<u32, BTreeSet<u32>> {
-    use aphelion_engine::ppu_record::format::{HEADER, Header};
+    use crate::format::{HEADER, Header};
     let mut funcs: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
     let Ok(rd) = std::fs::read_dir(dir) else {
         return funcs;

@@ -125,15 +125,6 @@ impl Chunk<'_> {
     }
 }
 
-const DECLS: &str = "
-/* acit: guest setjmp/longjmp support (scripts/patch_lift.py) */
-#include \"ps3_setjmp.h\"   /* non-unwinding on Windows (tools/ps3recomp/runtime/platform) */
-typedef struct RacJbFrame { jmp_buf env; uint32_t guest_buf; struct RacJbFrame* prev; } RacJbFrame;
-extern \"C\" void acit_jb_push(RacJbFrame* f, uint32_t guest_buf);
-extern \"C\" void acit_jb_pop(RacJbFrame* f);
-extern \"C\" void acit_longjmp(uint32_t guest_buf);
-";
-
 /// Script (Lua C) functions traced by APH_LUA_CTRACE; addresses from the title's
 /// registration table of (name, function descriptor) pairs at ~0xC8D000.
 const LUA_CTRACE: &[(&str, &str)] = &[
@@ -577,7 +568,7 @@ fn patch_chunk(c: &mut Chunk) -> Result<()> {
         c.changed = true;
     }
 
-    // 10. SPU kick on wait (runtime/spu/spu_coherency.c aph_spu_kick): the job handle
+    // 10. SPU kick on wait (Perihelion, aph_spu_kick): the job handle
     //     wait func_00696614, the batch-counter wait func_00660924 and the async object's
     //     ready-bit spin func_00555EAC wake the parked SPU lanes as the wait begins. The
     //     synchronous collision query's spin on the fixed command, func_00555A18 (1.20
@@ -621,13 +612,8 @@ fn patch_chunk(c: &mut Chunk) -> Result<()> {
     // 10b. igPm's job queue push, func_00695E84 (1.20 func_00695C70): igPm gives each SPU
     //      its own queue, and this is where a job is put on one (r4 the queue, r3 the
     //      descriptor, lr the submitter). acit_igpm_push (crates/engine/src/igpm.rs) logs
-    //      each push as timeline event 'P' (PS3_TIMELINE), and unless APH_IGPM_BALANCE=0 moves
-    //      a listed submitter's job (APH_IGPM_BALANCE_LR) off a queue that already has work
-    //      onto the least loaded one: FXVis's runs (4360B202) wait behind long jobs while
-    //      another SPU sits idle. The second argument is the TOC slot this function loads
-    //      its base from, with bit 0 set to mark 1.00. The call must stay the first line: the
-    //      push forms the job handle from r4 after it, so a moved job's wait follows it
-    //      (the default submitter list is 1.20's, so 1.00 moves nothing without one).
+    //      each push as timeline event 'P' (PS3_TIMELINE). The second argument is the TOC slot
+    //      this function loads its base from, with bit 0 set to mark 1.00.
     if let Some(sp) = c.span("func_00695E84")?
         && !c.fn_contains(sp, "acit_igpm_push")
     {
@@ -1173,7 +1159,7 @@ fn patch_chunk(c: &mut Chunk) -> Result<()> {
     }
 
     // 28. Frame-rate unlock: code that counts frames as time (crates/engine/src/acit
-    //     acit_frame60_at / acit_new60). Counts are the disc's; another lift whose
+    //     acit_frame60_at / acit_every). Counts are the disc's; another lift whose
     //     functions differ stops the build. USA disc only.
     if c.uses_usa() {
         frame60(c)?;
@@ -1423,7 +1409,7 @@ fn patch_chunk(c: &mut Chunk) -> Result<()> {
 
     if (c.has("acit_jb_push(") || c.has("acit_longjmp(")) && !c.has("acit: guest setjmp") {
         // declarations after the first include
-        c.src = insert_after_include(&c.src, DECLS.as_bytes())?;
+        c.src = insert_after_include(&c.src, acit_lift::SETJMP_DECLS.as_bytes())?;
         c.changed = true;
     }
     Ok(())
@@ -1480,8 +1466,52 @@ static F60_ANY: LazyLock<Regex> = LazyLock::new(|| {
 static F60_BR: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^\s*if \(\(!\(\(ctx->cr >> \d+\) & [12]\)\)\) goto loc_[0-9A-F]+;$").unwrap()
 });
-static F60_MASK: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"& 0x[0-9A-F]+\b|ppc_rlwinm|ppc_rlw64").unwrap());
+/// `count / n`, by the register that holds n and the one that holds the count.
+static F60_DIV: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"_b=\(uint32_t\)ctx->gpr\[(\d+)\]; ctx->gpr\[\d+\] = \(uint32_t\)\(_b==0\?0:\(uint32_t\)ctx->gpr\[(\d+)\]/_b\)",
+    )
+    .unwrap()
+});
+/// `count % 4`: its last two bits.
+static F60_MOD4: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"= ppc_rlw64\(ctx->gpr\[(\d+)\], 0, 30, 31, 0, 0\);").unwrap());
+static F60_SET: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"ctx->gpr\[(\d+)\] = ").unwrap());
+
+/// The branch past an "every n frames" check, `count % n != 0`, as a call that knows how far the
+/// count moved since the last frame. `None` when `test`, the lines up to it, are no such check.
+fn every(test: &[Vec<u8>], branch: &[u8]) -> Option<Vec<u8>> {
+    let (at, count, n) = test.iter().enumerate().find_map(|(i, l)| {
+        if let Some(m) = F60_DIV.captures(l) {
+            return Some((i, m[2].to_vec(), Some(m[1].to_vec())));
+        }
+        F60_MOD4.captures(l).map(|m| (i, m[1].to_vec(), None))
+    })?;
+    // Both still hold what they did at the branch.
+    let kept = test[at..].iter().all(|l| {
+        F60_SET
+            .captures_iter(l)
+            .all(|m| m[1] != count[..] && n.as_deref() != Some(&m[1]))
+    });
+    if !kept {
+        return None;
+    }
+    let to = &branch[find(branch, b"goto ")?..];
+    let n = n.map_or(b"4u".to_vec(), |r| {
+        [b"(uint32_t)ctx->gpr[", &r[..], b"]"].concat()
+    });
+    Some(
+        [
+            b"        if (!acit_every((uint32_t)ctx->gpr[",
+            &count[..],
+            b"], ",
+            &n,
+            b")) ",
+            to,
+        ]
+        .concat(),
+    )
+}
 
 fn frame60_sub(line: &[u8]) -> Vec<u8> {
     F60_LOAD
@@ -1495,7 +1525,7 @@ fn frame60(c: &mut Chunk) -> Result<()> {
     let names: BTreeSet<&str> = F60_LOADS.iter().chain(G60_GATES).map(|(n, _)| *n).collect();
     for fname in names {
         let Some(sp) = c.span(fname)? else { continue };
-        if c.fn_contains(sp, "acit_new60") || c.fn_contains(sp, "acit_frame60_at") {
+        if c.fn_contains(sp, "acit_every") || c.fn_contains(sp, "acit_frame60_at") {
             continue;
         }
         let mut lines: Vec<Vec<u8>> = c.src[sp.0..sp.2]
@@ -1512,10 +1542,8 @@ fn frame60(c: &mut Chunk) -> Result<()> {
                     if !F60_BR.is_match(&lines[j]) {
                         continue;
                     }
-                    let between = lines[k..j].join(&b'\n');
-                    if contains(&between, b"/_b") || F60_MASK.is_match(&between) {
-                        lines[j] =
-                            replace_first(&lines[j], b") goto ", b" || !acit_new60()) goto ");
+                    if let Some(every) = every(&lines[k..j], &lines[j]) {
+                        lines[j] = every;
                         lines[k] = frame60_sub(&lines[k]);
                         gates += 1;
                     }
@@ -1541,7 +1569,7 @@ fn frame60(c: &mut Chunk) -> Result<()> {
         c.set_fn(sp, &fun);
         for decl in [
             "extern \"C\" uint32_t acit_frame60_at(uint32_t base);",
-            "extern \"C\" int acit_new60(void);",
+            "extern \"C\" int acit_every(uint32_t sum, uint32_t n);",
         ] {
             if !c.has(decl) {
                 c.src = insert_after_include(&c.src, format!("{decl}\n").as_bytes())?;
@@ -2430,6 +2458,52 @@ fn apply_poll_pause(recomp: &Path, profile_id: &str) -> Result<()> {
     Ok(())
 }
 
+// 39. Spin pauses (crates/engine/src/poll.rs): the physics waits read a halfword between runs of
+//     the PPU's `db16cyc` (`or r31,r31,r31`), which lift to `x = x | x`: nothing, so the wait
+//     spun as hard as a core can. Each run becomes `aph_spin_pause();`. Every profile.
+//     The mark says how many hints it was, for the update recipe's fingerprints.
+const SPIN_MARK: &str = "/* aphelion: spin pause ";
+const SPIN_DECLS: &str = "extern \"C\" void aph_spin_pause(void);\n";
+
+/// `src` with its runs of `db16cyc` made spin pauses, and how many there were.
+fn spin_pause_edit(src: &[u8]) -> Result<(Vec<u8>, usize)> {
+    let re = Regex::new(
+        r"(?m)^( *)(?:(?:g31_ = g31_ \| g31_|ctx->gpr\[31\] = ctx->gpr\[31\] \| ctx->gpr\[31\]);\n *){15,}(?:g31_ = g31_ \| g31_|ctx->gpr\[31\] = ctx->gpr\[31\] \| ctx->gpr\[31\]);\n",
+    )
+    .map_err(|e| e.to_string())?;
+    let mut n = 0;
+    let out = re.replace_all(src, |c: &regex::bytes::Captures| {
+        n += 1;
+        let mut line = c[1].to_vec();
+        let hints = count(&c[0], b"\n");
+        line.extend_from_slice(format!("aph_spin_pause();   {SPIN_MARK}{hints} */\n").as_bytes());
+        line
+    });
+    Ok((out.into_owned(), n))
+}
+
+fn apply_spin_pause(recomp: &Path) -> Result<()> {
+    let (mut done, mut had) = (0, 0);
+    for path in lifted_sources(recomp) {
+        let src = acit_lift::read(&path)?;
+        had += count(&src, SPIN_MARK.as_bytes());
+        let (mut out, n) = spin_pause_edit(&src)?;
+        if n == 0 {
+            continue;
+        }
+        done += n;
+        if !contains(&out, SPIN_DECLS.as_bytes()) {
+            out = insert_after_include(&out, SPIN_DECLS.as_bytes())?;
+        }
+        acit_lift::write(&path, &out)?;
+    }
+    if done + had == 0 {
+        return Err("patch_lift #39: no db16cyc waits found".into());
+    }
+    println!("patch_lift #39: spin pauses in {} waits", done + had);
+    Ok(())
+}
+
 // 34. Aim assist for every input (crates/engine/src/aim.rs aph_aim_autoaim_store): update
 //     1.20's weapon stat table AutoAim setter, func_0008A7A0, stores a weapon level's value at
 //     weapon + 0x110 + 4 * level + 4. Passing the destination guest address lets aph_aim_frame
@@ -2613,6 +2687,7 @@ fn patch_disc(root: &Path, recomp: &Path, profile_id: &str) -> Result<()> {
     apply_inline_xform(recomp, &profile_id)?;
     apply_ppu_native(recomp, &profile_id)?;
     apply_poll_pause(recomp, &profile_id)?;
+    apply_spin_pause(recomp)?;
     apply_photo(recomp, &profile_id)?;
     let spu = std::env::var_os("APH_SPU_DIR")
         .map(PathBuf::from)
@@ -2819,7 +2894,9 @@ fn patch(root: &Path, recomp: &Path, elf: Option<&Path>, selected: &str) -> Resu
             apply_ppu_record(recomp, &p.id)?;
         }
         apply_poll_pause(recomp, &p.id)?;
+        apply_spin_pause(recomp)?;
         apply_touch_autoaim(recomp)?;
+        acit_lift::boots_steer::apply(recomp)?;
         apply_photo(recomp, &p.id)?;
         vmx::run(recomp, false)?;
         return apply_ctxpass(recomp, Some(acit_lift::ctxpass::LD_CHECKED_120));
@@ -2829,6 +2906,10 @@ fn patch(root: &Path, recomp: &Path, elf: Option<&Path>, selected: &str) -> Resu
         return Err(format!("No PPU hook implementation for {}", p.id));
     }
     patch_disc(root, recomp, &p.id)?;
+    // Found by its shape, checked on update 1.20 only: without it the discs steer as they did.
+    if let Err(e) = acit_lift::boots_steer::apply(recomp) {
+        println!("{e}: left as it is");
+    }
     // The discs have no fault census yet, so their loads keep the range test.
     apply_ctxpass(recomp, None)
 }
@@ -2961,6 +3042,33 @@ mod tests {
             "        ctx->lr = 0x004E6BB0; func_0062848C(ctx);\n",
         );
         assert!(super::photo_edit(twice.as_bytes(), l, v).is_none());
+    }
+
+    #[test]
+    fn a_run_of_rest_hints_becomes_one_spin_pause() {
+        let fun = |hint: &str, n: usize| {
+            format!(
+                "loc_1:\n        a();\n{}        b();\n",
+                format!("        {hint}\n").repeat(n)
+            )
+        };
+        for hint in [
+            "g31_ = g31_ | g31_;",
+            "ctx->gpr[31] = ctx->gpr[31] | ctx->gpr[31];",
+        ] {
+            for n in [16, 32] {
+                let want = format!(
+                    "loc_1:\n        a();\n        aph_spin_pause();   /* aphelion: spin pause {n} */\n        b();\n"
+                );
+                let (out, found) = super::spin_pause_edit(fun(hint, n).as_bytes()).unwrap();
+                assert_eq!((String::from_utf8(out).unwrap(), found), (want, 1));
+            }
+            // One or two may be anything's.
+            assert_eq!(
+                super::spin_pause_edit(fun(hint, 2).as_bytes()).unwrap().1,
+                0
+            );
+        }
     }
 
     #[test]

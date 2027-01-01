@@ -18,6 +18,9 @@
 //! choices move: a player who picked a frame rate gets that rate, and an effect switched on or
 //! off by hand (`APH_REMASTER_<KEY>`) stays as set.
 //!
+//! On a phone, No limit and Match the screen ease off too ([`phone_fps`]): frames the screen can't
+//! show are only heat, and a phone left at full speed ends up throttled below 60 by Android.
+//!
 //! Away from play Automatic also holds 30 fps: the game's own menus (title, pause, map), loads
 //! and cutscenes, told apart from play by the game's camera standing still for [`AWAY_S`]
 //! ([`Away`], from `aphelion_mouse::camera_takes`), and the Settings menu.
@@ -196,6 +199,32 @@ pub fn fps(s: Step, display_hz: i32, variable_refresh: bool) -> u32 {
     }
 }
 
+/// The most frames a second a phone makes at step `s` when the player set no rate of their own: the
+/// screen's rate, then 90, then just over 60: No limit is no choice of 60 or less.
+#[must_use]
+pub const fn phone_fps(s: Step, display_hz: i32) -> u32 {
+    let screen = if display_hz > 60 {
+        crate::fps_cap::display_fps(display_hz) as u32
+    } else {
+        61
+    };
+    let most = match s {
+        Thermal::Nominal => screen,
+        Thermal::Fair => 90,
+        Thermal::Serious | Thermal::Critical => 61,
+    };
+    if screen < most { screen } else { most }
+}
+
+/// The cap `cap` eases off by heat on this device: Automatic everywhere, and a phone's
+/// [`phone_fps`] ones.
+#[must_use]
+pub const fn eases(cap: i32) -> bool {
+    cap == crate::fps_cap::AUTO
+        || cfg!(target_os = "android")
+            && (cap == crate::fps_cap::UNLOCKED || cap == crate::fps_cap::DISPLAY)
+}
+
 /// How many [`SHED`] effects step `s` turns off (critical goes to Classic instead).
 #[must_use]
 pub const fn shed(s: Step, display_hz: i32, variable_refresh: bool) -> usize {
@@ -209,14 +238,11 @@ pub const fn shed(s: Step, display_hz: i32, variable_refresh: bool) -> usize {
 
 /// The one-line note a step change shows, e.g. `Cooling: 45 fps`.
 #[must_use]
-pub fn note(s: Step, display_hz: i32, variable_refresh: bool) -> String {
-    let f = fps(s, display_hz, variable_refresh);
+pub fn note(s: Step, f: u32, shed: usize) -> String {
     match s {
         Thermal::Nominal => format!("Cooled down: {f} fps"),
         Thermal::Critical => format!("Cooling: {f} fps, Classic look"),
-        _ if shed(s, display_hz, variable_refresh) > 0 => {
-            format!("Cooling: {f} fps, fewer effects")
-        }
+        _ if shed > 0 => format!("Cooling: {f} fps, fewer effects"),
         _ => format!("Cooling: {f} fps"),
     }
 }
@@ -255,7 +281,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 /// The step the game is at (a [`Thermal`] as 0 to 3). Relaxed: a setting read once a frame.
 static STEP: AtomicU8 = AtomicU8::new(0);
-/// Automatic is the cap this run (set at the first [`frame_end`]).
+/// The cap is one that [`eases`] (as the last [`frame_end`] had it).
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 /// The game is away from play ([`Away`]), as the last [`frame_end`] saw it.
 static AWAY: AtomicBool = AtomicBool::new(false);
@@ -301,7 +327,7 @@ pub fn sheds(key: &str, display_hz: i32, variable_refresh: bool) -> bool {
 
 /// The system's state now: `APH_THERMAL_FORCE` when set, else the platform's (low-power mode
 /// counts as at least fair on a Mac). Nominal where neither says.
-fn read_state() -> Thermal {
+pub fn read_state() -> Thermal {
     static FORCE: std::sync::OnceLock<Option<Thermal>> = std::sync::OnceLock::new();
     if let Some(t) = *FORCE.get_or_init(|| {
         std::env::var("APH_THERMAL_FORCE")
@@ -361,6 +387,12 @@ fn read_display() -> (i32, bool) {
     (hz, vrr)
 }
 
+/// The pace of a phone without a rate of the player's own now ([`phone_fps`] of the current step).
+#[must_use]
+pub fn live_phone_fps() -> u32 {
+    phone_fps(current(), display().0)
+}
+
 /// The pace Automatic gives now ([`fps`] of the current step).
 #[must_use]
 pub fn live_fps() -> u32 {
@@ -378,13 +410,17 @@ pub fn sheds_now(key: &str) -> bool {
     sheds(key, hz, vrr)
 }
 
-/// The main thread at its frame end: with Automatic as the cap, reads the state once a
+/// The main thread at its frame end: with a cap that [`eases`], reads the state once a
 /// second and moves the step, logging each move and showing its note.
-pub fn frame_end(cap_is_auto: bool) {
+pub fn frame_end(cap: i32) {
     static G: Mutex<Option<(std::time::Instant, f64, Governor, Away)>> = Mutex::new(None);
-    if !cap_is_auto {
+    if !eases(cap) {
+        // Another rate was picked while the game ran: nothing is eased off any more.
+        ACTIVE.store(false, Ordering::Relaxed);
+        AWAY.store(false, Ordering::Relaxed);
         return;
     }
+    let auto = cap == crate::fps_cap::AUTO;
     ACTIVE.store(true, Ordering::Relaxed);
     let Ok(mut g) = G.lock() else { return };
     let (t0, last, gov, away) = g.get_or_insert_with(|| {
@@ -397,7 +433,8 @@ pub fn frame_end(cap_is_auto: bool) {
     });
     let now = t0.elapsed().as_secs_f64();
     let was = AWAY.load(Ordering::Relaxed);
-    let is = away.update(now, aphelion_mouse::camera_takes());
+    // Only Automatic slows down away from play.
+    let is = auto && away.update(now, aphelion_mouse::camera_takes());
     if is != was {
         AWAY.store(is, Ordering::Relaxed);
         let _ = writeln!(
@@ -422,14 +459,19 @@ pub fn frame_end(cap_is_auto: bool) {
         return;
     };
     STEP.store(s as u8, Ordering::Relaxed);
-    let text = note(s, hz, vrr);
+    let fps = if auto {
+        fps(s, hz, vrr)
+    } else {
+        phone_fps(s, hz)
+    };
+    let text = note(s, fps, shed(s, hz, vrr));
     let shed_n = shed(s, hz, vrr);
     let _ = writeln!(
         std::io::stderr(),
         "[thermal] state {}: step {} at {now:.0} s, {} fps{}{}",
         state.name(),
         s.name(),
-        fps(s, hz, vrr),
+        fps,
         if shed_n > 0 {
             format!(", off: {}", SHED[..shed_n].join(", "))
         } else {
@@ -535,11 +577,43 @@ mod tests {
         assert_eq!(fps(Thermal::Nominal, 50, false), 50);
         assert_eq!(fps(Thermal::Serious, 0, false), 30);
         assert_eq!(shed(Thermal::Serious, 60, false), SHED.len());
-        assert_eq!(note(Thermal::Fair, 120, true), "Cooling: 45 fps");
+        let said = |s, hz, vrr| note(s, fps(s, hz, vrr), shed(s, hz, vrr));
+        assert_eq!(said(Thermal::Fair, 120, true), "Cooling: 45 fps");
         assert_eq!(
-            note(Thermal::Critical, 60, false),
+            said(Thermal::Critical, 60, false),
             "Cooling: 30 fps, Classic look"
         );
+    }
+
+    #[test]
+    fn a_phone_never_outruns_its_screen_nor_drops_to_60() {
+        for hz in [0, 59, 60, 90, 119, 120, 144, 165] {
+            let mut last = u32::MAX;
+            for s in [
+                Thermal::Nominal,
+                Thermal::Fair,
+                Thermal::Serious,
+                Thermal::Critical,
+            ] {
+                let f = phone_fps(s, hz);
+                assert!(
+                    f > 60 && f <= last && f as i32 <= hz.max(60) + 1,
+                    "{hz} {f}"
+                );
+                last = f;
+            }
+        }
+        assert_eq!(phone_fps(Thermal::Nominal, 165), 165);
+        assert_eq!(phone_fps(Thermal::Fair, 165), 90);
+        assert_eq!(phone_fps(Thermal::Serious, 165), 61);
+    }
+
+    #[test]
+    fn a_rate_the_player_picked_stays() {
+        assert!(eases(crate::fps_cap::AUTO));
+        assert!(!eases(60) && !eases(144));
+        // A computer runs as fast as it can.
+        assert_eq!(eases(crate::fps_cap::UNLOCKED), cfg!(target_os = "android"));
     }
 
     #[test]
@@ -564,6 +638,7 @@ mod tests {
         assert!(a.update(33.0, 3));
     }
 
+    #[cfg(feature = "game-acit")]
     #[test]
     fn shed_keys_are_remaster_features() {
         for k in SHED {

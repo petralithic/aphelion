@@ -1,7 +1,7 @@
 //! pin-perihelion: moves Aphelion's Perihelion pin in one step.
 //!
-//! `pin-perihelion REV [--root DIR]`, run from anywhere in the Aphelion checkout (or with
-//! `--root` at it), sets every place that pins Perihelion to REV: `games/acit/perihelion.rev`,
+//! `pin-perihelion REV [--root DIR] [--accept-lock-changes]`, run from anywhere in the Aphelion
+//! checkout (or with `--root` at it), sets every place that pins Perihelion to REV: `games/acit/perihelion.rev`,
 //! every `perihelion-*` rev in every tracked `Cargo.toml` (`perihelion-runtime` in
 //! `crates/engine/Cargo.toml` and `crates/lifted-replay/Cargo.toml`, `perihelion-mesh` and any
 //! other crate pinned the same way) and their entries in `Cargo.lock`. It fails if any Perihelion
@@ -11,10 +11,13 @@
 //! are settled by keeping the first side and then setting REV, but only where the sides differ
 //! in nothing but the pin line; any other conflict stops it. A conflicted `Cargo.lock` is taken
 //! from the same side (Git's "ours": in a merge the branch, in a rebase the commit being
-//! rebased onto) and `cargo update -p` on each pinned Perihelion crate brings it in line, in the root lock and in the own lock of any manifest outside the workspace (acit-lift). The settled files
-//! are staged, so the merge or rebase can go on. Last it runs `android-build check`, so a patch
-//! that no longer applies shows at once.
+//! rebased onto). In the locks (the root one and the own lock of any manifest outside the
+//! workspace, acit-lift) only the revision is replaced. Where the new Perihelion needs other
+//! packages, Cargo writes them, and the tool names each change and stops so that they can be
+//! read first; `--accept-lock-changes` names them and goes on. The settled files are staged, so
+//! the merge or rebase can go on. Last it runs `android-build check`, which compares them all.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -54,28 +57,98 @@ fn run(dir: &Path, cmd: &str, args: &[&str]) -> Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
-/// `cargo update -p` on each of `crates` in the root lock or `manifest`'s own. When the new
-/// Perihelion needs a newer version of a dependency the lock holds for another package too
-/// (sha2 0.11.1 → 0.11.3 at Perihelion 731e8962), Cargo names it as "previously selected"
-/// and can't resolve; that package is added to the update and it runs again.
-fn update_lock(root: &Path, manifest: Option<&str>, crates: &[String]) -> Result<()> {
-    let mut names: Vec<String> = crates.to_vec();
-    loop {
-        let mut args = vec!["update", "-q"];
+/// A `Cargo.lock` with every Perihelion source set to `sha`, and nothing else changed.
+fn lock_at(text: &str, sha: &str) -> String {
+    regex::Regex::new(r"(petralithic/perihelion\?rev=)[0-9a-f]+#[0-9a-f]{40}")
+        .expect("lock pattern")
+        .replace_all(text, format!("${{1}}{sha}#{sha}"))
+        .into_owned()
+}
+
+/// Moves the root lock (or `manifest`'s own) to `sha` and lets Cargo check it, which keeps every
+/// locked version that still fits. `cargo update -p` is no way to do this: it picks the
+/// dependencies of the packages it is given anew, and once moved five `windows-sys` 0.61.2
+/// entries down to 0.52.0, which broke the Windows link. When the new Perihelion needs a newer
+/// version of a dependency the lock holds for another package too (sha2 0.11.1 → 0.11.3 at
+/// Perihelion 731e8962), Cargo names it as "previously selected" and can't resolve; only then
+/// is that one package updated. Returns what changed beyond the revision.
+fn update_lock(root: &Path, manifest: Option<&str>, sha: &str) -> Result<Vec<String>> {
+    let lock = manifest.map_or("Cargo.lock".into(), |m| {
+        m.replace("Cargo.toml", "Cargo.lock")
+    });
+    let path = root.join(&lock);
+    let read = || std::fs::read_to_string(&path).map_err(|e| format!("{lock}: {e}"));
+    let want = lock_at(&read()?, sha);
+    std::fs::write(&path, &want).map_err(|e| format!("{lock}: {e}"))?;
+    let cargo = |args: &[&str]| {
+        let mut args = args.to_vec();
         if let Some(m) = manifest {
             args.extend(["--manifest-path", m]);
         }
-        for c in &names {
-            args.extend(["-p", c.as_str()]);
-        }
-        let Err(e) = run(root, "cargo", &args) else {
-            return Ok(());
-        };
+        run(root, "cargo", &args)
+    };
+    let mut names: Vec<String> = Vec::new();
+    while let Err(e) = cargo(&["metadata", "-q", "--format-version", "1"]) {
         match held_back(&e) {
-            Some(n) if !names.contains(&n) && names.len() < crates.len() + 8 => names.push(n),
+            Some(n) if !names.contains(&n) && names.len() < 8 => {
+                cargo(&["update", "-q", "-p", &n])?;
+                names.push(n);
+            }
             _ => return Err(e),
         }
     }
+    Ok(lock_changes(&want, &read()?)
+        .into_iter()
+        .map(|c| format!("{lock}: {c}"))
+        .collect())
+}
+
+/// A lock's packages: `name version (source)` and the lines of each one's entry.
+fn packages(lock: &str) -> BTreeMap<String, BTreeSet<&str>> {
+    let mut all = BTreeMap::new();
+    for entry in lock.split("[[package]]").skip(1) {
+        let lines: BTreeSet<&str> = entry
+            .lines()
+            .map(|l| l.trim().trim_end_matches(','))
+            .filter(|l| !l.is_empty())
+            .collect();
+        let field = |key: &str| {
+            let mut of = lines.iter().filter_map(|l| l.strip_prefix(key));
+            of.next().map_or("", |v| v.trim_matches('"'))
+        };
+        let (name, version) = (field("name = "), field("version = "));
+        let id = match field("source = ") {
+            "" => format!("{name} {version}"),
+            source => format!("{name} {version} ({source})"),
+        };
+        all.insert(id, lines);
+    }
+    all
+}
+
+/// What differs between two locks, a line for each package.
+fn lock_changes(old: &str, new: &str) -> Vec<String> {
+    let (old, new) = (packages(old), packages(new));
+    let mut out = Vec::new();
+    for (id, was) in &old {
+        match new.get(id) {
+            None => out.push(format!("removed {id}")),
+            Some(now) if now != was => {
+                let list = |a: &BTreeSet<&str>, b: &BTreeSet<&str>| {
+                    a.difference(b).copied().collect::<Vec<_>>().join(", ")
+                };
+                out.push(format!(
+                    "{id}: was [{}], now [{}]",
+                    list(was, now),
+                    list(now, was)
+                ));
+            }
+            Some(_) => {}
+        }
+    }
+    let added = new.keys().filter(|id| !old.contains_key(*id));
+    out.extend(added.map(|id| format!("added {id}")));
+    out
 }
 
 /// The package Cargo's resolver error says it had locked: "previously selected package `NAME v1.2.3`".
@@ -156,11 +229,11 @@ fn keep_ours(text: &str) -> Result<String> {
     }
 }
 
-/// `text` with every Perihelion pin line set to `sha`, the number of `perihelion-runtime` lines,
-/// and the names of the crates pinned.
-fn set_pins(text: &str, sha: &str) -> (String, usize, Vec<String>) {
+/// `text` with every Perihelion pin line set to `sha`, the number of `perihelion-runtime` lines
+/// and of all pin lines.
+fn set_pins(text: &str, sha: &str) -> (String, usize, usize) {
     let mut n = 0;
-    let mut names = Vec::new();
+    let mut all = 0;
     let out: String = text
         .split_inclusive('\n')
         .map(|line| {
@@ -168,7 +241,7 @@ fn set_pins(text: &str, sha: &str) -> (String, usize, Vec<String>) {
                 if head == CRATE_LINE {
                     n += 1;
                 }
-                names.push(head[..head.len() - PIN.len()].to_string());
+                all += 1;
                 let tail = rest.find('"').map_or("", |i| &rest[i..]);
                 format!("{head}{sha}{tail}")
             } else {
@@ -176,7 +249,7 @@ fn set_pins(text: &str, sha: &str) -> (String, usize, Vec<String>) {
             }
         })
         .collect();
-    (out, n, names)
+    (out, n, all)
 }
 
 /// Lines of a manifest or `Cargo.lock` that pin Perihelion to a commit other than `sha`.
@@ -238,11 +311,13 @@ fn real_main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let mut rev = None;
     let mut root = None;
+    let mut accept = false;
     while let Some(a) = args.next() {
         match a.as_str() {
             "--root" => root = args.next().map(PathBuf::from),
+            "--accept-lock-changes" => accept = true,
             "-h" | "--help" => {
-                println!("usage: pin-perihelion REV [--root DIR]");
+                println!("usage: pin-perihelion REV [--root DIR] [--accept-lock-changes]");
                 return Ok(());
             }
             _ if rev.is_none() => rev = Some(a),
@@ -271,9 +346,8 @@ fn real_main() -> Result<()> {
     // Plain `ls-files` (`--deduplicate` needs git 2.31) lists an unmerged path once per stage.
     let tracked = run(&root, "git", &["ls-files", "*Cargo.toml"])?;
     let manifests = unique_lines(&tracked);
-    // (manifest, its Perihelion crates) for each manifest with a lock of its own.
-    let mut own_locks: Vec<(String, Vec<String>)> = Vec::new();
-    let mut crates = vec!["perihelion-runtime".to_string()];
+    // The manifests with a lock of their own.
+    let mut own_locks: Vec<String> = Vec::new();
     // The manifests settled here: the only ones staged below.
     let mut kept: Vec<&str> = Vec::new();
     for f in &manifests {
@@ -284,20 +358,10 @@ fn real_main() -> Result<()> {
         if settled {
             kept.push(f);
         }
-        let names = set_pins(&set, &sha).2;
-        if f.ends_with("/Cargo.toml") && !names.is_empty() {
+        if f.ends_with("/Cargo.toml") && set_pins(&set, &sha).2 > 0 {
             let lock = f.replace("Cargo.toml", "Cargo.lock");
             if tracked_locks.lines().any(|l| l == lock) {
-                own_locks.push(((*f).to_string(), names));
-                if set != t {
-                    std::fs::write(&p, set).map_err(|e| format!("{f}: {e}"))?;
-                }
-                continue;
-            }
-        }
-        for name in names {
-            if !crates.contains(&name) {
-                crates.push(name);
+                own_locks.push((*f).to_string());
             }
         }
         if set != t {
@@ -306,11 +370,11 @@ fn real_main() -> Result<()> {
     }
     std::fs::write(root.join(REV_FILE), format!("{sha}\n"))
         .map_err(|e| format!("{REV_FILE}: {e}"))?;
-    update_lock(&root, None, &crates)?;
+    let mut moved = update_lock(&root, None, &sha)?;
     // A manifest outside the workspace with its own lock (acit-lift) pins Perihelion too.
     let mut locks = vec!["Cargo.lock".to_string()];
-    for (manifest, names) in &own_locks {
-        update_lock(&root, Some(manifest), names)?;
+    for manifest in &own_locks {
+        moved.extend(update_lock(&root, Some(manifest), &sha)?);
         locks.push(manifest.replace("Cargo.toml", "Cargo.lock"));
     }
     // Every Perihelion pin, in every manifest and lock, must now name `sha`.
@@ -332,6 +396,17 @@ fn real_main() -> Result<()> {
             "Perihelion pins left off {sha}:\n{}",
             stray.join("\n")
         ));
+    }
+    if !moved.is_empty() {
+        let moved = moved.join("\n");
+        if !accept {
+            return Err(format!(
+                "Perihelion {sha} is set, but Cargo changed more in the locks than its revision:\n\
+                 {moved}\nNothing is staged and `android-build check` has not run. If the new \
+                 Perihelion needs every change, add --accept-lock-changes; if not, restore the locks."
+            ));
+        }
+        println!("changed in the locks beyond Perihelion's revision:\n{moved}");
     }
     // Stage what was conflicted and settled here, so `git merge --continue` or
     // `git rebase --continue` takes it. A manifest whose conflict was left alone stays unstaged.
@@ -420,9 +495,9 @@ mod tests {
     fn moves_pins_in_any_manifest() {
         let (a, c) = ("a".repeat(40), "c".repeat(40));
         let mesh = format!("perihelion-mesh{PIN}");
-        let (out, n, names) = set_pins(&format!("[dependencies]\n{mesh}{a}\" }}\n"), &c);
+        let (out, n, all) = set_pins(&format!("[dependencies]\n{mesh}{a}\" }}\n"), &c);
         assert_eq!(out, format!("[dependencies]\n{mesh}{c}\" }}\n"));
-        assert_eq!((n, names), (0, vec!["perihelion-mesh".to_string()]));
+        assert_eq!((n, all), (0, 1));
     }
 
     /// A pin left on another commit, in a manifest or the lock, is reported; matching ones aren't.
@@ -455,6 +530,31 @@ mod tests {
                    `sha2 v0.11.1`\n    ... which satisfies dependency `sha2 = \"^0.11.1\"`";
         assert_eq!(held_back(err).as_deref(), Some("sha2"));
         assert_eq!(held_back("error: no matching package"), None);
+    }
+
+    /// Only Perihelion's revision moves in a lock, line endings included, and what Cargo moves
+    /// beyond it is named: here the `windows-sys` step down that `cargo update -p` once made.
+    #[test]
+    fn names_what_else_moved_in_a_lock() {
+        let (a, c) = ("a".repeat(40), "c".repeat(40));
+        let lock = |r: &str, sys: &str| {
+            format!(
+                "version = 4\r\n\r\n[[package]]\r\nname = \"perihelion-mesh\"\r\nversion = \"0.1.0\"\r\n\
+                 source = \"git+https://github.com/petralithic/perihelion?rev={r}#{r}\"\r\n\r\n\
+                 [[package]]\r\nname = \"rustix\"\r\nversion = \"1.1.2\"\r\ndependencies = [\r\n \"libc\",\r\n \
+                 \"windows-sys {sys}\",\r\n]\r\n"
+            )
+        };
+        let want = lock_at(&lock(&a, "0.61.2"), &c);
+        assert_eq!(want, lock(&c, "0.61.2"));
+        assert!(lock_changes(&want, &want.replace("\r\n", "\n")).is_empty());
+        assert_eq!(
+            lock_changes(&want, &lock(&c, "0.52.0")),
+            ["rustix 1.1.2: was [\"windows-sys 0.61.2\"], now [\"windows-sys 0.52.0\"]"]
+        );
+        let more = format!("{want}\r\n[[package]]\r\nname = \"sha2\"\r\nversion = \"0.11.3\"\r\n");
+        assert_eq!(lock_changes(&want, &more), ["added sha2 0.11.3"]);
+        assert_eq!(lock_changes(&more, &want), ["removed sha2 0.11.3"]);
     }
 
     /// A conflicted engine manifest with no recognisable pin is refused, not passed through.

@@ -39,7 +39,7 @@ const WINDOWS_PINS: &[(&str, &str, &str)] = &[
     (
         "glslang-src",
         "KhronosGroup/glslang",
-        "2fbed5e1fb43a1c480fe020e3bb686a31010989a",
+        "e1b562a8bed273a02f30b59b66a5d499793cede5",
     ),
     (
         "zlib",

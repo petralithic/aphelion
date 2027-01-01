@@ -32,31 +32,60 @@
 //! float mode (round toward zero, flush to zero) on a [`Block`], with the exact form for a
 //! result out of the host's range: 0x120 redoes such a record exactly before storing it,
 //! 0x3D0 redoes the trip's determinants (they only choose what it stores). So the kernels
-//! need that mode (they decline without it) and NEON (other targets run the lifted code).
+//! need that mode (they decline without it) and NEON. x86-64 has its own versions in
+//! [`crate::vertex_x86`]; other targets run the lifted code.
 
 #[cfg(target_arch = "aarch64")]
 pub use neon::{cull, cull_takes, transform, transform_takes};
 
-/// Without NEON the lifted function runs.
-#[cfg(not(target_arch = "aarch64"))]
+/// 0x120 whole, eight vertices at a time where the processor can ([`crate::vertex_x86`]).
+#[cfg(target_arch = "x86_64")]
+#[expect(clippy::not_unsafe_ptr_arg_deref, reason = "the NEON one's signature")]
+pub fn transform(ls: *mut u8, gpr: &mut super::spu_ops::Regs) -> bool {
+    // SAFETY: the FFI layer's contract: the SPU thread's own local store.
+    unsafe { crate::vertex_x86::transform(ls, gpr, &crate::vertex_x86::ACIT) }
+}
+
+/// Whether [`transform`] takes a run with these entry registers.
+#[cfg(target_arch = "x86_64")]
+pub fn transform_takes(gpr: &super::spu_ops::Regs) -> bool {
+    crate::vertex_x86::takes(gpr, &crate::vertex_x86::ACIT)
+}
+
+/// Elsewhere the lifted function runs.
+#[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
 pub fn transform(_ls: *mut u8, _gpr: &mut super::spu_ops::Regs) -> bool {
     false
 }
 
-/// Without NEON the lifted function runs.
-#[cfg(not(target_arch = "aarch64"))]
+/// Elsewhere the lifted function runs.
+#[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
 pub fn transform_takes(_gpr: &super::spu_ops::Regs) -> bool {
     false
 }
 
-/// Without NEON the lifted function runs.
-#[cfg(not(target_arch = "aarch64"))]
+/// Whether [`cull`] may take a run with these entry registers.
+#[cfg(target_arch = "x86_64")]
+pub fn cull_takes(gpr: &super::spu_ops::Regs) -> bool {
+    crate::vertex_x86::cull_takes(gpr, &crate::vertex_x86::ACIT)
+}
+
+/// Elsewhere the lifted function runs.
+#[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
 pub fn cull_takes(_gpr: &super::spu_ops::Regs) -> bool {
     false
 }
 
-/// Without NEON the lifted function runs.
-#[cfg(not(target_arch = "aarch64"))]
+/// 0x3D0 whole, eight triangles at a time where the processor can ([`crate::vertex_x86`]).
+#[cfg(target_arch = "x86_64")]
+#[expect(clippy::not_unsafe_ptr_arg_deref, reason = "the NEON one's signature")]
+pub fn cull(ls: *mut u8, gpr: &mut super::spu_ops::Regs) -> bool {
+    // SAFETY: as for [`transform`].
+    unsafe { crate::vertex_x86::cull(ls, gpr, &crate::vertex_x86::ACIT) }
+}
+
+/// Elsewhere the lifted function runs.
+#[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
 pub fn cull(_ls: *mut u8, _gpr: &mut super::spu_ops::Regs) -> bool {
     false
 }

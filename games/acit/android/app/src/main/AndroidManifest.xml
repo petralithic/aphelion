@@ -11,7 +11,7 @@
     <!-- Getting the update and copying the game in (WorkService): the connection's cost is asked
          about first, and both go on with the screen off. -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-    <!-- Finding the other device when pairing on the same network. -->
+    <!-- Finding the player's other devices on the same network. -->
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
@@ -62,5 +62,6 @@
             android:preferMinimalPostProcessing="true" />
 
         <service android:name=".WorkService" android:exported="false" android:foregroundServiceType="dataSync" />
+        <service android:name=".SyncJob" android:exported="false" android:permission="android.permission.BIND_JOB_SERVICE" />
     </application>
 </manifest>

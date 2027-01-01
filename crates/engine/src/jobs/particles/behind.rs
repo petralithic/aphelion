@@ -1,6 +1,7 @@
 //! What's behind a batch of particles, for the ones that bend it: the part of the picture they
 //! cover, copied into a smaller texture by the graphics chip, half as wide and as high.
 
+use crate::jobs::simd::map;
 use perihelion_runtime::spu::float::{self, Fpu};
 use perihelion_runtime::spu::ls::Ls;
 
@@ -96,7 +97,7 @@ fn middle<L: Lanes>(o: &mut L, [low, high]: [W; 2]) -> [W; 2] {
 #[inline(always)]
 fn seen<L: Lanes>(o: &mut L, v: &View, [middle, half]: [W; 2], signs: [W; 8]) -> [W; 8] {
     let m = mul4(o, v.camera.map(L::v), v.screen.map(L::v));
-    signs.map(|s| {
+    map!(signs, |s| {
         let at = o.fma(L::v(half), L::v(s), L::v(middle));
         let at = by(o, L::w(at), m);
         words::<L>(at)

@@ -1,0 +1,7 @@
+{
+  "name": "Level gift (example code mod)",
+  "version": "1.0",
+  "author": "Aphelion",
+  "description": "500 bolts and full health at every new level. A small code mod to start from: see docs/MODDING.md.",
+  "code": "level_gift"
+}

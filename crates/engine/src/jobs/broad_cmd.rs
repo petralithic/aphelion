@@ -12,7 +12,7 @@ use std::sync::atomic::{Ordering, fence};
 
 use perihelion_runtime::spu::{
     Q,
-    ls::{Ls, Mfc, cmd},
+    ls::{Ls, cmd},
 };
 
 use perihelion_runtime::spu::private::mfc::{GETLLAR, PUTLLC};
@@ -20,13 +20,11 @@ use perihelion_runtime::spu::private::mfc::{GETLLAR, PUTLLC};
 use perihelion_runtime::spu::float::Fpu;
 
 use super::contact_here::{Guest, Here, Work};
+use super::fields::LockMfc;
 use super::{broad_dyn, broad_query, broad_static};
 
-/// An SPU lane as this job uses it: its transfers and the two channels its lock-line commands
-/// need.
-pub trait Lane: Mfc {
-    /// The status of the last lock-line command.
-    fn atomic_status(&mut self) -> u32;
+/// An SPU lane as this job uses it: it also waits for other lanes.
+pub trait Lane: LockMfc {
     /// Waits until a reserved line changes, and takes note of it.
     fn wait_for_line(&mut self);
 }
@@ -84,11 +82,11 @@ fn update(ls: &mut Ls, lane: &mut impl Lane, mut change: impl FnMut(&mut Ls) -> 
     let q = ls.w(LINE_EA);
     loop {
         lane.dma(ls, LINE, q, 128, 0, GETLLAR);
-        let _ = lane.atomic_status();
+        let _ = lane.atomic_stat();
         if change(ls) {
             fence(Ordering::SeqCst);
             lane.dma(ls, LINE, q, 128, 0, PUTLLC);
-            if lane.atomic_status() == 0 {
+            if lane.atomic_stat() == 0 {
                 return;
             }
         }
@@ -127,7 +125,7 @@ impl HandOver {
         let q = ls.w(LINE_EA);
         loop {
             lane.dma(ls, LINE, q, 128, 0, GETLLAR);
-            if lane.atomic_status() == 0 {
+            if lane.atomic_stat() == 0 {
                 // As the job has it: asked again. The runtime always answers otherwise.
                 continue;
             }
@@ -144,7 +142,7 @@ impl HandOver {
                 ls.set_w(at + 12, self.command);
                 fence(Ordering::SeqCst);
                 lane.dma(ls, LINE, q, 128, 0, PUTLLC);
-                if lane.atomic_status() == 0 {
+                if lane.atomic_stat() == 0 {
                     return;
                 }
             }
@@ -167,7 +165,7 @@ fn idle(ls: &mut Ls, lane: &mut impl Lane) {
     let q = ls.w(LINE_EA);
     loop {
         lane.dma(ls, LINE, q, 128, 0, GETLLAR);
-        let _ = lane.atomic_status();
+        let _ = lane.atomic_stat();
         if ls.w(ls.w(NARROW_WORD)) & NARROW_BUSY == 0 {
             return;
         }
@@ -180,7 +178,7 @@ fn idle(ls: &mut Ls, lane: &mut impl Lane) {
 pub fn crowded(ls: &mut Ls, lane: &mut impl Lane) -> bool {
     let q = ls.w(LINE_EA);
     lane.dma(ls, LINE, q, 128, 0, GETLLAR);
-    let _ = lane.atomic_status();
+    let _ = lane.atomic_stat();
     more(ls)
 }
 

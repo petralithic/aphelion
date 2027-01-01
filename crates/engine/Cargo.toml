@@ -14,9 +14,9 @@ aphelion-mouse = { path = "../mouse" }
 aphelion-hud-msdf = { path = "../hud-msdf" }
 aphelion-settings = { path = "../settings" }
 # Pinned: the kernels are bit-exact against Perihelion's SPU float code, so it moves only by PR.
-perihelion-runtime = { git = "https://github.com/petralithic/perihelion", rev = "a44d6423ad2873ed9ede6daf8c86e96a0de2f3c9" }
+perihelion-runtime = { git = "https://github.com/petralithic/perihelion", rev = "5c779f2246e74d3f3c5655ee6e79ac636192f7bf" }
 # Mesh packs and dumps (meshpack.rs): the draw engine backend hook, glTF and Loop smoothing.
-perihelion-mesh = { git = "https://github.com/petralithic/perihelion", rev = "a44d6423ad2873ed9ede6daf8c86e96a0de2f3c9" }
+perihelion-mesh = { git = "https://github.com/petralithic/perihelion", rev = "5c779f2246e74d3f3c5655ee6e79ac636192f7bf" }
 # mesh-pack export's glTF document.
 serde_json = "1.0.157"
 # The touch controls (installed at boot with touch-sdl).
@@ -27,6 +27,7 @@ aphelion-companion = { path = "../companion" }
 aphelion-profiler = { path = "../profiler" }
 # Code mods: the API they see, and the mods (each behind its mod-* feature).
 aphelion-mod-api = { path = "../mod-api" }
+aphelion-mod-level-gift = { path = "../mod-level-gift", optional = true }
 aphelion-mod-lua-errors = { path = "../mod-lua-errors", optional = true }
 # Texture packs (texpack.rs): PNG replacements, decoded on the player's machine.
 png = "0.18.1"
@@ -49,7 +50,7 @@ jni = "0.22.4"
 # (iroh needs sockets a browser doesn't give).
 aphelion-savesync = { path = "../savesync" }
 # mesh-pack virtual's cluster hierarchies (meshoptimizer, C++): desktop tools only, never Android.
-perihelion-mesh = { git = "https://github.com/petralithic/perihelion", rev = "a44d6423ad2873ed9ede6daf8c86e96a0de2f3c9", features = ["build"] }
+perihelion-mesh = { git = "https://github.com/petralithic/perihelion", rev = "5c779f2246e74d3f3c5655ee6e79ac636192f7bf", features = ["build"] }
 # mesh-remodel's triangles between a panel's points (Delaunay): desktop tools only, never Android.
 delaunator = "1.1.0"
 
@@ -59,7 +60,38 @@ aphelion-game-files = { path = "../game-files", features = ["ios-ffi"] }
 # Update 1.20 in the same app: put in place, or downloaded and made ready (aph_update_*).
 aphelion-get-update = { path = "../get-update", features = ["ios-ffi"] }
 
+# Tools that read or write A Crack in Time's own formats.
+[[bin]]
+name = "mesh-remodel"
+path = "src/bin/mesh-remodel/main.rs"
+required-features = ["game-acit"]
+
+[[bin]]
+name = "ps-check"
+path = "src/bin/ps-check.rs"
+required-features = ["game-acit"]
+
+[[bin]]
+name = "ps-export"
+path = "src/bin/ps-export.rs"
+required-features = ["game-acit"]
+
+[[bin]]
+name = "texraw"
+path = "src/bin/texraw.rs"
+required-features = ["game-acit"]
+
+[[bin]]
+name = "texture-pack"
+path = "src/bin/texture-pack.rs"
+required-features = ["game-acit"]
+
 [features]
+default = ["game-acit"]
+# A Crack in Time's own part: its hooks, native jobs and Remastered effects, all of which know its
+# addresses. The game's CMake leaves it out for another game (APH_GAME), whose constants then come
+# from the lift's game_boot.c, linked beside it (crates/engine/src/boot/game.rs).
+game-acit = []
 # The touch controls on SDL2 (the game's CMake turns it on where it links SDL2).
 touch-sdl = ["aphelion-touch/sdl"]
 # Android profile-guided build, first stage (APH_ANDROID_PGO=gen): the launch writes the
@@ -67,6 +99,7 @@ touch-sdl = ["aphelion-touch/sdl"]
 android-pgo-gen = []
 # Code mods built into the game (crates/engine/src/acit/mods.rs, docs/MODDING.md): one
 # feature per mod crate. The game's CMake passes APH_ENGINE_FEATURES on.
+mod-level-gift = ["dep:aphelion-mod-level-gift"]
 mod-lua-errors = ["dep:aphelion-mod-lua-errors"]
 # The game's process entry (`main`; `SDL_main` on Android, `aph_game_main` on iOS, `aph_entry`
 # ahead of the C runtime on Windows): crates/engine/src/boot/entry.rs. Only the game's CMake
@@ -77,16 +110,29 @@ game-entry = []
 cpu-compat = []
 # The other x86-64 build (Windows): the runtime's memcpy, memset and memcmp use AVX2.
 avx2 = ["perihelion-runtime/avx2"]
+# Guest shaders for the Vulkan backend (HLSL to SPIR-V): the runtime calls glslang, which only the
+# game's CMake links.
+glslang = ["perihelion-runtime/glslang"]
 
 [lib]
 # The game links the kernels in as a static library (games/acit/game/CMakeLists.txt).
 crate-type = ["rlib", "staticlib"]
 
+[target.'cfg(not(target_vendor = "apple"))'.dependencies]
+# The graphics driver's name for the log (logs/about.rs), at Perihelion's version.
+ash = { version = "0.38", default-features = false, features = ["std", "loaded"] }
+
 [target.'cfg(unix)'.dependencies]
 # The PPU call recorder (ppu_record.rs): fork, page protection and signals.
 libc = "0.2.191"
 
+[build-dependencies]
+# The start-up processor check, into the library (build.rs).
+cc = "1.12"
+
 [dev-dependencies]
+# upscaler_rows.rs's test on every system.
+aphelion-game-prep = { path = "../game-prep" }
 # menu_prepare's test of the compiled menu actions against the script's recorded hashes.
 sha2 = "0.11"
 criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
@@ -94,6 +140,12 @@ criterion = { version = "0.8.2", default-features = false, features = ["cargo_be
 [[bench]]
 name = "replay"
 harness = false
+required-features = ["game-acit"]
+
+[[bench]]
+name = "direct"
+harness = false
+required-features = ["game-acit"]
 
 # ps-check compiles MSL the way the Metal backend does (newLibraryWithSource).
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -101,6 +153,8 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = ["s
 objc2-metal = { version = "0.3.2", default-features = false, features = ["std", "MTLDevice", "MTLLibrary"] }
 
 [target.'cfg(windows)'.dependencies]
+# The makers' upscalers, downloaded from the pause menu (upscaler_rows.rs).
+aphelion-game-prep = { path = "../game-prep" }
 # The game's Windows parts (crates/engine/src/boot): the launch, crash reports, the Vulkan error
 # box, the [mem] line, thread ids, the timer resolution and process exit.
 windows-sys = { version = "0.61", features = [

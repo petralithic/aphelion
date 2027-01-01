@@ -22,7 +22,7 @@ pub fn base() -> *mut u8 {
 }
 
 unsafe extern "C" {
-    /// ppu_loader.cpp: the loader's bounds check; 0 when the whole space is backed.
+    /// Perihelion ppu/memory.rs: the loader's bounds check; 0 when the whole space is backed.
     static mut ppu_vm_size: u32;
 }
 

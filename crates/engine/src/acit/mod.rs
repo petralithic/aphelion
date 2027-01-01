@@ -7,6 +7,7 @@
 //! where things are: [`profile`] tells them apart from the lift's own function table and gives
 //! each its addresses, so one engine library serves both lifts.
 
+pub mod auto_save;
 pub mod bonuses;
 pub mod camera;
 pub mod cheat_menu;

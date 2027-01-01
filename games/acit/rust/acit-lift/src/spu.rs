@@ -3,13 +3,23 @@
 //! as the former scripts/game_version.py's update_inputs, mapped_address and changed_module.
 
 use crate::Result;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 pub const UPDATE: &str = "BCUS98124-1.20";
 
 /// The loaded segments of a big-endian ELF64: (vaddr, file offset, file size).
 pub fn segments(d: &[u8]) -> Vec<(u64, u64, u64)> {
+    loaded(d, |_| true)
+}
+
+/// Those of them that hold no code.
+pub fn data_segments(d: &[u8]) -> Vec<(u64, u64, u64)> {
+    const EXECUTE: u32 = 1;
+    loaded(d, |flags| flags & EXECUTE == 0)
+}
+
+fn loaded(d: &[u8], wanted: impl Fn(u32) -> bool) -> Vec<(u64, u64, u64)> {
     let be16 = |o: usize| u16::from_be_bytes([d[o], d[o + 1]]) as usize;
     let be32 = |o: usize| u32::from_be_bytes(d[o..o + 4].try_into().unwrap());
     let be64 = |o: usize| u64::from_be_bytes(d[o..o + 8].try_into().unwrap());
@@ -19,11 +29,25 @@ pub fn segments(d: &[u8]) -> Vec<(u64, u64, u64)> {
     for i in 0..phnum {
         let p = phoff + i * phentsize;
         let (ptype, off, vaddr, filesz) = (be32(p), be64(p + 8), be64(p + 16), be64(p + 32));
-        if ptype == 1 && filesz != 0 {
+        if ptype == 1 && filesz != 0 && wanted(be32(p + 4)) {
             out.push((vaddr, off, filesz));
         }
     }
     out
+}
+
+/// Whether the n bytes at guest address a are in a data segment, past what the file fills: the
+/// program's zeroed data.
+pub fn is_bss(d: &[u8], a: u64, n: u64) -> bool {
+    let be64 = |o: usize| u64::from_be_bytes(d[o..o + 8].try_into().unwrap());
+    let phoff = be64(0x20) as usize;
+    let half = |o: usize| usize::from(u16::from_be_bytes([d[o], d[o + 1]]));
+    (0..half(0x38)).any(|i| {
+        let p = phoff + i * half(0x36);
+        let data = d[p..p + 4] == [0, 0, 0, 1] && d[p + 7] & 1 == 0;
+        let (vaddr, filesz, memsz) = (be64(p + 16), be64(p + 32), be64(p + 40));
+        data && vaddr + filesz <= a && a + n <= vaddr + memsz
+    })
 }
 
 /// n bytes at guest address a, if one segment holds them all.
@@ -44,6 +68,34 @@ pub fn module_entry(raw: &[u8]) -> Option<u32> {
     let headed = w[..4].iter().all(|w| w & 0xFE00_007F == 0x4200_0002);
     let entry = (w[6] & 0xFFFF) << 2;
     (headed && entry >= 0x20 && (entry as usize) < raw.len()).then_some(entry)
+}
+
+/// Where the module's jump tables lead, from its start. A table is right after the jump through a
+/// register that uses it (`bi`, but not a return's r0), and its words are distances from its own
+/// start. The lifter follows no such jump, so code only a table leads to is left to the SPU
+/// interpreter unless it is named.
+pub fn jump_targets(raw: &[u8]) -> BTreeSet<u32> {
+    /// Fewer words than this that look like distances are something else.
+    const LEAST: usize = 3;
+    let words = be_words(raw);
+    let mut all = BTreeSet::new();
+    for (i, &w) in words.iter().enumerate() {
+        if w >> 21 != 0b001_1010_1000 || w >> 7 & 0x7F == 0 {
+            continue;
+        }
+        let table = 4 * (i as u32 + 1);
+        let targets: Vec<u32> = words[i + 1..]
+            .iter()
+            .map_while(|&d| {
+                let to = table.wrapping_add(d);
+                (d != 0 && to % 4 == 0 && to >= 0x20 && (to as usize) < raw.len()).then_some(to)
+            })
+            .collect();
+        if targets.len() >= LEAST {
+            all.extend(targets);
+        }
+    }
+    all
 }
 
 pub fn be_words(b: &[u8]) -> Vec<u32> {
@@ -189,6 +241,29 @@ pub fn changed_module(raw: &[u8]) -> Result<(u64, u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_jump_table_names_the_code_it_leads_to() {
+        const NOP: u32 = 0x4020_0000;
+        let jump = |register: u32| 0x3500_0000 | register << 7;
+        let targets = |jump: u32, table: &[u32]| {
+            let mut w = vec![NOP; 16];
+            w.push(jump);
+            w.extend(table);
+            w.extend([NOP; 8]);
+            let raw: Vec<u8> = w.iter().flat_map(|w| w.to_be_bytes()).collect();
+            jump_targets(&raw).into_iter().collect::<Vec<_>>()
+        };
+        // The table is at 0x44: before it, twice the same place, and after it.
+        let back = 0x20u32.wrapping_sub(0x44);
+        assert_eq!(
+            targets(jump(2), &[back, 0x14, 0x14, 0x18]),
+            [0x20, 0x58, 0x5C]
+        );
+        // A return has no table, and two words aren't one.
+        assert!(targets(jump(0), &[back, 0x14, 0x14, 0x18]).is_empty());
+        assert!(targets(jump(2), &[back, 0x14]).is_empty());
+    }
 
     #[test]
     fn a_module_is_entered_where_its_header_says() {

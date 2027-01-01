@@ -64,9 +64,16 @@ pub trait Game: Sync {
 
     /// Merges slot directories `a` and `b` field by field, or `None` when this game has no
     /// field merge or either copy isn't a layout it knows; the core then falls back to
-    /// whole-slot newest-wins. On a tie in progress `a` should be the base.
+    /// whole-slot newest-wins. The base must follow from the contents and the times they were saved alone:
+    /// the other device calls this with `a` and `b` swapped, and has to come to the same slot.
     fn merge(&self, _a: &Path, _b: &Path) -> Option<FieldMerge> {
         None
+    }
+
+    /// Whether `theirs` is `ours` put back to an earlier place by an older Aphelion's merge, so
+    /// that it must not replace it though only it changed.
+    fn put_back(&self, _theirs: &Path, _ours: &Path) -> bool {
+        false
     }
 }
 
@@ -107,12 +114,23 @@ impl Game for Acit {
             fs::read(a.join(GAME_SAV)).ok()?,
             fs::read(b.join(GAME_SAV)).ok()?,
         );
-        let m = crate::acit::merge(&ga, &gb).ok()?;
+        let m = crate::acit::merge(&ga, &gb, crate::saved_order(b, a)).ok()?;
+        // The same save with another icon or PARAM.SFO: the whole slot decides.
+        let base_is_b = if ga == gb {
+            crate::read_slot(b).ok()?.hash > crate::read_slot(a).ok()?.hash
+        } else {
+            m.base_is_theirs
+        };
         Some(FieldMerge {
-            base_is_b: m.base_is_theirs,
+            base_is_b,
             files: vec![(GAME_SAV.to_owned(), m.bytes)],
             notes: m.notes,
         })
+    }
+
+    fn put_back(&self, theirs: &Path, ours: &Path) -> bool {
+        let read = |d: &Path| fs::read(d.join(GAME_SAV)).unwrap_or_default();
+        crate::acit::put_back(&read(theirs), &read(ours))
     }
 }
 
@@ -129,6 +147,15 @@ pub fn game_for(slot: &str) -> &'static dyn Game {
         .unwrap_or(&Generic)
 }
 
+/// Whether the store settles versions of `slot` that devices saved apart.
+///
+/// It does so with a field merge or by the newer play time. Only A Crack in Time's: other games' saves give no way to choose, so every
+/// version stays until a device saves the slot again ([`crate::one_game`]).
+#[must_use]
+pub fn settles(slot: &str) -> bool {
+    is_under(aphelion_games::ACIT.save_ids, slot)
+}
+
 /// The title id a slot name starts with (`BCUS98124` of `BCUS98124_SAVE_3`).
 #[must_use]
 pub fn title_id(slot: &str) -> Option<&str> {
@@ -136,6 +163,13 @@ pub fn title_id(slot: &str) -> Option<&str> {
     let b = id.as_bytes();
     (b[..4].iter().all(u8::is_ascii_uppercase) && b[4..].iter().all(u8::is_ascii_digit))
         .then_some(id)
+}
+
+/// Whether `slot` is one of the saves of the game that writes them under the title ids `ids`
+/// (`aphelion_games::Game::save_ids`).
+#[must_use]
+pub fn is_under(ids: &[&str], slot: &str) -> bool {
+    title_id(slot).is_some_and(|id| ids.contains(&id))
 }
 
 /// Whether a savedata folder name is a PS3 save slot.

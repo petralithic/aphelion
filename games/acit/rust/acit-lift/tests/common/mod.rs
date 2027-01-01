@@ -135,7 +135,7 @@ const NATIVE: [&str; 8] = [
 ];
 
 /// The functions patch-lift's later steps must find on a disc lift, with the lines they look
-/// for: the transform job's submit and wait (#29) and the two polls (#32). The native PPU
+/// for: the transform job's submit and wait (#29) the two polls (#32) and a physics wait (#39). The native PPU
 /// functions (#31) only need a head.
 const LATER_STEPS: &str = "void func_00644FC0(ppu_context* ctx) {
         ctx->gpr[0] = vm_read32(ctx->gpr[31] + 0x108);
@@ -181,5 +181,8 @@ pub fn later_steps() -> String {
         .iter()
         .map(|a| format!("void func_{a}(ppu_context* ctx) {{\n        return;\n}}\n"))
         .collect();
-    format!("{LATER_STEPS}{natives}{CAMERA_FINISH}")
+    // A physics wait's rest hints (#39).
+    let rest = "        ctx->gpr[31] = ctx->gpr[31] | ctx->gpr[31];\n".repeat(32);
+    let wait = format!("void func_0055674C(ppu_context* ctx) {{\n{rest}        return;\n}}\n");
+    format!("{LATER_STEPS}{wait}{natives}{CAMERA_FINISH}")
 }

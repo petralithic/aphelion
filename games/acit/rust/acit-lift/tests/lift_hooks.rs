@@ -54,7 +54,8 @@ impl Hooks {
 }
 
 fn patcher() -> String {
-    read(&root().join("rust/acit-lift/src/bin/patch-lift.rs"))
+    // A Windows checkout has CRLF line ends.
+    read(&root().join("rust/acit-lift/src/bin/patch-lift.rs")).replace("\r\n", "\n")
 }
 
 /// Hook calls patch-lift writes into lifted functions: string literals that call an acit_
